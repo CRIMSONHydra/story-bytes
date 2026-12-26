@@ -192,7 +192,8 @@ GOOGLE_CX=...
 Optional: `DATA_DIR` (asset store root, default `<project>/data`).
 
 Optional (M1): `ADMIN_TOKEN` (when set, `/api/admin/*` requires `Authorization: Bearer <token>`;
-unset ⇒ open with a boot warning), `LOG_LEVEL` (pino level, default `info`), `NODE_ENV`. Model
+unset ⇒ open with a boot warning), `HOST` (listen address, default `127.0.0.1`), `CORS_ORIGINS`
+(comma list; default is the Vite dev origins and `http://localhost`), `LOG_LEVEL` (pino level, default `info`), `NODE_ENV`. Model
 overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `GEMINI_EMBEDDING_MODEL` /
 `GEMINI_EMBEDDING_DIMS` / `EMBEDDING_MODEL_TAG` / `GEMINI_JUDGE_MODEL` (see `.env.example`).
 
@@ -215,10 +216,14 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   Zod → 400, Multer → 400/413, Postgres `22P02` (bad UUID) → 400, everything else → a logged 500.
 - **Logging:** use the pino `logger` (`services/logger.ts`) — **never `console.*`** (ESLint `no-console`
   is an error outside `src/scripts/`). `httpLogger` assigns a correlation `req.id` echoed as `requestId`.
-- **Security/limits:** `adminAuth` gates `/api/admin/*`; rate limits — chat 20/min, ingest 6/hr, api
+- **Security/limits:** `adminAuth` gates `/api/admin/*`; rate limits — chat 20/min, ingest 6/hr, llm 30/hr
+  (shared by summarize, recap, theory submit, chapter estimate + append), api
   300/min (`middleware/rateLimits.ts`, inert under test). Every response carries `X-API-Version`.
 - `validateAtBoot()` (in `server.ts`) fails fast on an unresolvable DB URL and warns on missing
   `GEMINI_API_KEY` / `ADMIN_TOKEN`.
+- **Exposure:** the API binds `HOST` (default `127.0.0.1`), trusts exactly one proxy hop, allows
+  cross-origin browsers only from `CORS_ORIGINS`, caps JSON bodies at 4 MB (`payload_too_large` 413;
+  malformed JSON ⇒ `invalid_json` 400), and story responses omit `epub_path` / `source_path`.
 
 ### Identity, jobs & usage (M4–M6)
 

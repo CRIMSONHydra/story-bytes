@@ -65,6 +65,32 @@ describe('GET /api/stories', () => {
   });
 });
 
+describe('story responses hide server file paths', () => {
+  const row = {
+    story_id: TEST_UUID, title: 'Test Story', metadata: null,
+    epub_path: '/srv/data/book.epub', source_path: 'dataset/book.epub',
+  };
+
+  it('omits epub_path and source_path from the list', async () => {
+    vi.mocked(getAllStories).mockResolvedValueOnce([row, { story_id: TEST_UUID, title: 'No paths' }]);
+
+    const response = await request(createApp()).get('/api/stories');
+
+    expect(response.body).toEqual([
+      { story_id: TEST_UUID, title: 'Test Story', metadata: null },
+      { story_id: TEST_UUID, title: 'No paths' },
+    ]);
+  });
+
+  it('omits them from a single story', async () => {
+    vi.mocked(getStoryById).mockResolvedValueOnce(row);
+
+    const response = await request(createApp()).get(`/api/stories/${TEST_UUID}`);
+
+    expect(response.body).toEqual({ story_id: TEST_UUID, title: 'Test Story', metadata: null });
+  });
+});
+
 describe('GET /api/stories/:id', () => {
   afterEach(() => {
     vi.restoreAllMocks();

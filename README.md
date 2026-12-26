@@ -109,6 +109,8 @@ processed/        JSON output from ingestion (git-ignored)
 | `GOOGLE_SEARCH_API_KEY` | [Google Cloud Console](https://console.cloud.google.com/) | Web search for external knowledge |
 | `GOOGLE_CX` | [Programmable Search](https://programmablesearchengine.google.com/) | Custom search engine ID |
 | `ADMIN_TOKEN` _(optional)_ | you choose | If set, `/api/admin/*` requires `Authorization: Bearer <token>` (unset ⇒ open, with a boot warning) |
+| `HOST` _(optional)_ | you choose | Listen address, default `127.0.0.1`. `0.0.0.0` exposes the API to your network (it has no user authentication) |
+| `CORS_ORIGINS` _(optional)_ | you choose | Comma-separated browser origins allowed cross-origin; default is the Vite dev server and `http://localhost` |
 
 Optional model/logging overrides (`GEMINI_MAIN_MODEL`, `GEMINI_EMBEDDING_DIMS`, `LOG_LEVEL`, …) are documented in `.env.example`.
 

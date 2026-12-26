@@ -58,13 +58,24 @@ const requestIdOf = (req: Request): string | undefined =>
 const isPgError = (err: unknown, code: string): boolean =>
   typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === code;
 
+/** `express.json()` failures, identified by body-parser's `type`. Its own messages quote the body. */
+const bodyError = (err: unknown): ApiError | null => {
+  const type = typeof err === 'object' && err !== null ? (err as { type?: unknown }).type : undefined;
+  if (type === 'entity.too.large') return new ApiError(413, 'payload_too_large', 'Request body is too large');
+  if (type === 'entity.parse.failed') return new ApiError(400, 'invalid_json', 'Request body is not valid JSON');
+  return null;
+};
+
 /** Map a thrown value to a normalized envelope. Must be registered LAST, after all routes. */
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   const requestId = requestIdOf(req);
 
   let apiError: ApiError;
+  const parserError = bodyError(err);
   if (err instanceof ApiError) {
     apiError = err;
+  } else if (parserError) {
+    apiError = parserError;
   } else if (err instanceof ZodError) {
     apiError = fromZod(err);
   } else if (err instanceof MulterError) {

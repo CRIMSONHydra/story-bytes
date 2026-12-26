@@ -85,22 +85,30 @@ describe('runPythonJson', () => {
 
   it('sends SIGKILL to a child and its own child that ignore SIGTERM', async () => {
     const controller = new AbortController();
-    const stubborn = `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)`;
+    // The grandchild reports readiness itself, so both are known to be ignoring SIGTERM at the abort.
+    const stubborn = `process.on('SIGTERM', () => {});
+      console.log(JSON.stringify({event:'progress',pid:process.pid}));
+      setInterval(() => {}, 1000)`;
     const emit = ['-e', `
       process.on('SIGTERM', () => {});
-      const child = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stubborn)}], {stdio:'inherit'});
-      setTimeout(() => console.log(JSON.stringify({event:'progress',pid:child.pid})), 300);
+      require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stubborn)}], {stdio:'inherit'});
       setInterval(() => {}, 1000);`];
     let grandchild = 0;
-    const started = Date.now();
+    let abortedAt = 0;
     await expect(runPythonJson(process.cwd(), emit, {
       command: [node],
       signal: controller.signal,
-      onProgress: (e) => { grandchild = Number(e.pid); controller.abort(); },
+      onProgress: (e) => {
+        grandchild = Number(e.pid);
+        abortedAt = performance.now();
+        controller.abort();
+      },
     })).rejects.toThrow(/was aborted/);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(5000);
-    await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow());
-  }, 15_000);
+    // Monotonic clock: the wall clock can step backwards (WSL2 time sync). 100 ms of timer slack.
+    expect(performance.now() - abortedAt).toBeGreaterThanOrEqual(4900);
+    // Generous bound: the orphaned grandchild stays signallable until its new parent reaps it.
+    await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow(), { timeout: 10_000 });
+  }, 30_000);
 });
 
 describe('redactStderr', () => {

@@ -20,6 +20,8 @@ dotenv.config({ path: resolve(process.cwd(), '..', '.env') });
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().positive().default(5001),
+  HOST: z.string().optional(),
+  CORS_ORIGINS: z.string().optional(),
   LOG_LEVEL: z.string().optional(),
   DATABASE_URL: z.string().optional(),
   GOOGLE_SEARCH_API_KEY: z.string().optional(),
@@ -57,6 +59,14 @@ const databaseUrl = data.DATABASE_URL ||
     ? `postgresql://${data.DB_USER}:${data.DB_PASSWORD || ''}@${data.DB_HOST}:${data.DB_PORT || 5433}/${data.DB_NAME}`
     : undefined);
 
+/** The Vite dev server (the frontend calls the API cross-origin there) and a same-host web server. */
+const DEFAULT_CORS_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost';
+
+const corsOrigins = (data.CORS_ORIGINS || DEFAULT_CORS_ORIGINS)
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
 /**
  * Validated and processed environment configuration.
  * Exported for use throughout the application.
@@ -65,6 +75,9 @@ export const env = {
   ...data,
   nodeEnv: data.NODE_ENV,
   port: data.PORT,
+  /** Loopback unless told otherwise: the API has no user authentication. */
+  host: data.HOST || '127.0.0.1',
+  corsOrigins,
   databaseUrl: databaseUrl,
   googleSearchApiKey: data.GOOGLE_SEARCH_API_KEY,
   googleCx: data.GOOGLE_CX,

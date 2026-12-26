@@ -20,8 +20,8 @@ validateAtBoot();
 const app = createApp();
 
 // Start the HTTP server
-const server = app.listen(env.port, () => {
-  logger.info(`Server running at http://localhost:${env.port}`);
+const server = app.listen(env.port, env.host, () => {
+  logger.info(`Server running at http://${env.host}:${env.port}`);
 });
 
 // Portraits generated before DATA_DIR held them (best effort; logs its own failures).
