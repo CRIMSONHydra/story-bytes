@@ -390,7 +390,7 @@ Backend tests use Vitest + Supertest (`backend/src/__tests__/`); frontend uses V
 Library + jsdom (`*.test.tsx` beside the code).
 
 The real-Postgres integration suite (`backend/src/__integration__/`, spoiler canary sweep) creates and drops
-its own `story_bytes_it_*` database on the given server (220 tests), and skips when `TEST_DATABASE_URL` is unset:
+its own `story_bytes_it_*` database on the given server (228 tests), and skips when `TEST_DATABASE_URL` is unset:
 
 ```bash
 TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:5433/postgres pnpm --filter backend test:integration

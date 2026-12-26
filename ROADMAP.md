@@ -34,12 +34,12 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
 | Accounts | Optional `AUTH_MODE=accounts`: login page, sessions, private libraries, per-account limits and usage |
 | Models | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-nano-banana-3`, `gemini-4-helium` (graph), `gemini-embedding-2` (1536) |
 | Operations | Docker Compose (PostgreSQL 19), migrate at boot, unprivileged backend, loopback by default, CI with drift check and image smoke test |
-| Tests | Backend 609 unit + 220 integration, frontend 189, Python 597 |
+| Tests | Backend 637 unit + 228 integration, frontend 205, Python 713 |
 
 ## Known limitations
 
 - Comic citations reach the chapter, not the cited page.
-- No quotas or billing. Needed before signup is opened to the public.
+- No quotas or billing (see "Before opening signup").
 - The old seed dump (full book text) is still in git history and in previously published Docker Hub images.
   Purging both is a maintainer step, deferred.
 - Renumbering, regrouping, reordering or deleting chapters drops cross-volume character links until
@@ -48,11 +48,17 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
   family name, is not linked to their earlier self.
 - `gemini-4-helium` has no price in usage reports; the other prices are unverified estimates.
 
+## Before opening signup
+
+Signup is off by default. Do not turn it on for the public until these are done:
+
+- [ ] Per-account quotas and billing
+- [ ] A global cap on image generation across accounts (today's cap is per account, so it grows with signups)
+
 ## Next
 
 - [ ] Comic page citations
 - [ ] Relink identities automatically after a renumber, regroup or chapter reorder/delete
-- [ ] Quotas and billing
 - [ ] Purge the seed dump from git history and Docker Hub (maintainer step)
 - Deferred from the improvement plan: chapter micro-summaries retrieval tier and reranker, comic reference
   images for portraits, live internet fetching of theories (terms of service; pasting covers it)
