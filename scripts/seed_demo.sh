@@ -27,11 +27,11 @@ if [[ ! -s "$file" ]]; then
   mv "$file.part" "$file"
 fi
 
-# The token goes through a config file on stdin, so it does not appear in the process list.
+# The token goes to curl as a config file on stdin, so it does not appear in the process list.
+auth_config() { [[ -z "$TOKEN" ]] || printf 'header = "Authorization: Bearer %s"\n' "$TOKEN"; }
+
 echo "Uploading to $BASE_URL..."
-response="$(curl -sS --fail-with-body -K - -F "file=@$file" "$BASE_URL/api/admin/ingest" <<CONFIG
-${TOKEN:+header = "Authorization: Bearer $TOKEN"}
-CONFIG
-)" || { echo "Upload failed: $response" >&2; exit 1; }
+response="$(auth_config | curl -sS --fail-with-body -K - -F "file=@$file" "$BASE_URL/api/admin/ingest")" \
+  || { echo "Upload failed: $response" >&2; exit 1; }
 echo "$response"
 echo "Queued. Follow it on the Admin page, or: curl $BASE_URL/api/jobs/<jobId>"
