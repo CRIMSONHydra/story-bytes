@@ -37,9 +37,11 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('reading position (real Postgres
 
   const put = (body: object, id = storyId) => request(app).put(`/api/stories/${id}/progress`).send(body);
   const get = async () => (await request(app).get(`/api/stories/${storyId}/progress`).expect(200)).body;
+  const titleOf = (order: number) => (order > 0 ? `C${order}` : null);
   const position = (currentChapterOrder: number, furthestChapterOrder: number, title: string | null) => ({
-    storyId, currentChapterOrder, furthestChapterOrder,
+    storyId, currentChapterOrder, furthestChapterOrder, currentChapterTitle: titleOf(currentChapterOrder),
     lastChapterOrder: furthestChapterOrder, lastChapterTitle: title,
+    updatedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
   });
 
   it('jumping back moves current but not the spoiler boundary', async () => {
@@ -102,5 +104,48 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('reading position (real Postgres
     await put({ chapterOrder: 1 }, '11111111-1111-4111-8111-111111111111').expect(404);
     await put({ furthestChapterOrder: 1 }, '11111111-1111-4111-8111-111111111111').expect(404);
     await put({ chapterOrder: 1 }, 'nope').expect(400);
+  });
+
+  it('reports no position, not an error, for a story that was never opened', async () => {
+    expect(await get()).toEqual({
+      storyId, currentChapterOrder: null, furthestChapterOrder: null, currentChapterTitle: null,
+      lastChapterOrder: null, lastChapterTitle: null, updatedAt: null,
+    });
+  });
+
+  it('answers 404 to GET for an unknown story', async () => {
+    const res = await request(app).get('/api/stories/11111111-1111-4111-8111-111111111111/progress').expect(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
+  });
+
+  const remove = (...orders: number[]) =>
+    pool.query('DELETE FROM chapters WHERE story_id = $1 AND chapter_order = ANY($2)', [storyId, orders]);
+  const storedCurrent = async () => (await pool.query<{ n: number }>(
+    'SELECT current_chapter_order AS n FROM reading_progress',
+  )).rows[0].n;
+
+  it('resolves a current position in a numbering gap to the chapter before it, without saving that', async () => {
+    await put({ chapterOrder: 12 }).expect(200);
+    await put({ chapterOrder: 5 }).expect(200);
+    await remove(4, 5);
+
+    expect(await get()).toMatchObject({
+      currentChapterOrder: 3, currentChapterTitle: 'C3', furthestChapterOrder: 12,
+    });
+    expect(await storedCurrent()).toBe(5);
+  });
+
+  it('does not offer a chapter that became front matter as the current one', async () => {
+    await put({ chapterOrder: 5 }).expect(200);
+    await pool.query('UPDATE chapters SET is_front_matter = true WHERE story_id = $1 AND chapter_order = 5', [storyId]);
+
+    expect(await get()).toMatchObject({ currentChapterOrder: 4, currentChapterTitle: 'C4' });
+  });
+
+  it('keeps the stored number, untitled, when no chapter precedes it', async () => {
+    await put({ chapterOrder: 2 }).expect(200);
+    await remove(1, 2);
+
+    expect(await get()).toMatchObject({ currentChapterOrder: 2, currentChapterTitle: null });
   });
 });

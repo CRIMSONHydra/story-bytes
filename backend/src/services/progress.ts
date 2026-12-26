@@ -10,10 +10,14 @@ export interface ReadingPosition {
   /** null: no progress recorded. -1: nothing read. */
   currentChapterOrder: number | null;
   furthestChapterOrder: number | null;
+  /** Title of the current chapter; null when there is none to name. */
+  currentChapterTitle: string | null;
   /** @deprecated Same as furthestChapterOrder. */
   lastChapterOrder: number | null;
   /** Title of the furthest chapter; null when that number names no chapter. */
   lastChapterTitle: string | null;
+  /** ISO time of the last write by the reader; null when there is no progress. */
+  updatedAt: string | null;
 }
 
 /** Exactly one of: the reader opened a chapter, or set how far they have read. */
@@ -22,29 +26,52 @@ export type PositionUpdate = { chapterOrder: number } | { furthestChapterOrder: 
 const NO_POSITION: ReadingPosition = {
   currentChapterOrder: null,
   furthestChapterOrder: null,
+  currentChapterTitle: null,
   lastChapterOrder: null,
   lastChapterTitle: null,
+  updatedAt: null,
 };
 
-export const getReadingPosition = async (userId: string, storyId: string): Promise<ReadingPosition> => {
-  const { rows } = await pool.query<{
-    current_chapter_order: number | null;
-    last_chapter_order: number;
-    title: string | null;
-  }>(
-    `SELECT rp.current_chapter_order, rp.last_chapter_order, c.title
-     FROM reading_progress rp
-     LEFT JOIN chapters c ON c.story_id = rp.story_id AND c.chapter_order = rp.last_chapter_order
-     WHERE rp.user_id = $1 AND rp.story_id = $2`,
+interface PositionRow {
+  current_chapter_order: number | null;
+  /** null only when there is no progress row. */
+  last_chapter_order: number | null;
+  title: string | null;
+  /** The readable chapter at, or else nearest before, the stored current position. */
+  current_order: number | null;
+  current_title: string | null;
+  updated_at: Date | null;
+}
+
+/**
+ * null if the story does not exist. A current position whose chapter is gone (deletion leaves a
+ * numbering gap) is answered with the chapter before it; the stored number is left as it is.
+ */
+export const getReadingPosition = async (userId: string, storyId: string): Promise<ReadingPosition | null> => {
+  const { rows } = await pool.query<PositionRow>(
+    `SELECT rp.current_chapter_order, rp.last_chapter_order, rp.updated_at, c.title,
+            cur.chapter_order AS current_order, cur.title AS current_title
+     FROM stories s
+     LEFT JOIN reading_progress rp ON rp.story_id = s.story_id AND rp.user_id = $1
+     LEFT JOIN chapters c ON c.story_id = s.story_id AND c.chapter_order = rp.last_chapter_order
+     LEFT JOIN LATERAL (
+       SELECT chapter_order, title FROM chapters
+       WHERE story_id = s.story_id AND is_front_matter = false AND chapter_order <= rp.current_chapter_order
+       ORDER BY chapter_order DESC LIMIT 1
+     ) cur ON true
+     WHERE s.story_id = $2`,
     [userId, storyId],
   );
   const row = rows[0];
-  if (!row) return NO_POSITION;
+  if (!row) return null;
+  if (row.last_chapter_order === null) return NO_POSITION;
   return {
-    currentChapterOrder: row.current_chapter_order,
+    currentChapterOrder: row.current_order ?? row.current_chapter_order,
     furthestChapterOrder: row.last_chapter_order,
+    currentChapterTitle: row.current_title,
     lastChapterOrder: row.last_chapter_order,
     lastChapterTitle: row.title,
+    updatedAt: row.updated_at?.toISOString() ?? null,
   };
 };
 

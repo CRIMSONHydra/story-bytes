@@ -156,7 +156,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap; `?upToChapter=N&foreshadow=1` (opt-in spoiler-safe foreshadowing emphasis) |
 | GET | `/api/assets/:assetId/image` | Serve asset image by ID |
 | GET | `/api/stories/:storyId/image?path=...` | Serve a story image (asset store, else legacy EPUB) |
-| GET | `/api/stories/:storyId/progress` | Reading position: `currentChapterOrder`, `furthestChapterOrder` (all null if none recorded) |
+| GET | `/api/stories/:storyId/progress` | Reading position: `currentChapterOrder`, `furthestChapterOrder`, their titles, `updatedAt` (all null if none recorded); unknown story 404 |
 | PUT | `/api/stories/:storyId/progress` | `{chapterOrder}` moves current, only raises furthest; `{furthestChapterOrder}` sets furthest (may lower) |
 | GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |
 | GET/POST | `/api/users`, `/api/users/:id` | Profiles CRUD (M4); `x-user-id` header selects the active profile |

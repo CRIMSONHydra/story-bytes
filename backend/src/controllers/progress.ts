@@ -17,7 +17,9 @@ export const handleGetProgress = asyncHandler(async (req: Request, res: Response
   const storyId = req.params.storyId as string;
   const userId = req.userId ?? DEFAULT_USER_ID;
 
-  res.json({ storyId, ...(await getReadingPosition(userId, storyId)) });
+  const position = await getReadingPosition(userId, storyId);
+  if (!position) throw notFound('Story not found');
+  res.json({ storyId, ...position });
 });
 
 export const handleUpdateProgress = asyncHandler(async (req: Request, res: Response) => {

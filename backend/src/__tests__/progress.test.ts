@@ -19,8 +19,17 @@ import { DEFAULT_USER_ID } from '../services/spoilerScope';
 const mockQuery = vi.mocked(pool.query);
 const STORY = '123e4567-e89b-12d3-a456-426614174000';
 const URL = `/api/stories/${STORY}/progress`;
-const stored = (current: number | null, furthest: number, title: string | null) =>
-  ({ rows: [{ current_chapter_order: current, last_chapter_order: furthest, title }] }) as never;
+const UPDATED = '2026-01-02T03:04:05.000Z';
+const stored = (current: number | null, furthest: number, title: string | null) => ({
+  rows: [{
+    current_chapter_order: current, last_chapter_order: furthest, title,
+    current_order: current !== null && current > 0 ? current : null,
+    current_title: current !== null && current > 0 ? `Chapter ${current}` : null,
+    updated_at: new Date(UPDATED),
+  }],
+}) as never;
+/** An existing story with no progress row. */
+const unread = { rows: [{ current_chapter_order: null, last_chapter_order: null, updated_at: null }] } as never;
 
 beforeEach(() => mockQuery.mockReset());
 
@@ -32,20 +41,29 @@ describe('GET /api/stories/:storyId/progress', () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
-      storyId: STORY, currentChapterOrder: 3, furthestChapterOrder: 12,
-      lastChapterOrder: 12, lastChapterTitle: 'The Trial',
+      storyId: STORY, currentChapterOrder: 3, furthestChapterOrder: 12, currentChapterTitle: 'Chapter 3',
+      lastChapterOrder: 12, lastChapterTitle: 'The Trial', updatedAt: UPDATED,
     });
   });
 
   it('claims no chapter when there is no progress row', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+    mockQuery.mockResolvedValueOnce(unread);
 
     const res = await request(createApp()).get(URL);
 
     expect(res.body).toEqual({
-      storyId: STORY, currentChapterOrder: null, furthestChapterOrder: null,
-      lastChapterOrder: null, lastChapterTitle: null,
+      storyId: STORY, currentChapterOrder: null, furthestChapterOrder: null, currentChapterTitle: null,
+      lastChapterOrder: null, lastChapterTitle: null, updatedAt: null,
     });
+  });
+
+  it('answers 404 for an unknown story', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
+
+    const res = await request(createApp()).get(URL);
+
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('NOT_FOUND');
   });
 
   it('keeps a stored -1 ("nothing read") with a null title', async () => {

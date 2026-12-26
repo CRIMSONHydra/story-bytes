@@ -24,3 +24,16 @@ export interface User {
 export interface UserList {
   users: User[];
 }
+
+/** `GET`/`PUT /api/stories/:storyId/progress`. */
+export interface ReadingPosition {
+  storyId: string;
+  /** null: no progress recorded. -1: nothing read. */
+  currentChapterOrder: number | null;
+  furthestChapterOrder: number | null;
+  currentChapterTitle: string | null;
+  /** @deprecated Same as furthestChapterOrder. */
+  lastChapterOrder: number | null;
+  lastChapterTitle: string | null;
+  updatedAt: string | null;
+}
