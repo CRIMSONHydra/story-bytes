@@ -14,7 +14,7 @@ story-bytes/
 │   │   ├── services/      # Business logic (rag, llm, db, search)
 │   │   ├── db/            # PostgreSQL connection pool
 │   │   ├── config/        # Environment validation (Zod) — loads .env from project root
-│   │   ├── __tests__/     # Vitest test suites (152 tests)
+│   │   ├── __tests__/     # Vitest test suites
 │   │   ├── app.ts         # Express app factory
 │   │   ├── routes.ts      # API route definitions
 │   │   └── server.ts      # Entry point with graceful shutdown
@@ -231,6 +231,17 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   `pythonRunner`. The queue starts at boot and drains on shutdown.
 - **Ingestion Gemini calls:** go through `ingestion/gemini.py` (429/5xx retry, one `Content` per embedded
   text, usage rows on its own autocommit connection). Never call the SDK directly from a script.
+- **Job lifecycle:** every queued job has an `ingest_jobs` row (`queue` says which), written before
+  the job is sent. Timeouts live in `jobs/timeouts.ts` (extract 30 min, load 2 h, graph/backfill 6 h);
+  queue expiry sits just past them. Cancel records `cancelled` first (never overwritten), then stops
+  the script's process group (SIGTERM, SIGKILL after 5 s). A script that exits 0 without a `result`
+  event has failed. `reconcileJobs` (boot + every 5 min) fails rows nothing is running. Uploads of
+  identical bytes reuse a job only if it is in flight (active within 1 h) or completed with a live story.
+- **Busy stories:** while a job is `queued`/`active` for a story, reorder, chapter delete, front-matter
+  toggle, paste-append and series/volume changes answer **409 `story_busy`**. Series relinking and
+  series/volume changes share a Postgres advisory lock. `extract_graph.py` skips (counts `stale`) a
+  chapter that moved while it was being extracted. `GET /api/jobs/:jobId` drops script stderr unless
+  the request passes `adminAuth`.
 - **Cost (M6):** every Gemini call records raw token counts via `services/usage.ts`
   (fire-and-forget); dollars are computed at read time from `services/pricing.ts`. Never block a
   request on usage writes. `GET /api/admin/usage` reports it.

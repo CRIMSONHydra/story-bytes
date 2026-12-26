@@ -6,6 +6,7 @@
 
 import { pool } from '../db/pool';
 import { anchorAssets, deleteChapterDerived, invalidateSummaries, remapChapterOrders } from './chapterRemap';
+import { assertStoriesIdle } from './storyBusy';
 import { withStoryLock } from './storyLock';
 
 export interface AdminChapter {
@@ -55,6 +56,8 @@ export const updateChapter = async (
       [chapterId],
     );
     if (!rows[0]) return;
+    const toggled = fields.isFrontMatter !== undefined && fields.isFrontMatter !== rows[0].is_front_matter;
+    if (toggled) await assertStoriesIdle(client, [storyId]);
     await client.query(
       `UPDATE chapters
        SET title = COALESCE($2, title),
@@ -63,7 +66,7 @@ export const updateChapter = async (
        WHERE chapter_id = $1`,
       [chapterId, fields.title ?? null, fields.isFrontMatter ?? null],
     );
-    if (fields.isFrontMatter !== undefined && fields.isFrontMatter !== rows[0].is_front_matter) {
+    if (toggled) {
       await anchorAssets(client, storyId);
       await invalidateSummaries(client, storyId);
     }
@@ -79,6 +82,7 @@ export const deleteChapterWithCount = async (
   const storyId = await storyIdOf(chapterId);
   if (!storyId) return null;
   return withStoryLock(storyId, async (client) => {
+    await assertStoriesIdle(client, [storyId]);
     const counted = await client.query<{ annotation_count: string }>(
       'SELECT COUNT(*) AS annotation_count FROM annotations WHERE chapter_id = $1',
       [chapterId],
@@ -99,6 +103,7 @@ export const deleteChapterWithCount = async (
  */
 export const reorderChapters = async (storyId: string, orderedIds: string[]): Promise<boolean> =>
   withStoryLock(storyId, async (client) => {
+    await assertStoriesIdle(client, [storyId]);
     const { rows } = await client.query<{ chapter_id: string; chapter_order: number }>(
       'SELECT chapter_id, chapter_order FROM chapters WHERE story_id = $1 ORDER BY chapter_order',
       [storyId],

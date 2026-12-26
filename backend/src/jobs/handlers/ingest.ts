@@ -10,8 +10,9 @@ import { rm, unlink } from 'fs/promises';
 import { runPythonJson } from '../../services/pythonRunner';
 import { getDataDir, getProjectRoot } from '../../services/paths';
 import { logger } from '../../services/logger';
+import { SCRIPT_TIMEOUT_MS } from '../timeouts';
 import { QUEUE_INGEST, type IngestJobData } from '../types';
-import { recordJobEvent, setIngestStatus } from '../progress';
+import { logJobError, recordJobEvent, setIngestStatus, setJobStory } from '../progress';
 
 const extractScriptFor = (ext: string, filePath: string, workDir: string): string[] | null => {
   if (ext === '.epub') return ['ingestion/epub/extract_epub.py', filePath, '-o', workDir, '-v'];
@@ -24,18 +25,23 @@ const extractScriptFor = (ext: string, filePath: string, workDir: string): strin
 };
 
 /** Run the ingest pipeline for one job. Returns the story_id, or null if none was produced. */
-export const runIngestPipeline = async (jobId: string, data: IngestJobData): Promise<string | null> => {
+export const runIngestPipeline = async (
+  jobId: string,
+  data: IngestJobData,
+  signal?: AbortSignal,
+): Promise<string | null> => {
   const projectRoot = getProjectRoot();
   const ev = (event: string, stage?: string, message?: string, payload?: Record<string, unknown>) =>
     recordJobEvent(jobId, { queue: QUEUE_INGEST, event, stage, message, payload });
 
-  await setIngestStatus(jobId, 'active');
-  await ev('started', 'extract', `Ingesting ${data.filename}`);
-
   try {
+    // Cancelled before the worker picked it up.
+    if (!(await setIngestStatus(jobId, 'active'))) return null;
+    await ev('started', 'extract', `Ingesting ${data.filename}`);
+
     const extractScript = extractScriptFor(data.ext, data.filePath, data.workDir);
     if (!extractScript) throw new Error(`Unsupported file type: ${data.ext}`);
-    await runPythonJson(projectRoot, extractScript);
+    await runPythonJson(projectRoot, extractScript, { signal, timeoutMs: SCRIPT_TIMEOUT_MS.extract });
     await ev('progress', 'load', 'Extraction complete; loading into the database');
 
     const jsonStem = data.filename.replace(/\.[^.]+$/, '');
@@ -48,14 +54,22 @@ export const runIngestPipeline = async (jobId: string, data: IngestJobData): Pro
     if (data.seriesTitle) loadArgs.push('--series-title', data.seriesTitle);
 
     const load = await runPythonJson(projectRoot, loadArgs, {
-      onProgress: (e) => void ev('progress', 'load', typeof e.title === 'string' ? e.title : undefined, e),
+      signal,
+      timeoutMs: SCRIPT_TIMEOUT_MS.load,
+      onProgress: (e) => {
+        // The story exists from here on: mark it busy so chapter edits wait for the load.
+        if (e.stage === 'story' && typeof e.story_id === 'string') {
+          void setJobStory(jobId, e.story_id).catch(logJobError);
+        }
+        ev('progress', 'load', typeof e.title === 'string' ? e.title : undefined, e).catch(logJobError);
+      },
     });
-    const storyId = typeof load.result?.story_id === 'string' ? load.result.story_id : null;
+    const storyId = typeof load.result.story_id === 'string' ? load.result.story_id : null;
 
     await setIngestStatus(jobId, 'completed', { storyId: storyId ?? undefined });
     // The loader explains here when some blocks were saved without embeddings.
-    const warning = typeof load.result?.message === 'string' ? load.result.message : null;
-    if (load.result?.partial === true) {
+    const warning = typeof load.result.message === 'string' ? load.result.message : null;
+    if (load.result.partial === true) {
       const { embedded, text_blocks: textBlocks } = load.result;
       await ev('partial', 'load', warning ?? 'Some text blocks have no embedding', { embedded, textBlocks });
     }
@@ -66,8 +80,8 @@ export const runIngestPipeline = async (jobId: string, data: IngestJobData): Pro
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error({ err: error, jobId }, 'Ingest pipeline failed');
-    await setIngestStatus(jobId, 'failed', { error: message });
-    await ev('failed', undefined, message);
+    const failed = await setIngestStatus(jobId, 'failed', { error: message });
+    await ev(failed ? 'failed' : 'cancelled', undefined, message);
     throw error;
   } finally {
     await unlink(data.filePath).catch(() => { /* best effort */ });

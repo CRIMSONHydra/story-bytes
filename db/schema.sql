@@ -582,3 +582,16 @@ CREATE TABLE IF NOT EXISTS image_generation_days (
     day   DATE PRIMARY KEY,
     used  INTEGER NOT NULL
 );
+
+-- ---------------------------------------------------------------------------
+--  Job queue tracking (migration 1700000000015)
+-- ---------------------------------------------------------------------------
+
+-- Which queue runs each tracked job, and when it last started (boot reconciliation).
+ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS queue TEXT NOT NULL DEFAULT 'ingest';
+ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+UPDATE ingest_jobs SET queue = 'backfill' WHERE queue = 'ingest' AND filename LIKE 'backfill: %';
+UPDATE ingest_jobs j SET queue = 'embed-chapter'
+FROM chapters c WHERE j.queue = 'ingest' AND c.metadata->>'appendJobId' = j.job_id;
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_live_story ON ingest_jobs (story_id)
+    WHERE status IN ('queued', 'active');

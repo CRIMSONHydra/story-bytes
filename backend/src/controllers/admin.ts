@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import { getAdminStories, deleteStory, getDistinctSeries, updateStorySeries } from '../services/admin';
@@ -5,7 +6,8 @@ import { getRagTrace } from '../services/db';
 import { asyncHandler, badRequest, fromZod, invalidId, notFound } from '../middleware/errors';
 import { enqueueBackfill } from '../jobs/queue';
 import { submitIngest } from '../services/ingestSubmit';
-import { createIngestJob } from '../jobs/progress';
+import { createIngestJob, logJobError, setIngestStatus } from '../jobs/progress';
+import { QUEUE_BACKFILL } from '../jobs/types';
 import { getStoryById } from '../services/db';
 import { ALLOWED_EXTENSIONS } from '../middleware/upload';
 
@@ -45,8 +47,14 @@ export const handleBackfillStory = asyncHandler(async (req: Request, res: Respon
   const story = await getStoryById(parsed.data);
   if (!story) throw notFound('Story not found');
 
-  const jobId = await enqueueBackfill({ storyId: parsed.data });
-  await createIngestJob(jobId, { filename: `backfill: ${story.title}` });
+  const jobId = randomUUID();
+  await createIngestJob(jobId, { filename: `backfill: ${story.title}`, queue: QUEUE_BACKFILL, storyId: parsed.data });
+  try {
+    await enqueueBackfill(jobId, { storyId: parsed.data });
+  } catch (error) {
+    await setIngestStatus(jobId, 'failed', { error: 'Could not queue the backfill' }).catch(logJobError);
+    throw error;
+  }
   res.status(202).json({ jobId, status: 'queued' });
 });
 

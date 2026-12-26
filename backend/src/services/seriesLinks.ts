@@ -15,6 +15,18 @@ const SERIES_ENTITIES = `
      OR s.series_title = (SELECT series_title FROM stories WHERE story_id = $1)`;
 
 /**
+ * Hold each series against relinking (ingestion/graph/series.py takes the same advisory lock) until
+ * the caller's transaction ends. Ordered, so two callers cannot deadlock.
+ */
+export const lockSeries = async (client: PoolClient, titles: string[]): Promise<void> => {
+  await client.query(
+    `SELECT pg_advisory_xact_lock(key)
+     FROM (SELECT DISTINCT hashtext(t)::bigint AS key FROM unnest($1::text[]) AS t ORDER BY key) AS keys`,
+    [titles],
+  );
+};
+
+/**
  * Drop every identity link of the story and of its series, on the caller's transaction. Returns
  * true if there is a graph to relink.
  */

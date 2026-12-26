@@ -223,10 +223,14 @@ Nor is one known by a title and a single name ("Lord Greyrat"), since that could
 | GET | `/api/stories/:storyId/series-chapters` · `/api/series` | Cross-volume / series listing |
 | GET/POST/PUT/DELETE | `/api/users`, `/api/users/:id` | Profiles CRUD (M4) |
 | POST | `/api/admin/ingest` | **Async** upload → `202 {jobId}` (M5) |
-| GET | `/api/jobs/:jobId` | Ingest job status + progress events (M5) |
+| GET | `/api/jobs/:jobId` | Ingest job status + progress events (M5); script stderr only for admins |
+| POST | `/api/admin/jobs/:jobId/cancel` | Cancel a queued or running job (stops its script) |
 | GET | `/api/admin/stories` · `/api/admin/jobs` · `/api/admin/usage` | Admin: stories · jobs · LLM cost |
 | PATCH | `/api/admin/stories/:storyId` | Admin: set series title / volume number |
 | DELETE | `/api/admin/stories/:storyId` | Admin: delete story |
+
+While a job is queued or running for a story, edits that renumber its chapters or change its series
+answer `409 story_busy`.
 
 `/api/admin/*` requires `Authorization: Bearer $ADMIN_TOKEN` when `ADMIN_TOKEN` is set. All errors use a
 single envelope: `{ error: { code, message, details?, requestId } }`.

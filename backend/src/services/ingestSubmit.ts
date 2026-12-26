@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'crypto';
 import { copyFile, mkdir, readFile, rm, unlink } from 'fs/promises';
 import { basename, resolve } from 'path';
 
-import { createIngestJob, findReusableJobBySha } from '../jobs/progress';
+import { createIngestJob, findReusableJobBySha, logJobError, setIngestStatus } from '../jobs/progress';
 import { enqueueIngest } from '../jobs/queue';
 import { getProjectRoot } from './paths';
 
@@ -44,12 +44,15 @@ export const submitIngest = async (upload: IngestUpload): Promise<IngestSubmissi
     return { jobId: existing.jobId, status: existing.status, deduplicated: true };
   }
 
-  // If enqueue or the job-record write fails, don't orphan the staged work dir on disk.
+  // The row is written first so the worker always finds it. If either step fails, don't orphan the
+  // staged work dir on disk.
+  const jobId = randomUUID();
   try {
-    const jobId = await enqueueIngest({ filePath, workDir, filename, ext, seriesTitle });
     await createIngestJob(jobId, { sourceSha256: sha, filename, seriesTitle });
+    await enqueueIngest(jobId, { filePath, workDir, filename, ext, seriesTitle });
     return { jobId, status: 'queued' };
   } catch (error) {
+    await setIngestStatus(jobId, 'failed', { error: 'Could not queue the ingest' }).catch(logJobError);
     await discardWorkDir();
     throw error;
   }

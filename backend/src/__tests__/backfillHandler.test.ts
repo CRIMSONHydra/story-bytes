@@ -3,10 +3,12 @@
  * job completed; a step failure marks it failed and rethrows. pythonRunner + progress are mocked.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../services/pythonRunner', () => ({ runPythonJson: vi.fn().mockResolvedValue({ result: null, events: [], stderrTail: '' }) }));
-vi.mock('../jobs/progress', () => ({ recordJobEvent: vi.fn(), setIngestStatus: vi.fn() }));
+vi.mock('../services/pythonRunner', () => ({ runPythonJson: vi.fn().mockResolvedValue({ result: { event: 'result' }, events: [], stderrTail: '' }) }));
+vi.mock('../jobs/progress', () => ({
+  recordJobEvent: vi.fn(), setIngestStatus: vi.fn(), logJobError: vi.fn(),
+}));
 vi.mock('../controllers/assets', () => ({ getProjectRoot: () => '/proj' }));
 
 import { runBackfillPipeline } from '../jobs/handlers/backfill';
@@ -14,7 +16,12 @@ import { runPythonJson } from '../services/pythonRunner';
 import { setIngestStatus, recordJobEvent } from '../jobs/progress';
 
 describe('runBackfillPipeline', () => {
-  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.mocked(runPythonJson).mockClear();
+    vi.mocked(recordJobEvent).mockReset().mockResolvedValue(undefined);
+    vi.mocked(setIngestStatus).mockReset().mockResolvedValue(true);
+  });
+  afterEach(() => vi.useRealTimers());
 
   it('runs the three steps in dependency order and completes', async () => {
     await runBackfillPipeline('job-1', { storyId: 's1' });
@@ -35,5 +42,25 @@ describe('runBackfillPipeline', () => {
     vi.mocked(runPythonJson).mockRejectedValueOnce(new Error('extract boom'));
     await expect(runBackfillPipeline('job-2', { storyId: 's1' })).rejects.toThrow('extract boom');
     expect(setIngestStatus).toHaveBeenCalledWith('job-2', 'failed', expect.objectContaining({ error: 'extract boom' }));
+  });
+
+  it('shares one six-hour budget between the steps and passes the signal on', async () => {
+    vi.useFakeTimers();
+    const hour = 60 * 60 * 1000;
+    vi.mocked(runPythonJson).mockImplementation(async () => {
+      vi.advanceTimersByTime(2 * hour);
+      return { result: { event: 'result' }, events: [], stderrTail: '' };
+    });
+    const { signal } = new AbortController();
+    await runBackfillPipeline('job-3', { storyId: 's1' }, signal);
+    const options = vi.mocked(runPythonJson).mock.calls.map((c) => c[2]);
+    expect(options.map((o) => o?.timeoutMs)).toEqual([6 * hour, 4 * hour, 2 * hour]);
+    expect(options.every((o) => o?.signal === signal)).toBe(true);
+  });
+
+  it('does nothing for a job that was already cancelled', async () => {
+    vi.mocked(setIngestStatus).mockResolvedValue(false);
+    await runBackfillPipeline('job-4', { storyId: 's1' });
+    expect(runPythonJson).not.toHaveBeenCalled();
   });
 });

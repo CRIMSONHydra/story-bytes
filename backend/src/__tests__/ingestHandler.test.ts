@@ -5,27 +5,34 @@
  */
 
 import { resolve } from 'path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/pythonRunner', () => ({ runPythonJson: vi.fn() }));
-vi.mock('../jobs/progress', () => ({ recordJobEvent: vi.fn(), setIngestStatus: vi.fn() }));
+vi.mock('../jobs/progress', () => ({
+  recordJobEvent: vi.fn(), setIngestStatus: vi.fn(), setJobStory: vi.fn(), logJobError: vi.fn(),
+}));
 vi.mock('../controllers/assets', () => ({ getProjectRoot: () => '/proj' }));
 vi.mock('fs/promises', () => ({ unlink: vi.fn().mockResolvedValue(undefined), rm: vi.fn().mockResolvedValue(undefined) }));
 
 import { runIngestPipeline } from '../jobs/handlers/ingest';
 import { runPythonJson } from '../services/pythonRunner';
-import { setIngestStatus, recordJobEvent } from '../jobs/progress';
+import { setIngestStatus, setJobStory, recordJobEvent, logJobError } from '../jobs/progress';
 import { env } from '../config/env';
 import { getDataDir, getProjectRoot } from '../services/paths';
 
 const data = { filePath: '/proj/processed/j/x.epub', workDir: '/proj/processed/j', filename: 'x.epub', ext: '.epub' };
 
 describe('runIngestPipeline', () => {
-  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.mocked(runPythonJson).mockReset();
+    vi.mocked(recordJobEvent).mockReset().mockResolvedValue(undefined);
+    vi.mocked(setIngestStatus).mockReset().mockResolvedValue(true);
+    vi.mocked(setJobStory).mockReset().mockResolvedValue(undefined);
+  });
 
   it('extracts, loads, marks completed, and returns the story_id', async () => {
     vi.mocked(runPythonJson)
-      .mockResolvedValueOnce({ result: null, events: [], stderrTail: '' })                 // extract
+      .mockResolvedValueOnce({ result: { event: 'result' }, events: [], stderrTail: '' })                 // extract
       .mockResolvedValueOnce({ result: { event: 'result', story_id: 's-42' }, events: [], stderrTail: '' }); // load
 
     const storyId = await runIngestPipeline('j1', data);
@@ -39,7 +46,7 @@ describe('runIngestPipeline', () => {
   });
 
   it('gives the loader the uploaded file, the data dir and diff mode', async () => {
-    vi.mocked(runPythonJson).mockReset().mockResolvedValue({ result: null, events: [], stderrTail: '' });
+    vi.mocked(runPythonJson).mockReset().mockResolvedValue({ result: { event: 'result' }, events: [], stderrTail: '' });
 
     await runIngestPipeline('j4', { ...data, seriesTitle: 'Saga' });
 
@@ -68,7 +75,7 @@ describe('runIngestPipeline', () => {
     vi.mocked(recordJobEvent).mockClear();
     vi.mocked(runPythonJson)
       .mockReset()
-      .mockResolvedValueOnce({ result: null, events: [], stderrTail: '' })
+      .mockResolvedValueOnce({ result: { event: 'result' }, events: [], stderrTail: '' })
       .mockResolvedValueOnce({
         result: { event: 'result', story_id: 's-1', message: '3 of 9 text blocks have no embedding' },
         events: [], stderrTail: '',
@@ -84,7 +91,7 @@ describe('runIngestPipeline', () => {
     vi.mocked(recordJobEvent).mockClear();
     vi.mocked(runPythonJson)
       .mockReset()
-      .mockResolvedValueOnce({ result: null, events: [], stderrTail: '' })
+      .mockResolvedValueOnce({ result: { event: 'result' }, events: [], stderrTail: '' })
       .mockResolvedValueOnce({
         result: { event: 'result', story_id: 's-1', partial: true, embedded: 100, text_blocks: 150 },
         events: [], stderrTail: '',
@@ -115,9 +122,43 @@ describe('runIngestPipeline', () => {
 
   it('propagates a loader failure (so the queue can retry) after marking failed', async () => {
     vi.mocked(runPythonJson)
-      .mockResolvedValueOnce({ result: null, events: [], stderrTail: '' })  // extract ok
+      .mockResolvedValueOnce({ result: { event: 'result' }, events: [], stderrTail: '' })  // extract ok
       .mockRejectedValueOnce(new Error('loader boom'));                     // load fails
     await expect(runIngestPipeline('j3', data)).rejects.toThrow('loader boom');
     expect(setIngestStatus).toHaveBeenCalledWith('j3', 'failed', expect.objectContaining({ error: 'loader boom' }));
+  });
+
+  it('does not run a job that was cancelled before the worker picked it up', async () => {
+    vi.mocked(setIngestStatus).mockResolvedValue(false);
+    expect(await runIngestPipeline('j8', data)).toBeNull();
+    expect(runPythonJson).not.toHaveBeenCalled();
+  });
+
+  it('passes the signal and per-script timeouts to the runner', async () => {
+    vi.mocked(runPythonJson).mockResolvedValue({ result: { event: 'result' }, events: [], stderrTail: '' });
+    const { signal } = new AbortController();
+    await runIngestPipeline('j9', data, signal);
+    const options = vi.mocked(runPythonJson).mock.calls.map((c) => c[2]);
+    expect(options[0]).toMatchObject({ signal, timeoutMs: 30 * 60 * 1000 });
+    expect(options[1]).toMatchObject({ signal, timeoutMs: 2 * 60 * 60 * 1000 });
+  });
+
+  it('notes the story on the job as soon as the loader names it, and survives a failed event write', async () => {
+    vi.mocked(recordJobEvent).mockImplementation((_id, e) =>
+      e.payload?.stage === 'story' ? Promise.reject(new Error('db down')) : Promise.resolve());
+    vi.mocked(runPythonJson).mockImplementation(async (_cwd, _args, options) => {
+      options?.onProgress?.({ event: 'progress', stage: 'story', story_id: 's-7' });
+      return { result: { event: 'result', story_id: 's-7' }, events: [], stderrTail: '' };
+    });
+    expect(await runIngestPipeline('j10', data)).toBe('s-7');
+    expect(setJobStory).toHaveBeenCalledWith('j10', 's-7');
+    expect(logJobError).toHaveBeenCalled();
+  });
+
+  it('records a failure after cancellation as cancelled', async () => {
+    vi.mocked(runPythonJson).mockRejectedValue(new Error('Python process was aborted: '));
+    vi.mocked(setIngestStatus).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(runIngestPipeline('j11', data)).rejects.toThrow('aborted');
+    expect(vi.mocked(recordJobEvent).mock.calls.at(-1)?.[1].event).toBe('cancelled');
   });
 });

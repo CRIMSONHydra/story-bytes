@@ -12,7 +12,9 @@ import { generateEmbedding, EMBEDDING_MODEL_TAG } from './llm';
 import { costFor } from './pricing';
 import { splitIntoChunks } from './chunk';
 import { invalidateSummaries } from './chapterRemap';
+import { assertStoriesIdle } from './storyBusy';
 import { withStoryLock } from './storyLock';
+import { QUEUE_EMBED_CHAPTER } from '../jobs/types';
 
 /** Blocks this short carry nothing worth searching for. */
 const MIN_EMBEDDED_CHARS = 10;
@@ -53,8 +55,8 @@ const createEmbedJob = async (
 ): Promise<string> => {
   const jobId = randomUUID();
   await client.query(
-    `INSERT INTO ingest_jobs (job_id, filename, status, story_id) VALUES ($1, $2, 'queued', $3)`,
-    [jobId, title, storyId],
+    `INSERT INTO ingest_jobs (job_id, filename, status, story_id, queue) VALUES ($1, $2, 'queued', $3, $4)`,
+    [jobId, title, storyId, QUEUE_EMBED_CHAPTER],
   );
   await client.query(
     `UPDATE chapters SET metadata = metadata || jsonb_build_object('appendJobId', $2::text)
@@ -134,15 +136,19 @@ export const appendChapter = async (
   const key = createHash('sha256').update(storyId).update(text).digest('hex');
   return withStoryLock(storyId, async (client, exists) => {
     if (!exists) return null;
-    return await findAppended(client, storyId, key)
-      ?? insertChapter(client, storyId, { title, text, isFrontMatter, key });
+    // A retry of an earlier request is answered even while its own embedding job is running.
+    const found = await findAppended(client, storyId, key);
+    if (found) return found;
+    await assertStoriesIdle(client, [storyId]);
+    return insertChapter(client, storyId, { title, text, isFrontMatter, key });
   });
 };
 
 /** Embed whatever the chapter still lacks. Safe to repeat; returns how many vectors were written. */
-export const embedChapterBlocks = async (chapterId: string): Promise<number> => {
+export const embedChapterBlocks = async (chapterId: string, signal?: AbortSignal): Promise<number> => {
   const blocks = await pendingBlocks(pool, chapterId);
   for (const block of blocks) {
+    signal?.throwIfAborted();
     const vector = await generateEmbedding(block.text, 'document'); // records embedding usage
     await pool.query(
       `INSERT INTO block_embeddings (block_id, model, dimensions, vector)

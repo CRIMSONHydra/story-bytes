@@ -19,7 +19,7 @@ import logging
 import os
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from google import genai
 from dotenv import load_dotenv
@@ -48,6 +48,8 @@ CALL_DELAY = 2.0
 _LIST_KEYS = ("entities", "relationships", "events", "thread_beats")
 _COUNT_KEYS = ("entities", "relationships", "events", "beats", "dropped_entities", "dropped_states",
                "dropped_relationships", "dropped_events", "dropped_beats", "dropped_names", "dropped_aliases")
+# The chapter moved or was deleted after it was read: its rows would land on another chapter.
+STALE = "stale"
 
 def get_db_connection():
     return db.connect()
@@ -223,9 +225,17 @@ def _wipe_story_graph(cursor, story_id: str) -> None:
         cursor.execute(f"DELETE FROM {table} WHERE story_id = %s", (story_id,))
 
 
-def _extract_and_store(conn, client: genai.Client, story_id: str, order: int, title: str,
-                       text: str, content_hash: str) -> Optional[Dict[str, int]]:
-    """One chapter in one transaction. Returns None (and records the failure) if it failed."""
+def _still_at(cursor, chapter_id: str, order: int) -> bool:
+    """True if the chapter still has this number; holds it there until the transaction ends."""
+    cursor.execute("SELECT chapter_order FROM chapters WHERE chapter_id = %s FOR SHARE", (chapter_id,))
+    row = cursor.fetchone()
+    return row is not None and row[0] == order
+
+
+def _extract_and_store(conn, client: genai.Client, story_id: str, chapter_id: str, order: int, title: str,
+                       text: str, content_hash: str) -> Union[Dict[str, int], str, None]:
+    """One chapter in one transaction. Returns None (and records the failure) if it failed, or
+    STALE (and writes nothing) if the chapter is no longer where it was read."""
     run = (story_id, order, "graph", prompts.GRAPH_MODEL, prompts.PROMPT_VERSION)
     try:
         with conn.cursor() as cur:
@@ -235,6 +245,9 @@ def _extract_and_store(conn, client: genai.Client, story_id: str, order: int, ti
         if data is None:
             raise ValueError("unparseable extraction output")
         with conn.cursor() as cur:
+            if not _still_at(cur, chapter_id, order):
+                conn.rollback()
+                return STALE
             previous = writer.extracted_hash(cur, story_id, order, "graph")
             if previous and previous != content_hash:
                 writer.delete_chapter_links(cur, story_id, order)
@@ -254,7 +267,7 @@ def _extract_and_store(conn, client: genai.Client, story_id: str, order: int, ti
 
 def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, rebuild: bool = False) -> Dict[str, Any]:
     conn = get_db_connection()
-    totals = {**{key: 0 for key in _COUNT_KEYS}, "chapters": 0, "skipped": 0, "failed": 0}
+    totals = {**{key: 0 for key in _COUNT_KEYS}, "chapters": 0, "skipped": 0, "failed": 0, STALE: 0}
     try:
         with conn.cursor() as cur:
             if rebuild:
@@ -262,20 +275,22 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
                 conn.commit()
 
             cur.execute(
-                "SELECT chapter_order, title, aggregated_text, is_front_matter FROM chapters "
+                "SELECT chapter_id, chapter_order, title, aggregated_text, is_front_matter FROM chapters "
                 "WHERE story_id = %s AND chapter_order >= %s ORDER BY chapter_order",
                 (story_id, from_chapter),
             )
             chapters = cur.fetchall()
 
-        for order, title, text, flagged in chapters:
+        for chapter_id, order, title, text, flagged in chapters:
             # Chapters loaded before the flag existed are all FALSE, so the detector still runs.
             if flagged or is_front_matter(title, text or "") or not (text or "").strip():
                 with conn.cursor() as cur:
-                    writer.delete_chapter_rows(cur, story_id, order)
-                    writer.delete_runs(cur, story_id, order, "graph")
+                    current = _still_at(cur, chapter_id, order)
+                    if current:
+                        writer.delete_chapter_rows(cur, story_id, order)
+                        writer.delete_runs(cur, story_id, order, "graph")
                 conn.commit()
-                totals["skipped"] += 1
+                totals["skipped" if current else STALE] += 1
                 continue
             title = title or f"Chapter {order}"
             content_hash = hashlib.sha256(f"{title}\0{text}".encode()).hexdigest()
@@ -284,9 +299,12 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
                         cur, story_id, order, "graph", prompts.PROMPT_VERSION, content_hash):
                     totals["skipped"] += 1
                     continue
-            counts = _extract_and_store(conn, client, story_id, order, title, text, content_hash)
+            counts = _extract_and_store(conn, client, story_id, chapter_id, order, title, text, content_hash)
             if counts is None:
                 totals["failed"] += 1
+            elif counts == STALE:
+                totals[STALE] += 1
+                logging.warning(f"  ch{order} moved or was deleted during extraction; not written")
             else:
                 for k in counts:
                     totals[k] += counts[k]

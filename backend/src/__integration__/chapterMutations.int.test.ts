@@ -22,8 +22,7 @@ vi.mock('../jobs/queue', () => ({
   enqueueIngest: vi.fn(),
   enqueueTheory: vi.fn(),
   enqueueBackfill: vi.fn(),
-  cancelIngestJob: vi.fn(),
-  getBossIngestJob: vi.fn(),
+  cancelQueuedJob: vi.fn(),
   startJobs: vi.fn(),
   stopJobs: vi.fn(),
 }));

@@ -5,17 +5,28 @@
 
 import { Request, Response } from 'express';
 
+import { isAdmin } from '../middleware/adminAuth';
 import { asyncHandler, conflict, notFound } from '../middleware/errors';
+import { abortRun } from '../jobs/cancellation';
 import { getIngestJob, listIngestJobs, getJobEvents, setIngestStatus } from '../jobs/progress';
-import { cancelIngestJob } from '../jobs/queue';
+import { cancelQueuedJob } from '../jobs/queue';
 import { logger } from '../services/logger';
+import { redactStderr } from '../services/pythonRunner';
 
 export const handleGetJob = asyncHandler(async (req: Request, res: Response) => {
   const jobId = req.params.jobId as string;
   const job = await getIngestJob(jobId);
   if (!job) throw notFound('Job not found');
   const events = await getJobEvents(jobId);
-  res.json({ job, events });
+  if (isAdmin(req)) {
+    res.json({ job, events });
+    return;
+  }
+  // Script stderr can name server paths and configuration: admins only.
+  res.json({
+    job: { ...job, error: job.error && redactStderr(job.error) },
+    events: events.map((e) => ({ ...e, message: e.message && redactStderr(e.message) })),
+  });
 });
 
 export const handleListJobs = asyncHandler(async (_req: Request, res: Response) => {
@@ -33,12 +44,13 @@ export const handleCancelJob = asyncHandler(async (req: Request, res: Response) 
     throw conflict(`Job is already ${job.status}`);
   }
 
-  // Best-effort cancel in pg-boss (no-op if already active/completed); reflect it in our record.
+  // Recorded first: nothing the dying job writes afterwards can overwrite 'cancelled'.
+  if (!(await setIngestStatus(jobId, 'cancelled'))) throw conflict('Job has already finished');
   try {
-    await cancelIngestJob(jobId);
+    await cancelQueuedJob(job.queue, jobId);
   } catch (error) {
-    logger.warn({ err: error, jobId }, 'pg-boss cancel failed (job may already be running)');
+    logger.warn({ err: error, jobId }, 'pg-boss cancel failed');
   }
-  await setIngestStatus(jobId, 'cancelled');
+  abortRun(jobId);
   res.json({ jobId, status: 'cancelled' });
 });

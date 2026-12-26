@@ -5,7 +5,9 @@
 
 import { pool } from '../db/pool';
 import { EMBEDDING_MODEL_TAG } from '../services/llm';
-import type { IngestJob, JobEvent, JobStatus } from './types';
+import { logger } from '../services/logger';
+import { JOB_TIMEOUT_MS } from './timeouts';
+import { QUEUE_INGEST, QUEUE_THEORY, type IngestJob, type JobEvent, type JobStatus } from './types';
 
 interface IngestJobRow {
   job_id: string;
@@ -14,6 +16,7 @@ interface IngestJobRow {
   status: JobStatus;
   story_id: string | null;
   error: string | null;
+  queue: string;
   created_at: Date;
   updated_at: Date;
 }
@@ -25,37 +28,62 @@ const mapJob = (r: IngestJobRow): IngestJob => ({
   status: r.status,
   storyId: r.story_id,
   error: r.error,
+  queue: r.queue,
   createdAt: r.created_at.toISOString(),
   updatedAt: r.updated_at.toISOString(),
 });
 
-const JOB_COLS = 'job_id, filename, series_title, status, story_id, error, created_at, updated_at';
+const JOB_COLS = 'job_id, filename, series_title, status, story_id, error, queue, created_at, updated_at';
 
+/** For fire-and-forget bookkeeping: a failed write must not take the job or the process down. */
+export const logJobError = (err: unknown): void => {
+  logger.error({ err }, 'Failed to record job progress');
+};
+
+/** Without a `storyId`, an upload of a file that was loaded before is tied to its story. */
 export const createIngestJob = async (
   jobId: string,
-  fields: { sourceSha256?: string; filename: string; seriesTitle?: string },
+  fields: { sourceSha256?: string; filename: string; seriesTitle?: string; queue?: string; storyId?: string },
 ): Promise<void> => {
   await pool.query(
-    `INSERT INTO ingest_jobs (job_id, source_sha256, filename, series_title, status)
-     VALUES ($1, $2, $3, $4, 'queued')`,
-    [jobId, fields.sourceSha256 ?? null, fields.filename, fields.seriesTitle ?? null],
+    `INSERT INTO ingest_jobs (job_id, source_sha256, filename, series_title, status, queue, story_id)
+     VALUES ($1, $2::text, $3, $4, 'queued', $5,
+             COALESCE($6::uuid, (SELECT story_id FROM stories WHERE external_id = 'sha256:' || $2::text)))`,
+    [jobId, fields.sourceSha256 ?? null, fields.filename, fields.seriesTitle ?? null,
+      fields.queue ?? QUEUE_INGEST, fields.storyId ?? null],
   );
 };
 
+/**
+ * Move a job to `status`. A cancelled job stays cancelled, and a finished one cannot be cancelled:
+ * returns false when nothing was changed.
+ */
 export const setIngestStatus = async (
   jobId: string,
   status: JobStatus,
   fields: { storyId?: string; error?: string } = {},
-): Promise<void> => {
-  await pool.query(
+): Promise<boolean> => {
+  const { rowCount } = await pool.query(
     `UPDATE ingest_jobs
-     SET status = $2,
+     SET status = $2::text,
          story_id = COALESCE($3, story_id),
-         error = COALESCE($4, error),
+         error = CASE WHEN $2::text = 'completed' THEN NULL ELSE COALESCE($4, error) END,
+         started_at = CASE WHEN $2::text = 'active' THEN NOW() ELSE started_at END,
          updated_at = NOW()
-     WHERE job_id = $1`,
+     WHERE job_id = $1 AND status <> 'cancelled'
+       AND ($2::text <> 'cancelled' OR status NOT IN ('completed', 'failed'))`,
     [jobId, status, fields.storyId ?? null, fields.error ?? null],
   );
+  return (rowCount ?? 0) > 0;
+};
+
+/** Note which story a running job is writing to. */
+export const setJobStory = async (jobId: string, storyId: string): Promise<void> => {
+  await pool.query('UPDATE ingest_jobs SET story_id = $2, updated_at = NOW() WHERE job_id = $1', [jobId, storyId]);
+};
+
+export const touchJob = async (jobId: string): Promise<void> => {
+  await pool.query(`UPDATE ingest_jobs SET updated_at = NOW() WHERE job_id = $1 AND status = 'active'`, [jobId]);
 };
 
 export const getIngestJob = async (jobId: string): Promise<IngestJob | null> => {
@@ -70,27 +98,62 @@ export const listIngestJobs = async (limit = 50): Promise<IngestJob[]> => {
 };
 
 /**
- * Dedup: the most recent job for identical file bytes that hasn't failed/cancelled. A completed job
- * whose story still has unembedded text is not reused, so uploading the file again resumes the load.
- * The block filter mirrors ingestion/loader/embed.py.
+ * Dedup on identical file bytes: the latest such job is reused if it is still in flight (and showed
+ * life within the hour), or completed with a story that exists. A completed job whose story still has
+ * unembedded text is not reused, so uploading the file again resumes the load. The block filter
+ * mirrors ingestion/loader/embed.py.
  */
 export const findReusableJobBySha = async (sha: string): Promise<IngestJob | null> => {
   const { rows } = await pool.query<IngestJobRow>(
     `WITH latest AS (
        SELECT ${JOB_COLS} FROM ingest_jobs
-       WHERE source_sha256 = $1 AND status IN ('queued', 'active', 'completed')
+       WHERE source_sha256 = $1 AND status IN ('queued', 'active', 'awaiting_confirmation', 'completed')
        ORDER BY created_at DESC LIMIT 1
      )
      SELECT ${JOB_COLS} FROM latest
-     WHERE latest.status <> 'completed' OR NOT EXISTS (
+     WHERE (latest.status <> 'completed' AND latest.updated_at > NOW() - INTERVAL '1 hour')
+        OR (latest.status = 'completed' AND latest.story_id IS NOT NULL AND NOT EXISTS (
        SELECT 1 FROM chapters c JOIN chapter_blocks cb ON cb.chapter_id = c.chapter_id
        WHERE c.story_id = latest.story_id AND cb.block_type = 'text'
          AND length(btrim(cb.text_content, E' \\t\\r\\n')) > 10
          AND NOT EXISTS (SELECT 1 FROM block_embeddings e
-                         WHERE e.block_id = cb.block_id AND e.model = $2))`,
+                         WHERE e.block_id = cb.block_id AND e.model = $2)))`,
     [sha, EMBEDDING_MODEL_TAG],
   );
   return rows[0] ? mapJob(rows[0]) : null;
+};
+
+/** A running job beats every minute; silence this long means its process is gone. */
+const HEARTBEAT_LAPSE_MS = 5 * 60 * 1000;
+export const INTERRUPTED = 'interrupted by restart';
+
+/**
+ * Fail the `active` rows nothing is running any more: past their timeout, or without a heartbeat.
+ * Theory submissions have no heartbeat, so only their timeout applies. Returns how many were failed.
+ */
+export const reconcileStaleJobs = async (): Promise<number> => {
+  const jobs = await pool.query(
+    `UPDATE ingest_jobs j SET status = 'failed', error = $1, updated_at = NOW()
+     FROM unnest($2::text[], $3::float8[]) AS t(queue, timeout_ms)
+     WHERE j.status = 'active' AND j.queue = t.queue
+       AND (COALESCE(j.started_at, j.updated_at) < NOW() - t.timeout_ms * INTERVAL '1 millisecond'
+            OR j.updated_at < NOW() - $4::float8 * INTERVAL '1 millisecond')`,
+    [INTERRUPTED, Object.keys(JOB_TIMEOUT_MS), Object.values(JOB_TIMEOUT_MS), HEARTBEAT_LAPSE_MS],
+  );
+  const theories = await pool.query(
+    `UPDATE theory_submissions SET status = 'failed', error = $1, updated_at = NOW()
+     WHERE status = 'active' AND updated_at < NOW() - $2::float8 * INTERVAL '1 millisecond'`,
+    [INTERRUPTED, JOB_TIMEOUT_MS[QUEUE_THEORY]],
+  );
+  return (jobs.rowCount ?? 0) + (theories.rowCount ?? 0);
+};
+
+/** Rows still `queued` after a minute, for checking against what the queue actually holds. */
+export const listQueuedJobs = async (): Promise<{ jobId: string; queue: string }[]> => {
+  const { rows } = await pool.query<{ job_id: string; queue: string }>(
+    `SELECT job_id, queue FROM ingest_jobs WHERE status = 'queued' AND updated_at < NOW() - INTERVAL '1 minute'`,
+  );
+  return rows.map((r) => ({ jobId: r.job_id, queue: r.queue }));
 };
 
 export const recordJobEvent = async (

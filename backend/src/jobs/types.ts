@@ -60,6 +60,7 @@ export interface IngestJob {
   status: JobStatus;
   storyId: string | null;
   error: string | null;
+  queue: string;
   createdAt: string;
   updatedAt: string;
 }

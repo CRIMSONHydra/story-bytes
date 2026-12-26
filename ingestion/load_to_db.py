@@ -57,6 +57,7 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
         if not row:
             raise LoadError(f"No story {args.append_to_story}")
         story_id, title, content_type = str(row[0]), row[1], row[2]
+        emit_event("progress", stage="story", story_id=story_id)
         images = ImageSources(json_dir, story_dir(data_dir, story_id))
         counts = append_chapter(conn, story_id, chapters[0], images)
         return story_id, title, content_type, counts, images
@@ -74,6 +75,8 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
     )
     with conn, conn.cursor() as cur:
         story_id = upsert_story(cur, data, options)
+    # Committed: tells the backend which story is being written, so it can hold off chapter edits.
+    emit_event("progress", stage="story", story_id=story_id)
     images = ImageSources(json_dir, story_dir(data_dir, story_id))
     counts = sync_chapters(conn, story_id, chapters, images, args.mode)
     return story_id, data.get("title", "Unknown"), options.content_type, counts, images
