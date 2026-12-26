@@ -9,7 +9,7 @@
  * the 429 behavior is covered directly against the factory.
  */
 
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import type { Request, RequestHandler, Response } from 'express';
 
 const isTest = process.env.NODE_ENV === 'test';
