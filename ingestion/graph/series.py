@@ -5,7 +5,8 @@ from strictly earlier volumes gets a `same_as` link and `series_root_id`, the ea
 chain. Only names known where the entity first appears are matched: a later alias is an identity
 reveal, and merging on it would tell a reader before the story does. So a returning character who is
 introduced by a description and named later in volume N stays unlinked, which errs safe. Unnumbered
-volumes are never linked. Links are derived data, recomputed for the whole series each time, without model calls.
+volumes are never linked. A series is one account's: another library's volumes of the same name are
+not part of it. Links are derived data, recomputed for the whole series each time, without model calls.
 """
 
 from collections import defaultdict
@@ -36,8 +37,9 @@ class _Claim(NamedTuple):
 def _series_story_ids(cursor, story_id: str) -> List[str]:
     cursor.execute(
         """SELECT story_id::text FROM stories
-           WHERE series_title = (SELECT series_title FROM stories WHERE story_id = %s)""",
-        (story_id,),
+           WHERE series_title = (SELECT series_title FROM stories WHERE story_id = %s)
+             AND account_id = (SELECT account_id FROM stories WHERE story_id = %s)""",
+        (story_id, story_id),
     )
     return [row[0] for row in cursor.fetchall()]
 
@@ -78,8 +80,11 @@ def clear_series_links(cursor, story_id: str, series_titles: List[Optional[str]]
     """Drop the links of a story and of the series it left and joined, until the next relink: after a
     change of reading order, what justified a link may be a later reveal."""
     _lock_series(cursor, [title for title in series_titles if title is not None])
-    cursor.execute("SELECT story_id::text FROM stories WHERE story_id = %s OR series_title = ANY(%s)",
-                   (story_id, [title for title in series_titles if title is not None]))
+    cursor.execute(
+        """SELECT story_id::text FROM stories
+           WHERE story_id = %s
+              OR (series_title = ANY(%s) AND account_id = (SELECT account_id FROM stories WHERE story_id = %s))""",
+        (story_id, [title for title in series_titles if title is not None], story_id))
     _clear_links(cursor, [row[0] for row in cursor.fetchall()])
 
 

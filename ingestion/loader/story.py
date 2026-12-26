@@ -3,6 +3,9 @@
 A story is identified by the hash of its source file (`external_id = sha256:<hex>`), never by the
 file name, so two uploads called `chapter1.txt` can never overwrite each other. Rows loaded before
 that rule keep their old `external_id`; they are adopted only on evidence that it is the same work.
+
+Identity is per account: the same file in another library is a different story, and is never found,
+adopted or updated from here.
 """
 
 import hashlib
@@ -15,6 +18,8 @@ from typing import Any, Dict, Optional
 from ingestion.graph.series import clear_series_links
 
 HASH_PREFIX = "sha256:"
+# Owns everything loaded without --account-id (services/requestContext.ts).
+LOCAL_ACCOUNT_ID = "00000000-0000-0000-0000-0000000000a1"
 # Shorter texts (title pages, notices) are too easily identical between different works.
 MIN_EVIDENCE_CHARS = 500
 
@@ -27,6 +32,7 @@ class StoryOptions:
     source_stem: str = ""
     series_title: str = ""
     volume_number: Optional[int] = None
+    account_id: str = LOCAL_ACCOUNT_ID
 
 
 def file_sha256(path: Path) -> str:
@@ -69,7 +75,7 @@ def _shares_chapter_text(cursor, story_id: str, data: Dict[str, Any]) -> bool:
     return cursor.fetchone() is not None
 
 
-def _find_legacy_story(cursor, data: Dict[str, Any], source_stem: str) -> Optional[str]:
+def _find_legacy_story(cursor, data: Dict[str, Any], options: StoryOptions) -> Optional[str]:
     """A pre-hash row under the extractor's identifier, if it is demonstrably the same work.
 
     Shared chapter text is always required: publishers and tools reuse identifiers and titles. A real
@@ -78,12 +84,13 @@ def _find_legacy_story(cursor, data: Dict[str, Any], source_stem: str) -> Option
     identifier = data.get("identifier")
     if not identifier or str(identifier).startswith(HASH_PREFIX):
         return None
-    cursor.execute("SELECT story_id, title FROM stories WHERE external_id = %s", (identifier,))
+    cursor.execute("SELECT story_id, title FROM stories WHERE external_id = %s AND account_id = %s",
+                   (identifier, options.account_id))
     row = cursor.fetchone()
     if not row:
         return None
     story_id, title = row
-    same = ((identifier == source_stem or title == data.get("title"))
+    same = ((identifier == options.source_stem or title == data.get("title"))
             and _shares_chapter_text(cursor, story_id, data))
     if not same:
         logging.warning("A story with identifier %r exists but looks like a different work; "
@@ -92,10 +99,10 @@ def _find_legacy_story(cursor, data: Dict[str, Any], source_stem: str) -> Option
 
 
 def find_story(cursor, data: Dict[str, Any], options: StoryOptions) -> Optional[str]:
-    cursor.execute("SELECT story_id FROM stories WHERE external_id = %s",
-                   (HASH_PREFIX + options.source_sha256,))
+    cursor.execute("SELECT story_id FROM stories WHERE external_id = %s AND account_id = %s",
+                   (HASH_PREFIX + options.source_sha256, options.account_id))
     row = cursor.fetchone()
-    return row[0] if row else _find_legacy_story(cursor, data, options.source_stem)
+    return row[0] if row else _find_legacy_story(cursor, data, options)
 
 
 def upsert_story(cursor, data: Dict[str, Any], options: StoryOptions) -> str:
@@ -137,12 +144,12 @@ def upsert_story(cursor, data: Dict[str, Any], options: StoryOptions) -> str:
     cursor.execute(
         """
         INSERT INTO stories (external_id, title, authors, language, content_type, series_title,
-                             volume_number, source_sha256, source_path)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                             volume_number, source_sha256, source_path, account_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING story_id
         """,
         (external_id, title, data.get("authors", []), data.get("language"), options.content_type,
          options.series_title or compute_series_title(title or ""), volume,
-         options.source_sha256, options.source_path),
+         options.source_sha256, options.source_path, options.account_id),
     )
     return str(cursor.fetchone()[0])
