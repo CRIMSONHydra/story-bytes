@@ -411,6 +411,8 @@ Phase 1 (Fix embeddings)
 
 ## Audit remediation
 
+- [x] Chapter reorder/delete carry all chapter-numbered data with them; paste-append is queued and
+  idempotent.
 - [x] Loader: hash-based story identity, volume numbers, diff-by-default re-ingest, append-to-story,
   story-scoped image store, resumable embedding (migration 1700000000011)
 - [x] Retrieval: OR keyword search, similarity-ranked images, `is_front_matter` flag everywhere, surfaced

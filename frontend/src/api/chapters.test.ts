@@ -22,9 +22,9 @@ describe('chapters API', () => {
   });
 
   it('appendChapter POSTs title + text', async () => {
-    const fn = stub({ chapterId: 'c', order: 3, blocks: 2 }, 201);
+    const fn = stub({ chapterId: 'c', order: 3, blocks: 2, jobId: 'j' }, 202);
     const res = await appendChapter('s1', { title: 'T', text: 'body' });
-    expect(res).toMatchObject({ order: 3, blocks: 2 });
+    expect(res).toMatchObject({ order: 3, blocks: 2, jobId: 'j' });
     expect(JSON.parse(fn.mock.calls[0][1].body)).toEqual({ title: 'T', text: 'body' });
   });
 

@@ -12,9 +12,10 @@ import {
   updateChapter,
   deleteChapterWithCount,
   reorderChapters,
-  appendChapter,
-  estimateAppendCost,
 } from '../services/chapters';
+import { appendChapter, estimateAppendCost } from '../services/chapterAppend';
+import { enqueueEmbedChapter } from '../jobs/queue';
+import { setIngestStatus } from '../jobs/progress';
 
 const uuidSchema = z.string().uuid();
 const parseId = (v: unknown): string => {
@@ -61,16 +62,9 @@ export const handleReorderChapters = asyncHandler(async (req: Request, res: Resp
   const parsed = reorderSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
 
-  // `order` must be exactly this story's chapter set — a subset/foreign id would leave untouched
-  // chapters at their old positions and collide on the unique (story_id, chapter_order) index.
-  const existing = await listChaptersForAdmin(storyId);
-  const existingIds = new Set(existing.map((c) => c.chapterId));
-  const provided = new Set(parsed.data.order);
-  if (existingIds.size !== provided.size || [...existingIds].some((id) => !provided.has(id))) {
-    throw badRequest('order must contain exactly the chapters for this story');
+  if (!(await reorderChapters(storyId, parsed.data.order))) {
+    throw badRequest('order must contain exactly the chapters for this story, each once');
   }
-
-  await reorderChapters(storyId, parsed.data.order);
   res.json({ reordered: parsed.data.order.length });
 });
 
@@ -78,13 +72,30 @@ export const handleAppendChapter = asyncHandler(async (req: Request, res: Respon
   const storyId = parseId(req.params.storyId);
   const parsed = appendSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
-  const result = await appendChapter(storyId, parsed.data.title, parsed.data.text, parsed.data.isFrontMatter ?? false);
-  res.status(201).json(result);
+  const { title, text, isFrontMatter } = parsed.data;
+  const appended = await appendChapter(storyId, title, text, isFrontMatter ?? false);
+  if (!appended) throw notFound('Story not found');
+
+  const { needsEmbedding, ...result } = appended;
+  if (needsEmbedding) {
+    try {
+      await enqueueEmbedChapter(result.jobId, { storyId, chapterId: result.chapterId });
+    } catch (error) {
+      // Marking the job dead lets a retry of this request queue a new one.
+      await setIngestStatus(result.jobId, 'failed', { error: 'Could not queue embedding' });
+      throw error;
+    }
+  } else {
+    await setIngestStatus(result.jobId, 'completed');
+  }
+  res.status(202).json(result);
 });
 
 export const handleEstimateAppend = asyncHandler(async (req: Request, res: Response) => {
-  parseId(req.params.storyId);
+  const storyId = parseId(req.params.storyId);
   const parsed = estimateSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
-  res.json(estimateAppendCost(parsed.data.text));
+  const estimate = await estimateAppendCost(storyId, parsed.data.text);
+  if (!estimate) throw notFound('Story not found');
+  res.json(estimate);
 });

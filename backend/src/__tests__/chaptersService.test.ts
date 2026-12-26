@@ -1,98 +1,86 @@
 /**
- * Chapter-management service tests (M13): paste-append embeds only the new chapter's chunks inside a
- * transaction (rolls back on embedding failure), delete reports the annotation count, cost estimate
- * is pure.
+ * Chapter endpoints (M13) with the database-backed services mocked: request validation, status
+ * codes, and when a pasted chapter is queued for embedding. The SQL itself is covered against a real
+ * Postgres in __integration__/chapterMutations.int.test.ts.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
 
-vi.mock('../db/pool', () => ({
-  pool: { query: vi.fn(), connect: vi.fn() },
-  checkDatabase: vi.fn(),
-  closePool: vi.fn(),
+vi.mock('../services/chapters', () => ({
+  listChaptersForAdmin: vi.fn(),
+  updateChapter: vi.fn(),
+  deleteChapterWithCount: vi.fn(),
+  reorderChapters: vi.fn(),
 }));
-vi.mock('../services/llm', async (orig) => ({
-  ...(await orig<typeof import('../services/llm')>()),
-  generateEmbedding: vi.fn().mockResolvedValue([0.1, 0.2, 0.3]),
-}));
+vi.mock('../services/chapterAppend', () => ({ appendChapter: vi.fn(), estimateAppendCost: vi.fn() }));
+vi.mock('../jobs/queue', () => ({ enqueueEmbedChapter: vi.fn(), enqueueIngest: vi.fn() }));
+vi.mock('../jobs/progress', () => ({ setIngestStatus: vi.fn() }));
 
-import { pool } from '../db/pool';
-import * as llm from '../services/llm';
-import { appendChapter, deleteChapterWithCount, estimateAppendCost } from '../services/chapters';
+import { createApp } from '../app';
+import * as append from '../services/chapterAppend';
+import * as chapters from '../services/chapters';
+import * as queue from '../jobs/queue';
+import * as progress from '../jobs/progress';
 
-const mockQuery = vi.mocked(pool.query);
-const mockConnect = vi.mocked(pool.connect);
+const STORY = '11111111-1111-4111-8111-111111111111';
+const CHAPTER = '22222222-2222-4222-8222-222222222222';
+const app = createApp();
+const appended = { chapterId: CHAPTER, order: 3, blocks: 2, jobId: 'job-1', needsEmbedding: true };
+const post = (path: string, body: object) => request(app).post(`/api/stories/${STORY}/chapters${path}`).send(body);
 
-/** A transaction client whose query() returns canned results keyed by SQL text. */
-const makeClient = () => {
-  const query = vi.fn((sql: unknown) => {
-    const s = String(sql);
-    if (s.includes('INSERT INTO chapters')) return Promise.resolve({ rows: [{ chapter_id: 'ch-new', chapter_order: 12 }] });
-    if (s.includes('INSERT INTO chapter_blocks')) return Promise.resolve({ rows: [{ block_id: 'blk' }] });
-    return Promise.resolve({ rows: [], rowCount: 1 });
-  });
-  return { query, release: vi.fn() };
-};
-
-describe('estimateAppendCost', () => {
-  it('estimates tokens (~chars/4) and a non-negative cost', () => {
-    const est = estimateAppendCost('some pasted chapter text that is long enough to count');
-    expect(est.chunks).toBe(1);
-    expect(est.estimatedTokens).toBeGreaterThan(0);
-    expect(est.estimatedCostUsd).toBeGreaterThanOrEqual(0);
+describe('chapter endpoints', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
   });
 
-  it('drops trivially short chunks', () => {
-    expect(estimateAppendCost('hi').chunks).toBe(0);
-  });
-});
-
-describe('appendChapter', () => {
-  afterEach(() => vi.restoreAllMocks());
-
-  it('appends at max+1 (atomic), embeds each chunk, invalidates summaries, and commits', async () => {
-    const client = makeClient();
-    mockConnect.mockResolvedValue(client as never);
-
-    const result = await appendChapter('story-1', 'New Chapter', 'A'.repeat(50));
-
-    expect(result).toMatchObject({ chapterId: 'ch-new', order: 12, blocks: 1 });
-    expect(llm.generateEmbedding).toHaveBeenCalledTimes(1);
-    expect(llm.generateEmbedding).toHaveBeenCalledWith(expect.any(String), 'document');
-    const sqls = client.query.mock.calls.map((c) => String(c[0]));
-    expect(sqls).toContain('BEGIN');
-    expect(sqls.some((s) => s.includes('INSERT INTO block_embeddings'))).toBe(true);
-    expect(sqls.some((s) => s.includes('DELETE FROM chapter_summaries'))).toBe(true);
-    expect(sqls).toContain('COMMIT');
-    expect(client.release).toHaveBeenCalled();
+  it('append answers 202 with the job and queues embedding', async () => {
+    vi.mocked(append.appendChapter).mockResolvedValue(appended);
+    const res = await post('', { title: 'T', text: 'body' }).expect(202);
+    expect(res.body).toEqual({ chapterId: CHAPTER, order: 3, blocks: 2, jobId: 'job-1' });
+    expect(queue.enqueueEmbedChapter).toHaveBeenCalledWith('job-1', { storyId: STORY, chapterId: CHAPTER });
   });
 
-  it('rolls back (no COMMIT) when an embedding fails mid-loop', async () => {
-    const client = makeClient();
-    mockConnect.mockResolvedValue(client as never);
-    vi.mocked(llm.generateEmbedding).mockRejectedValueOnce(new Error('Embedding API down'));
-
-    await expect(appendChapter('story-1', 'Fail', 'A'.repeat(50))).rejects.toThrow('Embedding API down');
-    const sqls = client.query.mock.calls.map((c) => String(c[0]));
-    expect(sqls).toContain('ROLLBACK');
-    expect(sqls).not.toContain('COMMIT');
-    expect(client.release).toHaveBeenCalled();
-  });
-});
-
-describe('deleteChapterWithCount', () => {
-  afterEach(() => vi.restoreAllMocks());
-
-  it('returns the attached annotation count on delete', async () => {
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ story_id: 's1', annotation_count: '3' }] } as never)
-      .mockResolvedValueOnce({ rowCount: 1 } as never)
-      .mockResolvedValueOnce({ rowCount: 1 } as never);
-    expect(await deleteChapterWithCount('ch1')).toEqual({ annotationCount: 3 });
+  it('append with nothing to embed completes the job without queueing', async () => {
+    vi.mocked(append.appendChapter).mockResolvedValue({ ...appended, needsEmbedding: false });
+    await post('', { title: 'T', text: 'body' }).expect(202);
+    expect(queue.enqueueEmbedChapter).not.toHaveBeenCalled();
+    expect(progress.setIngestStatus).toHaveBeenCalledWith('job-1', 'completed');
   });
 
-  it('returns null for an unknown chapter', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
-    expect(await deleteChapterWithCount('nope')).toBeNull();
+  it('a queueing failure fails the job and the request', async () => {
+    vi.mocked(append.appendChapter).mockResolvedValue(appended);
+    vi.mocked(queue.enqueueEmbedChapter).mockRejectedValue(new Error('down'));
+    await post('', { title: 'T', text: 'body' }).expect(500);
+    expect(progress.setIngestStatus).toHaveBeenCalledWith('job-1', 'failed', expect.anything());
+  });
+
+  it.each([{}, { title: '', text: 'x' }, { title: 'T', text: '   ' }])('rejects append body %j', async (body) => {
+    await post('', body).expect(400);
+    expect(append.appendChapter).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 for an unknown story', async () => {
+    vi.mocked(append.appendChapter).mockResolvedValue(null);
+    vi.mocked(append.estimateAppendCost).mockResolvedValue(null);
+    await post('', { title: 'T', text: 'body' }).expect(404);
+    await post('/estimate', { text: 'body' }).expect(404);
+  });
+
+  it('reorder answers 400 when the ids are not the story chapter set', async () => {
+    vi.mocked(chapters.reorderChapters).mockResolvedValue(false);
+    await post('/reorder', { order: [CHAPTER, CHAPTER] }).expect(400);
+  });
+
+  it('reorder answers 200 on success', async () => {
+    vi.mocked(chapters.reorderChapters).mockResolvedValue(true);
+    expect((await post('/reorder', { order: [CHAPTER] }).expect(200)).body).toEqual({ reordered: 1 });
+  });
+
+  it('delete and update answer 404 for an unknown chapter', async () => {
+    vi.mocked(chapters.deleteChapterWithCount).mockResolvedValue(null);
+    vi.mocked(chapters.updateChapter).mockResolvedValue(null);
+    await request(app).delete(`/api/chapters/${CHAPTER}`).expect(404);
+    await request(app).patch(`/api/chapters/${CHAPTER}`).send({ title: 'x' }).expect(404);
   });
 });

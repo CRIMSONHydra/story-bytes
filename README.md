@@ -196,7 +196,7 @@ story's series or number with `PATCH /api/admin/stories/:storyId`
 | GET | `/api/stories/:storyId/graph` · `/entities/:id` · `/threads` | Spoiler-gated knowledge graph (M15) |
 | GET/POST | `/api/stories/:id/cast` · `/entities/:id/image` · `/generated-images/:id` | Cast + spoiler-safe AI portraits (M17) |
 | POST/GET | `/api/stories/:id/theories` · `/api/theories/:id` | Fan-theory submit (async classify) + poll (M19) |
-| GET/POST | `/api/stories/:id/chapters/manage` · `/api/chapters/:id` | Chapter management + paste-append (M13) |
+| GET/POST | `/api/stories/:id/chapters/manage` · `/api/chapters/:id` | Chapter management + paste-append (M13); append returns 202 + `jobId` and embeds in the background |
 | GET | `/api/assets/:assetId/image` · `/api/stories/:storyId/image?path=...` | Serve images |
 | GET/PUT | `/api/stories/:storyId/progress` | Reading progress (per profile) |
 | GET | `/api/stories/:storyId/series-chapters` · `/api/series` | Cross-volume / series listing |

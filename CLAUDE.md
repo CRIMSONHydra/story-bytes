@@ -126,6 +126,8 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   leak guard. The loader deletes a removed chapter's graph rows and the links touching any rewritten or
   removed chapter.
 - Vector search uses HNSW indexes on `block_embeddings`, `asset_embeddings`, and `knowledge_embeddings`
+- Renumbering/deleting chapters must go through `services/chapterRemap.ts`: it moves or removes every
+  chapter-numbered column and drops cached summaries/portraits. **Add any new chapter-numbered column there.**
 - Front-matter chapters (ToC, credits, etc.) are filtered from API responses
 - Ingest data: `uv run python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
   (story identity = `sha256:` of that file; images go to `$DATA_DIR/stories/<story_id>/assets/` and
@@ -157,7 +159,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/admin/jobs` | Recent ingest jobs (admin) · `POST /api/admin/jobs/:jobId/cancel` |
 | PATCH | `/api/admin/stories/:storyId` | Set `{seriesTitle?, volumeNumber?}` (admin). `volume_number` is the only series order; NULL is never a prior volume (`listSeriesVolumes` in `services/spoilerScope.ts`) |
 | GET | `/api/admin/usage` | LLM token usage + read-time cost (M6, admin) |
-| GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management (M13); paste-append `POST /api/stories/:id/chapters` + `/estimate` |
+| GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management (M13); paste-append `POST /api/stories/:id/chapters` (**202** `{chapterId, order, blocks, jobId}`; embedding is queued, retries return the same chapter) + `/estimate` |
 | GET/POST | `/api/stories/:id/cast`, `/entities/:id/image`, `/generated-images/:id` | Character cast + spoiler-safe image generation (M17) |
 | GET/POST | `/api/stories/:id/theories`, `/api/theories/:id` | Fan-theory submit (async, spoiler-classified) + poll (M19) |
 | POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set — graph→foreshadow→appearance (M-Backfill) |

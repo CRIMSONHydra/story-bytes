@@ -6,6 +6,13 @@ export const QUEUE_INGEST = 'ingest';
 export const QUEUE_ENRICH = 'enrich-story';
 export const QUEUE_THEORY = 'theory-submission';
 export const QUEUE_BACKFILL = 'backfill';
+export const QUEUE_EMBED_CHAPTER = 'embed-chapter';
+
+/** Payload for embedding a pasted chapter. The pg-boss job id doubles as ingest_jobs.job_id. */
+export interface EmbedChapterJobData {
+  storyId: string;
+  chapterId: string;
+}
 
 /** Payload for a backfill job (M-Backfill) — bring a story up to the current feature set. */
 export interface BackfillJobData {

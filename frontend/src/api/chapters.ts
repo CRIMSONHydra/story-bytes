@@ -28,7 +28,7 @@ export const estimateAppend = (storyId: string, text: string): Promise<AppendEst
 export const appendChapter = (
   storyId: string,
   body: { title: string; text: string; isFrontMatter?: boolean },
-): Promise<{ chapterId: string; order: number; blocks: number }> =>
+): Promise<{ chapterId: string; order: number; blocks: number; jobId: string }> =>
   apiPost(`/api/stories/${storyId}/chapters`, body);
 
 export const updateChapter = (
