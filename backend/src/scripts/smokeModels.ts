@@ -1,6 +1,7 @@
 /**
  * Manual live smoke test of the configured Gemini models (`pnpm --filter backend smoke:models`).
  * Calls the real API (costs a few cents); never run from automated tests.
+ * It records no `llm_usage` rows by design: it needs no database, and its calls are not app usage.
  */
 
 // Must stay first: loads .env so model overrides apply when config/models is evaluated.

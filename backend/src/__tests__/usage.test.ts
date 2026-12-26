@@ -2,6 +2,12 @@
  * Usage/cost tests (M6): read-time pricing math + the aggregated /api/admin/usage report.
  */
 
+// Default model ids must not depend on the developer's shell or .env overrides.
+vi.hoisted(() => {
+  for (const name of ['GEMINI_MAIN_MODEL', 'GEMINI_LITE_MODEL', 'GEMINI_IMAGE_MODEL']) delete process.env[name];
+});
+vi.mock('dotenv', () => ({ default: { config: () => ({ parsed: {} }) } }));
+
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 

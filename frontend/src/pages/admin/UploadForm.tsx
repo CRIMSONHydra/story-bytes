@@ -39,7 +39,7 @@ function AnsweredJob({ jobId, listed, onSettled }: AnsweredJobProps) {
 
   if (!timedOut) return null;
   const name = detail?.job.filename ?? listed?.filename ?? 'An answered upload';
-  return <p className="upload-status">{name} is still running. Reload the page to check on it.</p>;
+  return <p className="upload-status">{name} is still running; reload later to see the result.</p>;
 }
 
 /** Finished, or back to waiting for the uploader. */

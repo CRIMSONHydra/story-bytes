@@ -25,6 +25,26 @@ describe('startWithRetry', () => {
     expect(at).toEqual([0, 1000, 3000, 7000, 11_000]);
   });
 
+  it('gives up on an attempt that never settles, without starting another', async () => {
+    const start = vi.fn(() => new Promise<void>(() => undefined));
+    const done = startWithRetry(start, { timeoutMs: 5000 }).then(() => 'started', (err: Error) => err.message);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await done).toBe('Job queue start timed out');
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts the time already spent retrying against a later hang', async () => {
+    let attempts = 0;
+    const start = vi.fn(() => {
+      attempts += 1;
+      return attempts === 1 ? Promise.reject(new Error('refused')) : new Promise<void>(() => undefined);
+    });
+    const done = startWithRetry(start, { timeoutMs: 5000 }).then(() => 'started', (err: Error) => err.message);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await done).toBe('Job queue start timed out');
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it('throws the last error once two minutes are up', async () => {
     let attempts = 0;
     const start = vi.fn(async () => {
