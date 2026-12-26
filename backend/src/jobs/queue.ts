@@ -98,6 +98,18 @@ export const startJobs = async (): Promise<void> => {
   if (!env.databaseUrl) throw new Error('DATABASE_URL required to start the job queue');
 
   boss = new PgBoss(env.databaseUrl);
+  try {
+    await startWorkers(boss);
+  } catch (err) {
+    // Leave nothing behind, so that the next attempt starts from scratch.
+    clearInterval(reconcileTimer);
+    await boss.stop({ graceful: false }).catch(logJobError);
+    boss = null;
+    throw err;
+  }
+};
+
+const startWorkers = async (boss: PgBoss): Promise<void> => {
   boss.on('error', (err) => logger.error({ err }, 'pg-boss error'));
   await boss.start();
   for (const queue of QUEUES) {

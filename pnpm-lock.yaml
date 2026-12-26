@@ -223,6 +223,9 @@ importers:
       multer:
         specifier: ^2.5.0
         version: 2.5.0
+      node-pg-migrate:
+        specifier: ^9.0.1
+        version: 9.0.1(@types/pg@8.23.1)(pg@8.23.1)
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -272,9 +275,6 @@ importers:
       eslint-config-prettier:
         specifier: ^10.2.0
         version: 10.2.0(eslint@10.17.0(jiti@2.7.0))
-      node-pg-migrate:
-        specifier: ^9.0.1
-        version: 9.0.1(@types/pg@8.23.1)(pg@8.23.1)
       pino-pretty:
         specifier: ^13.2.0
         version: 13.2.0

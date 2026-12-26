@@ -55,6 +55,18 @@ afterAll(async () => {
 });
 
 describe('startJobs', () => {
+  it('leaves nothing behind after a failed start, so a retry starts again', async () => {
+    await stopJobs();
+    boss.start.mockRejectedValueOnce(new Error('database is starting up'));
+    boss.stop.mockResolvedValue(undefined);
+    await expect(startJobs()).rejects.toThrow('database is starting up');
+    await expect(enqueueIngestContinue('j', {} as never)).rejects.toThrow('not started');
+    boss.work.mockClear();
+    await startJobs();
+    expect(boss.work).toHaveBeenCalled();
+    workers = Object.fromEntries(boss.work.mock.calls.map(([name, , handler]) => [name, handler]));
+  });
+
   it('gives every queue an expiry just past its job budget, and reconciles', () => {
     expect(expiry).toEqual({
       ingest: 2.5 * HOUR + 300, 'enrich-story': 6 * HOUR + 300, backfill: 6 * HOUR + 300,

@@ -11,6 +11,7 @@ import { closePool } from './db/pool';
 import { logger } from './services/logger';
 import { detectForeignAccounts } from './services/libraryScope';
 import { startJobs, stopJobs } from './jobs/queue';
+import { startWithRetry } from './jobs/startWithRetry';
 import { createShutdown } from './jobs/shutdown';
 import { moveLegacyGeneratedImages } from './services/generatedStore';
 
@@ -31,9 +32,12 @@ void detectForeignAccounts().then(() => {
 // Portraits generated before DATA_DIR held them (best effort; logs its own failures).
 void moveLegacyGeneratedImages();
 
-// Start the background job queue. Non-fatal if it fails — the API still serves reads; only async
-// ingestion is unavailable until the queue can connect.
-void startJobs().catch((err) => logger.error({ err }, 'Failed to start job queue (async ingest disabled)'));
+// Start the background job queue. Without it nothing uploaded would ever run, so giving up is fatal
+// (the supervisor, or the developer, restarts the process).
+void startWithRetry(startJobs).catch((err) => {
+  logger.fatal({ err }, 'Failed to start the job queue');
+  process.exit(1);
+});
 
 const shutdown = createShutdown({
   closeServer: () => new Promise<void>((done) => (server ? server.close(() => done()) : done())),
