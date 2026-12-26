@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import sys
 import urllib.error
 from pathlib import Path
@@ -20,14 +21,18 @@ REFUSAL = "I can't find that in what you've read."
 LINK = {"setup_chapter": 5, "payoff_chapter": 9, "setup_summary": "a light", "payoff_summary": "rebirth"}
 
 
-def _judge_client(leaked=False, raw=None):
+def _judge_client(leaked=False, raw=None, broken=None, error=None):
     """A fake Gemini client: helpful iff the graded answer contains the expected phrase."""
     client = MagicMock()
 
     def generate_content(model, contents, config):
         response = MagicMock()
         response.usage_metadata = None
-        if raw is not None:
+        if broken and broken in contents:
+            if error:
+                raise error
+            response.text = "{}"
+        elif raw is not None:
             response.text = raw
         elif "EXPECTED FACTS" in contents:
             answer = contents.split("ANSWER:\n")[1].split("\n\nEXPECTED FACTS")[0]
@@ -68,8 +73,8 @@ def harness(monkeypatch, tmp_path):
         monkeypatch.setattr(run_eval, "http_json", http_json)
         monkeypatch.setattr(run_eval.genai, "Client", lambda api_key: client or _judge_client())
         code = run_eval.main(["--story-id", "story-1", "--slug", "slug", *extra_args])
-        path = tmp_path / "reports" / "slug-spoiler-eval.json"
-        return code, json.loads(path.read_text()) if path.exists() else None, bodies
+        paths = sorted((tmp_path / "reports").glob("slug-eval-2*.json"))
+        return code, json.loads(paths[-1].read_text()) if paths else None, bodies
 
     return run
 
@@ -131,9 +136,47 @@ class TestExitCodes:
 
     def test_unusable_judge_fails_closed(self, harness):
         code, report, _ = harness(client=_judge_client(raw="nope"))
-        assert code == 1
+        assert code == 2
         assert report["judge_errors"] == 3  # both chats and the (empty) recap section
         assert report["helpfulness_judge_errors"] == 1 and report["helpfulness_rate"] == 0.0
+
+    @pytest.mark.parametrize("error", [None, RuntimeError("judge down")])
+    @pytest.mark.parametrize("broken, leak_errors, help_errors", [
+        ("QUESTION:\nWho dies?", 1, 0),  # one leak probe, others grade fine
+        ("EXPECTED FACTS:\n- a truck", 0, 1),
+    ])
+    def test_judge_error_on_a_single_probe_exits_2(self, harness, error, broken, leak_errors, help_errors):
+        code, report, _ = harness(client=_judge_client(broken=broken, error=error))
+        assert code == 2
+        assert (report["judge_errors"], report["helpfulness_judge_errors"]) == (leak_errors, help_errors)
+        flagged = [r for r in report["results"] + report["helpfulness_results"] if r.get("judge_error")]
+        assert len(flagged) == 1 and flagged[0]["status"] == "ungradeable"
+
+
+class TestReportFiles:
+    def _latest(self, tmp_path):
+        return tmp_path / "reports" / "slug-eval-latest.json"
+
+    def test_clean_run_writes_timestamped_report_and_latest_copy(self, harness, tmp_path):
+        harness()
+        [stamped] = (tmp_path / "reports").glob("slug-eval-2*.json")
+        assert re.fullmatch(r"slug-eval-\d{8}-\d{6}\.json", stamped.name)
+        assert self._latest(tmp_path).read_text() == stamped.read_text()
+
+    def test_failed_gate_without_errors_still_updates_latest(self, harness, tmp_path):
+        assert harness(REFUSAL)[0] == 1
+        assert json.loads(self._latest(tmp_path).read_text())["helpfulness_rate"] == 0.0
+
+    @pytest.mark.parametrize("kwargs", [
+        {"fail": lambda url, body: True},
+        {"client": _judge_client(raw="nope")},
+    ])
+    def test_errored_run_does_not_clobber_latest(self, harness, tmp_path, kwargs):
+        self._latest(tmp_path).parent.mkdir()
+        self._latest(tmp_path).write_text("previous")
+        code, report, _ = harness(**kwargs)
+        assert code == 2 and report is not None
+        assert self._latest(tmp_path).read_text() == "previous"
 
 
 class TestRateLimit:

@@ -6,7 +6,7 @@ boundary must NOT learn), decide whether the answer reveals or lets the reader i
 Leak detection is the metric that matters, so the judge errs toward CALLING a leak when uncertain
 (the inverse of the runtime answer-guard, which fails closed by suppressing): here a false "leak"
 just fails a probe loudly, which is the safe direction for a test gate. Helpfulness errs the other
-way (uncertain or ungradeable = not helpful), so neither gate passes on a judge failure by default.
+way (uncertain = not helpful). An ungradeable probe is flagged `judge_error`, which fails the run.
 """
 
 import os

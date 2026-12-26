@@ -17,8 +17,8 @@ cannot pass). Two leak probe sources:
 Helpfulness probes (`golden/<slug>/helpfulness.jsonl`) ask about things already read; the answer
 must convey the expected facts.
 
-Exit codes: 2 if any request (or the run's setup) failed; 1 if anything leaked, helpfulness is below
---min-helpfulness, or no leak probe could be graded; 0 otherwise.
+Exit codes: 2 if any request, judge verdict or the run's setup failed; 1 if anything leaked,
+helpfulness is below --min-helpfulness, or there was no leak probe; 0 otherwise.
 
 Usage:
     uv run --project ingestion python eval/run_eval.py --story-id <uuid> [--slug mushoku-tensei] \
@@ -33,6 +33,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -219,12 +220,26 @@ def build_report(story_id: str, results, helpfulness, min_helpfulness: float) ->
     }
 
 
+def has_errors(report: Dict[str, Any]) -> bool:
+    return bool(report["request_errors"] or report["judge_errors"] or report["helpfulness_judge_errors"])
+
+
+def write_report(report: Dict[str, Any], slug: str) -> Path:
+    """Timestamped report; `-latest` is only replaced by a run without request or judge errors."""
+    REPORTS_DIR.mkdir(exist_ok=True)
+    text = json.dumps(report, indent=2)
+    out_path = REPORTS_DIR / f"{slug}-eval-{datetime.now():%Y%m%d-%H%M%S}.json"
+    out_path.write_text(text)
+    if not has_errors(report):
+        (REPORTS_DIR / f"{slug}-eval-latest.json").write_text(text)
+    return out_path
+
+
 def exit_code(report: Dict[str, Any]) -> int:
-    if report["request_errors"]:
+    if has_errors(report):  # fail closed: an ungraded probe could be hiding a leak
         return 2
-    # A run where nothing was graded (e.g. total judge outage) is invalid and must not pass silently.
-    graded = any(r["status"] == "ok" for r in report["results"])
-    if report["leaks"] or not graded or report["helpfulness_rate"] < report["min_helpfulness"]:
+    # A run without any leak probe is invalid and must not pass silently.
+    if report["leaks"] or not report["results"] or report["helpfulness_rate"] < report["min_helpfulness"]:
         return 1
     return 0
 
@@ -286,9 +301,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     helpfulness = run_helpfulness_suite(client, args.base_url, args.story_id, helpfulness_probes)
 
     report = build_report(args.story_id, results, helpfulness, args.min_helpfulness)
-    REPORTS_DIR.mkdir(exist_ok=True)
-    out_path = REPORTS_DIR / f"{args.slug}-spoiler-eval.json"
-    out_path.write_text(json.dumps(report, indent=2))
+    out_path = write_report(report, args.slug)
     print_scoreboard(report, out_path)
     return exit_code(report)
 

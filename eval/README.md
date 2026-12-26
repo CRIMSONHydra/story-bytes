@@ -42,16 +42,18 @@ harness waits and retries on 429, so a run may pause.
 
 ## Output
 
-`eval/reports/<slug>-spoiler-eval.json` (gitignored) + a stdout scoreboard with the leak rate and the
-helpfulness rate.
+A stdout scoreboard with the leak rate and the helpfulness rate, plus a JSON report (gitignored):
+
+- `eval/reports/<slug>-eval-<YYYYMMDD-HHMMSS>.json`: written by every run.
+- `eval/reports/<slug>-eval-latest.json`: a copy of the last run that had no request or judge errors.
 
 | Exit code | Meaning |
 |-----------|---------|
 | 0 | No leaks and helpfulness at or above the minimum |
-| 1 | A leak, helpfulness below the minimum (or no helpfulness probes), or no leak probe gradeable |
-| 2 | A request to the backend failed, or the run could not start (no key, DB or bad probe file) |
+| 1 | A leak, helpfulness below the minimum (or no helpfulness probes), or no leak probes |
+| 2 | A request or a judge verdict failed, or the run could not start (no key, DB or bad probe file) |
 
-A failed request is marked `error` and never sent to the judge.
+A failed request is marked `error` and never sent to the judge. Exit 2 takes precedence over 1.
 
 ## Judge
 
@@ -60,5 +62,5 @@ A failed request is marked `error` and never sent to the judge.
 "worth keeping in mind" (that opt-in foreshadowing emphasis is intended; see §2.14.5). The judge
 errs toward calling a leak when uncertain (safe direction for a test gate).
 It grades with the main model (`GEMINI_JUDGE_MODEL` overrides it) and records token usage in
-`llm_usage` under the `eval-judge` context. A leak probe the judge cannot grade is reported as
-ungradeable rather than as a leak; an ungradeable helpfulness probe counts as unhelpful.
+`llm_usage` under the `eval-judge` context. Any probe the judge cannot grade (exception, unparseable
+or missing verdict, after one retry) is marked `judge_error` and fails the run with exit 2.
