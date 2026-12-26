@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from psycopg2.extras import Json
 
+from ingestion.graph.writer import delete_removed_chapters
 from ingestion.jsonl import emit_event
 from ingestion.loader.assets import (
     StoredImage, anchor_assets, missing_images, store_image, upsert_asset,
@@ -226,6 +227,7 @@ def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
         for order in removable:
             cur.execute("DELETE FROM chapters WHERE chapter_id = %s", (existing[order][0],))
             _invalidate(cur, story_id, order)
+        delete_removed_chapters(cur, story_id, removable)
         anchor_assets(cur, story_id)
     return len(removable), kept
 

@@ -51,12 +51,14 @@ GRAPH_INSTRUCTIONS = """Return a JSON object with these keys:
   - "rel_type": a lowercase verb phrase, e.g. "ally_of","enemy_of","parent_of","member_of","located_in","loves","serves"
   - "description": one short sentence
   - "change": "new" (first established here), "ended" (this relationship stops here), or "unchanged" (reaffirmed)
+  - "evidence_quote": a verbatim passage (at most 300 characters) from this chapter that shows it
 
 "events": array of notable events happening in this chapter:
   - "title": short label
   - "type": e.g. "battle","revelation","death","journey","meeting","discovery"
   - "description": one or two sentences
   - "participant_names": array of entity names involved
+  - "evidence_quote": a verbatim passage (at most 300 characters) from this chapter that shows it
 
 "thread_beats": array of plot-thread beats. A thread is a through-line that spans chapters
   (a mystery, a goal, a prophecy, a relationship arc). For each beat this chapter contributes:
@@ -65,6 +67,7 @@ GRAPH_INSTRUCTIONS = """Return a JSON object with these keys:
     oddly-specific hint whose meaning is not yet clear), "payoff" (a seed is cashed in), "resolution"
   - "description": one sentence describing the beat AS IT APPEARS in this chapter (do not explain
     what it will later mean)
+  - "evidence_quote": a verbatim passage (at most 300 characters) from this chapter that shows it
 
 Anything whose evidence_quote is not word for word in the chapter text is discarded.
 Only include entities/relationships/events/beats actually supported by this chapter's text.

@@ -93,7 +93,7 @@ class TestEvidence:
             "junk",
         ], "relationships": [{"source_name": "Zed", "target_name": "Aria", "rel_type": "hates"}]}
         totals, _ = _run(monkeypatch, story_id, {"Aria lit": data})
-        assert totals["dropped"] == 2 and totals["entities"] == 2 and totals["relationships"] == 0
+        assert totals["dropped_entities"] == 1 and totals["dropped_states"] == 1 and totals["entities"] == 2 and totals["relationships"] == 0
         assert set(_names(pg)) == {"Aria", "Lantern"}
         assert _rows(pg, "SELECT description FROM kg_entity_states") == [("alone",)]
         found = _rows(pg, "SELECT subject_type, chapter_order, quote, block_id IS NOT NULL, story_id::text "
@@ -101,6 +101,47 @@ class TestEvidence:
         assert found == [("entity", 1, "Aria lit the lantern.", True, story_id),
                          ("entity", 1, "lit the lantern", True, story_id),
                          ("state", 1, "she was alone", True, story_id)]
+
+
+_FACTS = {
+    "relationships": ({"source_name": "Aria", "target_name": "Bram", "rel_type": "pays"},
+                      "relationship", "kg_relationships", "rel_id"),
+    "events": ({"title": "Crossing", "participant_names": ["Aria"]}, "event", "kg_events", "event_id"),
+    "thread_beats": ({"thread": "ferry", "kind": "setup", "description": "d"},
+                     "beat", "kg_thread_beats", "beat_id"),
+}
+_CAST = [_entity("Aria", "Aria paid him"), _entity("Bram", "Bram rowed")]
+
+
+class TestEveryFactNeedsEvidence:
+    @pytest.mark.parametrize("key", list(_FACTS))
+    @pytest.mark.parametrize("quote", [None, "Bram is a former party member of Paul"])
+    def test_unsupported_fact_is_dropped_and_counted(self, pg, monkeypatch, key, quote):
+        fact, subject, table, _ = _FACTS[key]
+        story_id = _story(pg, TWO)
+        data = {"entities": _CAST, key: [{**fact, "evidence_quote": quote}]}
+        totals, _ = _run(monkeypatch, story_id, {"Bram rowed": data})
+        counter = "dropped_beats" if subject == "beat" else f"dropped_{subject}s"
+        assert totals[counter] == 1
+        assert _rows(pg, f"SELECT 1 FROM {table}") == []
+        assert _rows(pg, "SELECT 1 FROM kg_plot_threads") == []
+        assert _rows(pg, "SELECT 1 FROM kg_evidence WHERE subject_type = %s", subject) == []
+
+    @pytest.mark.parametrize("key", list(_FACTS))
+    def test_supported_fact_is_kept_with_its_evidence(self, pg, monkeypatch, key):
+        fact, subject, table, id_column = _FACTS[key]
+        story_id = _story(pg, TWO)
+        data = {"entities": _CAST, key: [{**fact, "evidence_quote": "Aria  paid him a coin."}]}
+        _run(monkeypatch, story_id, {"Bram rowed": data})
+        (subject_id,), = _rows(pg, f"SELECT {id_column}::text FROM {table}")
+        assert _rows(pg, "SELECT subject_id::text, chapter_order, quote FROM kg_evidence "
+                         "WHERE subject_type = %s", subject) == [(subject_id, 1, "Aria  paid him a coin.")]
+
+    def test_prompt_asks_for_a_quote_on_every_kind_of_fact(self):
+        from ingestion.graph.prompts import GRAPH_INSTRUCTIONS
+
+        for section in GRAPH_INSTRUCTIONS.split('\n\n"')[1:]:
+            assert '"evidence_quote"' in section
 
 
 class TestWindows:
@@ -143,11 +184,14 @@ class TestIncremental:
     REPLIES = {
         "Aria lit": {"entities": [_entity("Aria", "Aria lit the lantern.")]},
         "Bram rowed": {"entities": [_entity("Bram", "Bram rowed"), _entity("Aria", "Aria paid him")],
-                       "relationships": [{"source_name": "Aria", "target_name": "Bram", "rel_type": "pays"}],
-                       "events": [{"title": "Crossing", "participant_names": ["Aria"]}],
-                       "thread_beats": [{"thread": "ferry", "kind": "setup", "description": "d"}]},
+                       "relationships": [{"source_name": "Aria", "target_name": "Bram", "rel_type": "pays",
+                                          "evidence_quote": "Aria paid him"}],
+                       "events": [{"title": "Crossing", "participant_names": ["Aria"],
+                                   "evidence_quote": "Bram rowed the ferry."}],
+                       "thread_beats": [{"thread": "ferry", "kind": "setup", "description": "d",
+                                         "evidence_quote": "rowed the ferry"}]},
         "Cora sang": {"entities": [_entity("Cora", "Cora sang")],
-                      "events": [{"title": "Song"}]},
+                      "events": [{"title": "Song", "evidence_quote": "Cora sang"}]},
     }
 
     def test_unchanged_chapters_are_skipped(self, pg, monkeypatch):
@@ -190,7 +234,8 @@ class TestIncremental:
         replies = {
             "Bram rowed": self.REPLIES["Bram rowed"],
             "parted": {"entities": [], "relationships": [
-                {"source_name": "Aria", "target_name": "Bram", "rel_type": "pays", "change": "ended"}]},
+                {"source_name": "Aria", "target_name": "Bram", "rel_type": "pays", "change": "ended",
+                 "evidence_quote": "Bram and Aria parted."}]},
         }
         _run(monkeypatch, story_id, replies)
         assert _rows(pg, "SELECT valid_to_chapter FROM kg_relationships") == [(2,)]

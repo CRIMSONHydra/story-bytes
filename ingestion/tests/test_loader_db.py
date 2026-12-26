@@ -4,6 +4,7 @@ import psycopg2
 import pytest
 
 from ingestion import gemini
+from ingestion.graph import writer
 from ingestion.loader.chapters import LoadError
 from ingestion.tests.conftest import _MIGRATIONS, up_sql
 from ingestion.tests.loader_fixtures import (
@@ -42,6 +43,42 @@ def _summaries(conn, story_id):
 def _run_orders(conn, story_id):
     return [r[0] for r in rows(conn, "SELECT chapter_order FROM kg_extraction_runs "
                                      "WHERE story_id = %s ORDER BY 1", story_id)]
+
+
+_GRAPH_COLUMNS = [
+    ("kg_entities", "first_chapter_order"), ("kg_entity_aliases", "first_chapter_order"),
+    ("kg_entity_states", "chapter_order"), ("kg_relationships", "valid_from_chapter"),
+    ("kg_relationships", "valid_to_chapter"), ("kg_events", "chapter_order"),
+    ("kg_plot_threads", "first_chapter_order"), ("kg_thread_beats", "chapter_order"),
+    ("kg_evidence", "chapter_order"), ("kg_foreshadow_links", "payoff_chapter_order"),
+    ("entity_appearance_facts", "chapter_order"),
+]
+_ALL_LATER = {"kg_foreshadow_links"}  # every link needs a later payoff chapter
+
+
+def _seed_graph(conn, story_id):
+    """One row per graph table at chapter 0, and at the chapters about to be removed."""
+    with conn, conn.cursor() as cur:
+        early = writer.upsert_entity(cur, story_id, "Early", "character", None, 0)
+        for order in (0, 1, 2):
+            other = writer.upsert_entity(cur, story_id, f"N{order}", "character", None, order) if order else early
+            writer.add_aliases(cur, early, [f"alias{order}"], order)
+            state = writer.add_state(cur, early, order, "d", None)
+            writer.add_evidence(cur, story_id, "state", state, order, None, "q")
+            writer.add_event(cur, story_id, order, f"ev{order}", None, None, [early])
+            thread = writer.upsert_thread(cur, story_id, f"t{order}", order)
+            writer.add_thread_beat(cur, thread, order, "setup", "d")
+            cur.execute("INSERT INTO entity_appearance_facts (entity_id, chapter_order, fact_type, value) "
+                        "VALUES (%s, %s, 'hair', 'v')", (early, order))
+            if order:
+                writer.add_relationship(cur, story_id, early, other, "knows", None, "new", order)
+            writer.mark_run(cur, story_id, order, "graph", "m", 2, "succeeded", content_hash="h")
+        friend = writer.upsert_entity(cur, story_id, "Friend", "character", None, 0)
+        writer.add_relationship(cur, story_id, early, friend, "trusts", None, "new", 0)
+        writer.add_relationship(cur, story_id, early, friend, "trusts", None, "ended", 2)
+        writer.insert_foreshadow_link(cur, story_id, {
+            "setup_chapter_order": 0, "payoff_chapter_order": 2, "setup_summary": "s",
+            "emphasis_hint": "h", "payoff_summary": "p", "extraction_model": "m"})
 
 
 class TestMigration:
@@ -165,6 +202,18 @@ class TestDiff:
         assert (result["chapters_written"], result["chapters_skipped"]) == (1, 2)
         assert _summaries(pg, story) == 0
         assert _run_orders(pg, story) == [0, 2]
+
+    @pytest.mark.parametrize("flags", [(), ("--mode", "replace")])
+    def test_removed_chapters_take_their_graph_rows_with_them(self, pg, tmp_path, flags):
+        book = _three(tmp_path)
+        story = load(pg, book, tmp_path)["story_id"]
+        _seed_graph(pg, story)
+        load(pg, book.rewrite([chapter(0, text(PROSE))]), tmp_path, *flags)
+        assert rows(pg, "SELECT canonical_name, first_chapter_order FROM kg_entities ORDER BY 1") == [("Early", 0), ("Friend", 0)]
+        for table, column in _GRAPH_COLUMNS:
+            assert value(pg, f"SELECT COUNT(*) FROM {table} WHERE {column} > 0") == 0, table
+            assert value(pg, f"SELECT COUNT(*) FROM {table}") >= 1 or table in _ALL_LATER, table
+        assert _run_orders(pg, story) == [0]
 
     def test_append_mode_never_rewrites_or_removes(self, pg, tmp_path):
         book = _three(tmp_path)

@@ -132,10 +132,11 @@ def add_relationship(
     description: Optional[str],
     change: str,
     chapter_order: int,
-) -> None:
-    """Insert / update a temporal edge. 'ended' or an antonym of an open edge closes the old one."""
+) -> List[str]:
+    """Insert / update a temporal edge. 'ended' or an antonym of an open edge closes the old one.
+    Returns the ids of the edges this statement is about (for evidence); empty if there is none."""
     if source_id == target_id:
-        return
+        return []
     # Find an open edge between the same ordered pair.
     cursor.execute(
         """SELECT rel_id, rel_type FROM kg_relationships
@@ -151,17 +152,17 @@ def add_relationship(
                 "UPDATE kg_relationships SET valid_to_chapter = %s WHERE rel_id = %s",
                 (chapter_order, rel_id),
             )
-        return
+        return [str(rel_id) for rel_id, _ in open_edges]
 
     if change == "unchanged":
         # Nothing structural to add; keep the existing edge (evidence handled elsewhere).
         if open_edges:
-            return
+            return [str(rel_id) for rel_id, _ in open_edges]
 
     # change == "new" (or unchanged with no existing edge): close any contradictory open edge, then insert.
     for rel_id, existing_type in open_edges:
         if existing_type == rel_type:
-            return  # identical open edge already exists
+            return [str(rel_id)]  # identical open edge already exists
         if is_antonym(existing_type, rel_type):
             cursor.execute(
                 "UPDATE kg_relationships SET valid_to_chapter = %s WHERE rel_id = %s",
@@ -178,10 +179,11 @@ def add_relationship(
         """
         INSERT INTO kg_relationships
           (story_id, source_entity_id, target_entity_id, rel_type, description, valid_from_chapter)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s) RETURNING rel_id
         """,
         (story_id, source_id, target_id, rel_type, description, chapter_order),
     )
+    return [str(cursor.fetchone()[0])]
 
 
 def add_event(
@@ -192,7 +194,7 @@ def add_event(
     event_type: Optional[str],
     description: Optional[str],
     participant_ids: List[str],
-) -> None:
+) -> str:
     cursor.execute(
         """
         INSERT INTO kg_events (story_id, chapter_order, title, event_type, description)
@@ -207,6 +209,7 @@ def add_event(
                VALUES (%s, %s, 'participant') ON CONFLICT DO NOTHING""",
             (event_id, pid),
         )
+    return str(event_id)
 
 
 def upsert_thread(cursor, story_id: str, name: str, chapter_order: int) -> str:
@@ -223,16 +226,17 @@ def upsert_thread(cursor, story_id: str, name: str, chapter_order: int) -> str:
     return str(cursor.fetchone()[0])
 
 
-def add_thread_beat(cursor, thread_id: str, chapter_order: int, beat_kind: str, description: str) -> None:
+def add_thread_beat(cursor, thread_id: str, chapter_order: int, beat_kind: str, description: str) -> str:
     if beat_kind not in VALID_BEAT_KINDS:
         beat_kind = "development"
     cursor.execute(
         """
         INSERT INTO kg_thread_beats (thread_id, chapter_order, beat_kind, description)
-        VALUES (%s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s) RETURNING beat_id
         """,
         (thread_id, chapter_order, beat_kind, description),
     )
+    return str(cursor.fetchone()[0])
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +280,14 @@ def delete_chapter_links(cursor, story_id: str, chapter_order: int) -> None:
            WHERE story_id = %s AND (setup_chapter_order = %s OR payoff_chapter_order = %s)""",
         (story_id, chapter_order, chapter_order),
     )
+
+
+def delete_removed_chapters(cursor, story_id: str, chapter_orders: List[int]) -> None:
+    """Graph rows of chapters that no longer exist (their runs are cleared by the loader)."""
+    # Ascending, so an entity moved on to a later removed chapter is handled again there.
+    for order in sorted(chapter_orders):
+        delete_chapter_rows(cursor, story_id, order)
+        delete_chapter_links(cursor, story_id, order)
 
 
 # ---------------------------------------------------------------------------

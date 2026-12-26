@@ -43,6 +43,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 CALL_DELAY = 2.0
 _LIST_KEYS = ("entities", "relationships", "events", "thread_beats")
+_COUNT_KEYS = ("entities", "relationships", "events", "beats", "dropped_entities", "dropped_states",
+               "dropped_relationships", "dropped_events", "dropped_beats")
 
 def get_db_connection():
     return db.connect()
@@ -94,11 +96,17 @@ def extract_chapter(client: genai.Client, title: str, order: int, digest: str, t
 
 
 def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any], text: str) -> Dict[str, int]:
-    """Write one chapter's extraction. An entity or state change without a quote that really is in
-    the chapter is dropped: it is the model's own knowledge, not this chapter's."""
+    """Write one chapter's extraction. A fact without a quote that really is in the chapter is
+    dropped: it is the model's own knowledge, not this chapter's."""
     index, name_to_id = writer.load_entity_index(cursor, story_id, order)
     blocks = writer.chapter_blocks(cursor, story_id, order)
-    counts = {"entities": 0, "relationships": 0, "events": 0, "beats": 0, "dropped": 0}
+    counts = {key: 0 for key in _COUNT_KEYS}
+
+    def quoted(fact: Dict[str, Any], kind: str) -> Optional[str]:
+        quote = evidence.valid_quote(fact.get("evidence_quote"), text)
+        if not quote:
+            counts[f"dropped_{kind}"] += 1
+        return quote
 
     def add_evidence(subject_type: str, subject_id: str, quote: str) -> None:
         block_id = next((b for b, block in blocks if evidence.valid_quote(quote, block)), None)
@@ -110,9 +118,8 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
         name = (ent.get("name") or "").strip()
         if not name:
             continue
-        quote = evidence.valid_quote(ent.get("evidence_quote"), text)
+        quote = quoted(ent, "entities")
         if not quote:
-            counts["dropped"] += 1
             continue
         canonical = index.resolve(name, ent.get("known_entity"))
         canonical = canonical or name
@@ -134,12 +141,10 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
         index.add(canonical, aliases)
         sc = ent.get("state_change")
         if isinstance(sc, dict) and sc.get("description"):
-            state_quote = evidence.valid_quote(sc.get("evidence_quote"), text)
+            state_quote = quoted(sc, "states")
             if state_quote:
                 state_id = writer.add_state(cursor, entity_id, order, sc["description"], sc.get("status"))
                 add_evidence("state", state_id, state_quote)
-            else:
-                counts["dropped"] += 1
         counts["entities"] += 1
 
     def resolve_id(nm: str) -> Optional[str]:
@@ -152,11 +157,14 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
     for rel in data.get("relationships", []) or []:
         sid = resolve_id(rel.get("source_name", ""))
         tid = resolve_id(rel.get("target_name", ""))
-        if sid and tid and sid != tid:
-            writer.add_relationship(
+        quote = quoted(rel, "relationships")
+        if quote and sid and tid and sid != tid:
+            rel_ids = writer.add_relationship(
                 cursor, story_id, sid, tid, (rel.get("rel_type") or "related_to").strip().lower(),
                 rel.get("description"), (rel.get("change") or "new").lower(), order,
             )
+            for rel_id in rel_ids:
+                add_evidence("relationship", rel_id, quote)
             counts["relationships"] += 1
 
     seen_events = set()  # windows of one chapter can report the same event
@@ -164,10 +172,14 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
         title = (ev.get("title") or "").strip()
         if not title or title.casefold() in seen_events:
             continue
+        quote = quoted(ev, "events")
+        if not quote:
+            continue
         seen_events.add(title.casefold())
         pids = [resolve_id(n) for n in (ev.get("participant_names") or [])]
         pids = [p for p in pids if p]
-        writer.add_event(cursor, story_id, order, title, ev.get("type"), ev.get("description"), pids)
+        event_id = writer.add_event(cursor, story_id, order, title, ev.get("type"), ev.get("description"), pids)
+        add_evidence("event", event_id, quote)
         counts["events"] += 1
 
     for beat in data.get("thread_beats", []) or []:
@@ -175,8 +187,12 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
         desc = (beat.get("description") or "").strip()
         if not thread or not desc:
             continue
+        quote = quoted(beat, "beats")
+        if not quote:
+            continue
         thread_id = writer.upsert_thread(cursor, story_id, thread, order)
-        writer.add_thread_beat(cursor, thread_id, order, (beat.get("kind") or "development").lower(), desc)
+        beat_id = writer.add_thread_beat(cursor, thread_id, order, (beat.get("kind") or "development").lower(), desc)
+        add_evidence("beat", beat_id, quote)
         counts["beats"] += 1
 
     return counts
@@ -221,8 +237,7 @@ def _extract_and_store(conn, client: genai.Client, story_id: str, order: int, ti
 
 def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, rebuild: bool = False) -> Dict[str, Any]:
     conn = get_db_connection()
-    totals = {"entities": 0, "relationships": 0, "events": 0, "beats": 0, "dropped": 0,
-              "chapters": 0, "skipped": 0, "failed": 0}
+    totals = {**{key: 0 for key in _COUNT_KEYS}, "chapters": 0, "skipped": 0, "failed": 0}
     try:
         with conn.cursor() as cur:
             if rebuild:
@@ -261,7 +276,8 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
                 totals["chapters"] += 1
                 logging.info(f"  ch{order}: +{counts['entities']}e +{counts['relationships']}r "
                              f"+{counts['events']}ev +{counts['beats']}b "
-                             f"({counts['dropped']} unsupported dropped) — {title}")
+                             f"({sum(v for k, v in counts.items() if k.startswith('dropped_'))} "
+                             f"unsupported dropped) — {title}")
             time.sleep(CALL_DELAY)
     finally:
         conn.close()
