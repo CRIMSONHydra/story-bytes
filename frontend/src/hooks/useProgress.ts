@@ -15,15 +15,17 @@ interface Loaded {
 
 export function useProgress(storyId: string | undefined) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  // Counts writes: an answer that was asked for before a later write is out of date.
-  const writes = useRef(0);
+  // The story now shown and the writes made to it: an answer asked for before a later write, or for
+  // a story since left, is out of date.
+  const shown = useRef({ storyId, writes: 0 });
 
   useEffect(() => {
+    const story = { storyId, writes: 0 };
+    shown.current = story;
     if (!storyId) return;
     const controller = new AbortController();
-    const asOf = writes.current;
     const settle = (position: ReadingPosition | null, error: unknown) => {
-      if (!controller.signal.aborted && writes.current === asOf) setLoaded({ storyId, position, error });
+      if (!controller.signal.aborted && story.writes === 0) setLoaded({ storyId, position, error });
     };
     apiGet<ReadingPosition>(`/api/stories/${storyId}/progress`, controller.signal)
       .then((position) => settle(position, null), (error: unknown) => settle(null, error));
@@ -32,18 +34,20 @@ export function useProgress(storyId: string | undefined) {
 
   const write = useCallback(async (body: { chapterOrder: number } | { furthestChapterOrder: number }) => {
     if (!storyId) return;
-    writes.current += 1;
-    const asOf = writes.current;
+    // A callback kept from a story since left still saves, but shows nothing.
+    const story = shown.current;
+    const asOf = story.storyId === storyId ? ++story.writes : -1;
+    const latest = () => shown.current === story && story.writes === asOf;
     try {
       const position = await apiPut<ReadingPosition>(`/api/stories/${storyId}/progress`, body);
-      if (writes.current === asOf) setLoaded({ storyId, position, error: null });
+      if (latest()) setLoaded({ storyId, position, error: null });
     } catch {
       // Saving is best effort, but the read this write superseded was discarded: read again.
       try {
         const position = await apiGet<ReadingPosition>(`/api/stories/${storyId}/progress`);
-        if (writes.current === asOf) setLoaded({ storyId, position, error: null });
+        if (latest()) setLoaded({ storyId, position, error: null });
       } catch (error) {
-        if (writes.current === asOf) setLoaded({ storyId, position: null, error });
+        if (latest()) setLoaded({ storyId, position: null, error });
       }
     }
   }, [storyId]);

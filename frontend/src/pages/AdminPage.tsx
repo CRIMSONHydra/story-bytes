@@ -174,7 +174,8 @@ export default function AdminPage() {
       pollJob(accepted.jobId);
     } catch (error) {
       setUploading(false);
-      setUploadStatus(`Upload failed: ${error instanceof Error ? error.message : String(error)}`);
+      const reason = error instanceof Error ? error.message : String(error);
+      setUploadStatus(errorMessage(error, `Upload failed: ${reason}`));
     }
   };
 

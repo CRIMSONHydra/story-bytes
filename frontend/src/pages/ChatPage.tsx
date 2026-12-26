@@ -8,8 +8,10 @@ import { useProgress } from '../hooks/useProgress';
 
 /** Keyed by story, so each story has its own conversation. */
 function StoryChat({ storyId }: { storyId: string }) {
-  const { furthest, loading } = useProgress(storyId);
-  return <ChatInterface storyId={storyId} furthest={furthest} progressLoading={loading} />;
+  const { furthest, loading, error } = useProgress(storyId);
+  return (
+    <ChatInterface storyId={storyId} furthest={furthest} progressLoading={loading} progressError={error !== null} />
+  );
 }
 
 export default function ChatPage() {

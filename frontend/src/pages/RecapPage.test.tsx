@@ -55,7 +55,7 @@ describe('RecapPage', () => {
   });
 
   it.each([
-    [429, 'LLM_RATE_LIMITED', "You've hit the hourly limit for AI features — try again later"],
+    [429, 'LLM_RATE_LIMITED', "You've hit the hourly limit for AI features — try again later."],
     [409, 'STORY_BUSY', 'A job is still running for this story; try again when it has finished'],
     [500, 'INTERNAL', 'Could not load your recap. Please try again.'],
   ])('explains a %i', async (status, code, message) => {

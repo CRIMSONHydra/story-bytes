@@ -9,6 +9,9 @@ import { errorMessage } from '../api/errors';
 import { submitTheory, getSubmission, isTerminal } from '../api/theories';
 import './TheorySubmit.css';
 
+/** Consecutive failed status checks before giving up. */
+const MAX_POLL_ERRORS = 5;
+
 interface Props {
   storyId: string;
 }
@@ -20,30 +23,53 @@ export function TheorySubmit({ storyId }: Props) {
   const [busy, setBusy] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
+  const mounted = useRef(true);
+
+  const stopPolling = () => {
+    if (pollRef.current) clearInterval(pollRef.current);
+    pollRef.current = null;
+  };
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopPolling();
+    };
+  }, []);
 
   const poll = (submissionId: string) => {
-    if (pollRef.current) clearInterval(pollRef.current);
+    // The submission can be accepted after the form has gone.
+    if (!mounted.current) return;
+    stopPolling();
     let attempts = 0;
+    let errors = 0;
+    const finish = (message: string) => {
+      stopPolling();
+      setBusy(false);
+      setStatus(message);
+    };
     const tick = async () => {
       attempts += 1;
       try {
         const s = await getSubmission(submissionId);
+        if (!mounted.current) return;
+        errors = 0;
         if (isTerminal(s.status)) {
-          if (pollRef.current) clearInterval(pollRef.current);
-          pollRef.current = null;
-          setBusy(false);
-          setStatus(s.status === 'completed'
+          finish(s.status === 'completed'
             ? `Done — ${s.chunksKept ?? 0} spoiler-safe snippet(s) added.`
             : `Failed: ${s.error ?? 'unknown error'}`);
           if (s.status === 'completed') setText('');
         } else if (attempts > 90) {
-          if (pollRef.current) clearInterval(pollRef.current);
-          pollRef.current = null;
-          setBusy(false);
-          setStatus('Still processing — check back later.');
+          finish('Still processing — check back later.');
         }
-      } catch { /* transient — keep polling */ }
+      } catch (err) {
+        if (!mounted.current) return;
+        errors += 1;
+        if (errors >= MAX_POLL_ERRORS || attempts > 90) {
+          finish(errorMessage(err, 'Could not check on your theory — check back later.'));
+        }
+      }
     };
     void tick();
     pollRef.current = setInterval(() => void tick(), 2000);

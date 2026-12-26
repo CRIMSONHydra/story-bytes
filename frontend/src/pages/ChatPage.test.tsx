@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { mockApi, position } from '../test/api';
+import { fail, mockApi, position } from '../test/api';
 import ChatPage from './ChatPage';
 
 const volume = (id: string, n: number) => ({
@@ -11,9 +11,9 @@ const volume = (id: string, n: number) => ({
   chapters: [{ chapter_order: 1, title: `V${n} One` }, { chapter_order: 2, title: `V${n} Two` }],
 });
 
-const show = (furthest: number | null) => {
+const show = (furthest: number | null, progress: () => unknown = () => position(furthest)) => {
   mockApi([
-    [/progress/, () => position(furthest)],
+    [/progress/, progress],
     [/series-chapters/, () => [volume('v2', 2), volume('v1', 1)]],
     [/\/chapters$/, () => volume('v1', 1).chapters],
     [/api\/stories$/, () => [{ story_id: 'v1', title: 'Saga 1', series_title: 'Saga', volume_number: 1 }]],
@@ -43,6 +43,12 @@ describe('ChatPage', () => {
     const limit = screen.getByRole('combobox', { name: /spoiler limit/i }) as HTMLSelectElement;
     await vi.waitFor(() => expect(limit.value).toBe('v1:1'));
     expect(screen.getAllByRole('group').map((g) => g.getAttribute('label'))).toEqual(['Vol. 1', 'Vol. 2']);
+  });
+
+  it('does not call a story unread when its position cannot be loaded', async () => {
+    show(null, () => fail(500, 'INTERNAL'));
+    await choose();
+    expect(await screen.findByText("Couldn't load your reading position")).toBeInTheDocument();
   });
 
   it('is disabled with a hint for an unread story', async () => {

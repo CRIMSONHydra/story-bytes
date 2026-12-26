@@ -105,7 +105,7 @@ describe('ChatInterface', () => {
   });
 
   it.each([
-    [429, 'CHAT_RATE_LIMITED', "You've hit the hourly limit for AI features — try again later"],
+    [429, 'CHAT_RATE_LIMITED', "You're sending messages quickly — wait a minute and try again."],
     [409, 'STORY_BUSY', 'A job is still running for this story; try again when it has finished'],
     [502, 'CHAT_PIPELINE_FAILED', 'Sorry, something went wrong. Please try again.'],
   ])('explains a %i', async (status, code, message) => {
@@ -113,6 +113,14 @@ describe('ChatInterface', () => {
     render(view(4));
     await ask('why?');
     expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  it('says so when the reading position could not be loaded', () => {
+    backend();
+    render(<MemoryRouter><ChatInterface storyId="s1" furthest={null} progressError /></MemoryRouter>);
+    expect(screen.getByText("Couldn't load your reading position")).toBeInTheDocument();
+    expect(screen.queryByText('Open the story and read at least one chapter first')).not.toBeInTheDocument();
+    expect(box()).toBeDisabled();
   });
 
   it('never renders images from the answer text', async () => {

@@ -61,7 +61,7 @@ story-bytes/
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`
   (results: `docs/model-trial-2026-12.md`).
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend, 589 tests) · Vitest + React Testing Library + jsdom (frontend, 94 tests)
+- **Testing:** Vitest 5 + Supertest (backend, 589 tests) · Vitest + React Testing Library + jsdom (frontend, 112 tests)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
 - **Ingestion:** Python 3.14+ (psycopg2, google-genai, ebooklib, BeautifulSoup4, rarfile, pytesseract, Pillow)
@@ -88,7 +88,7 @@ pnpm build                 # Build backend + frontend
 pnpm lint                  # Lint backend + frontend
 
 # Test
-pnpm test                  # Run backend + frontend suites (pnpm -r): backend 589, frontend 94
+pnpm test                  # Run backend + frontend suites (pnpm -r): backend 589, frontend 112
 
 # Individual workspace commands
 pnpm --filter backend <script>

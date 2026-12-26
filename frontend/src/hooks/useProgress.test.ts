@@ -34,4 +34,34 @@ describe('useProgress', () => {
     expect(result.current).toMatchObject({ current: null, furthest: null });
     expect(result.current.error).not.toBeNull();
   });
+
+  it('ignores a save for the previous story that answers after the switch', async () => {
+    let release = () => {};
+    mockApi([
+      [/^GET .*\/s1\//, () => position(1)],
+      [/^GET .*\/s2\//, () => position(2)],
+      [/^PUT .*\/s1\//, () => new Promise((resolve) => { release = () => resolve(position(9)); })],
+    ]);
+    const { result, rerender } = renderHook(({ id }) => useProgress(id), { initialProps: { id: 's1' } });
+    await waitFor(() => expect(result.current.furthest).toBe(1));
+    const save = result.current.setCurrent(9);
+    rerender({ id: 's2' });
+    await waitFor(() => expect(result.current.furthest).toBe(2));
+    await act(async () => { release(); await save; });
+    expect(result.current).toMatchObject({ furthest: 2, loading: false });
+  });
+
+  it("does not let a save through the previous story's callback touch the new one", async () => {
+    mockApi([
+      [/^GET .*\/s1\//, () => position(1)],
+      [/^GET .*\/s2\//, () => position(2)],
+      [/^PUT .*\/s1\//, () => position(9)],
+    ]);
+    const { result, rerender } = renderHook(({ id }) => useProgress(id), { initialProps: { id: 's1' } });
+    const stale = result.current.setCurrent;
+    rerender({ id: 's2' });
+    await waitFor(() => expect(result.current.furthest).toBe(2));
+    await act(() => stale(9));
+    expect(result.current).toMatchObject({ furthest: 2, loading: false });
+  });
 });

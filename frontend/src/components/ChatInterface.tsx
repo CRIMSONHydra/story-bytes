@@ -11,6 +11,8 @@ interface ChatInterfaceProps {
   /** The reader's furthest chapter: the default spoiler limit. null or -1 means nothing read. */
   furthest: number | null;
   progressLoading?: boolean;
+  /** The reading position could not be loaded: unknown, which is not the same as unread. */
+  progressError?: boolean;
   /** The chapter open in the reader, if any. */
   currentChapter?: number;
 }
@@ -21,7 +23,7 @@ const MODES: { mode: ChatMode; label: string; title: string; placeholder: string
   { mode: 'theory', label: 'Theory', title: 'Discuss theories and speculation', placeholder: 'Ask about theories...' },
 ];
 
-export default function ChatInterface({ storyId, furthest, progressLoading, currentChapter }: ChatInterfaceProps) {
+export default function ChatInterface({ storyId, furthest, progressLoading, progressError, currentChapter }: ChatInterfaceProps) {
   const { messages, sending, send } = useChat();
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<ChatMode>('recall');
@@ -71,7 +73,9 @@ export default function ChatInterface({ storyId, furthest, progressLoading, curr
       {mode === 'theory' && <TheorySubmit key={boundary?.storyId ?? storyId} storyId={boundary?.storyId ?? storyId} />}
 
       {!boundary && !progressLoading && (
-        <p className="chat-hint">Open the story and read at least one chapter first</p>
+        <p className="chat-hint">
+          {progressError ? "Couldn't load your reading position" : 'Open the story and read at least one chapter first'}
+        </p>
       )}
 
       <form onSubmit={submit} className="chat-input">

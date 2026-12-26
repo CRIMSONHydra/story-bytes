@@ -83,3 +83,45 @@ describe('Reader', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load this chapter');
   });
 });
+
+describe('Reader chat across volumes', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the conversation when a citation opens another volume', async () => {
+    mockApi([
+      [/series-chapters/, () => []],
+      [/progress/, () => position(2)],
+      [/stories\/s\d\/chapters$/, () => chapters],
+      [/api\/chapters\/c\d/, (c) => chapter(Number(c.path.slice(-1)))],
+      [/POST .*\/api\/chat/, () => ({
+        answer: 'In the first book.',
+        sources: [{ storyId: 's0', chapterOrder: 1, blockId: 'b1', title: 'Title 1' }],
+      })],
+      [/stories\/s\d$/, () => ({ story_id: 's1', title: 'Saga', content_type: 'novel' })],
+    ]);
+    open('/story/s1/chapter/2');
+    await screen.findByText('Body 2');
+    await userEvent.click(screen.getByRole('button', { name: 'Theory' }));
+    await userEvent.type(screen.getByPlaceholderText('Ask about theories...'), 'when?');
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Ch. 1' }));
+
+    expect(await screen.findByText('Body 1')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Recap' })).toHaveAttribute('href', '/story/s0/recap');
+    expect(screen.getByText('when?')).toBeInTheDocument();
+    expect(screen.getByText('In the first book.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Theory' })).toHaveClass('active');
+  });
+
+  it('says so when the reading position cannot be loaded', async () => {
+    mockApi([
+      [/series-chapters/, () => []],
+      [/progress/, () => fail(500, 'INTERNAL')],
+      [/chapters$/, () => chapters],
+      [/api\/chapters\/c\d/, () => chapter(2)],
+      [/stories\/s1$/, () => ({ story_id: 's1', title: 'Saga', content_type: 'novel' })],
+    ]);
+    open('/story/s1/chapter/2');
+    expect(await screen.findByText("Couldn't load your reading position")).toBeInTheDocument();
+  });
+});

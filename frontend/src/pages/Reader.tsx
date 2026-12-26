@@ -33,7 +33,7 @@ export default function Reader() {
   const { hash, key: visit } = useLocation();
   const { data: story } = useApi<Story>(storyId ? `/api/stories/${storyId}` : null);
   const { chapters, loading: listLoading, error: listError } = useChapters(storyId);
-  const { furthest, loading: progressLoading, setCurrent } = useProgress(storyId);
+  const { furthest, loading: progressLoading, error: progressError, setCurrent } = useProgress(storyId);
 
   const target = findChapter(chapters, Number(chapterId));
   const { data: chapter, error: chapterError } = useApi<Chapter>(
@@ -77,15 +77,16 @@ export default function Reader() {
   }, [story?.content_type, prevChapter, nextChapter, open]);
 
   if (!storyId) return null;
-  if (listLoading) return <div className="loading">Loading chapter...</div>;
-  if (listError !== null) return <div className="error" role="alert">Could not load this story.</div>;
-  if (!target) return <div className="error" role="alert">Chapter not found</div>;
 
   const isComicMode = story?.content_type === 'comic' || story?.content_type === 'manga';
 
-  return (
-    <div className="reader-container">
-      <div className="reader-content">
+  // Only this column waits or fails: the chat beside it must survive a move to another volume.
+  const content = () => {
+    if (listLoading) return <div className="loading">Loading chapter...</div>;
+    if (listError !== null) return <div className="error" role="alert">Could not load this story.</div>;
+    if (!target) return <div className="error" role="alert">Chapter not found</div>;
+    return (
+      <>
         <nav className="reader-links">
           <Link to={`/story/${storyId}/recap`}>Recap</Link>
           <Link to={`/story/${storyId}/cast`}>Cast</Link>
@@ -115,14 +116,21 @@ export default function Reader() {
           ? <ComicViewer key={chapter.chapter_id} blocks={chapter.blocks} storyId={storyId} />
           : <ChapterText blocks={chapter.blocks} imageUrl={(src) =>
               `${API_BASE}/api/stories/${storyId}/image?path=${encodeURIComponent(src)}`} />)}
-      </div>
+      </>
+    );
+  };
+
+  return (
+    <div className="reader-container">
+      <div className="reader-content">{content()}</div>
 
       <div className="reader-sidebar">
         <ChatInterface
           storyId={storyId}
           furthest={furthest}
           progressLoading={progressLoading}
-          currentChapter={target.chapter_order}
+          progressError={progressError !== null}
+          currentChapter={target?.chapter_order}
         />
       </div>
     </div>
