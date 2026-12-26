@@ -10,7 +10,7 @@ Current modules:
 
 ## Environment
 
-- Python 3.12 managed via [`uv`](https://github.com/astral-sh/uv) (as per local dev environment).
+- Python 3.14 managed via [`uv`](https://github.com/astral-sh/uv) (as per local dev environment).
 - Dependencies installed inside `.venv` (see project root instructions).
 
 ## Running the EPUB extractor

@@ -56,9 +56,9 @@ pnpm install
 
 | Concern            | Choice                                                      |
 |--------------------|-------------------------------------------------------------|
-| Backend API        | Express 5 + TypeScript (Node 20+)                           |
+| Backend API        | Express 5 + TypeScript (Node 26+)                           |
 | Frontend           | React 19 + TypeScript via Vite (Rolldown)                   |
-| Data Pipelines     | Python 3.12+ (managed via `uv`, `pyproject.toml` + `uv.lock`)|
+| Data Pipelines     | Python 3.14+ (managed via `uv`, `pyproject.toml` + `uv.lock`)|
 | Database           | PostgreSQL 18+ with `pgvector`; migrations via node-pg-migrate |
 | Embeddings         | Google Gemini `gemini-embedding-2` (1536-dim MRL)           |
 | LLM                | Google Gemini `gemini-flash-lite-latest` (demo default; override via env) |
@@ -93,9 +93,9 @@ processed/        JSON output from ingestion (git-ignored)
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| Node.js | 20+ | Backend API & frontend build |
-| [pnpm](https://pnpm.io/) | 10+ | Package management |
-| Python | 3.12+ | Data ingestion pipelines |
+| Node.js | 26+ | Backend API & frontend build |
+| [pnpm](https://pnpm.io/) | 12+ | Package management |
+| Python | 3.14+ | Data ingestion pipelines |
 | [uv](https://github.com/astral-sh/uv) | latest | Python package/venv manager |
 | PostgreSQL | 18+ | Primary database (local dev only) |
 | pgvector | 0.8+ | Vector similarity search extension |
@@ -114,6 +114,12 @@ Optional model/logging overrides (`GEMINI_MAIN_MODEL`, `GEMINI_EMBEDDING_DIMS`, 
 ## Getting Started
 
 ### Option A: Docker (recommended)
+
+> **Upgrading an existing Docker install:** the database image moved from PostgreSQL 18 to 19. A `pgdata`
+> volume created by 18 makes the `db` container exit with an "in 18+, these Docker images..." error.
+> Dump your data with the old image first (`pg_dump`) and restore it after, or run `pg_upgrade`;
+> `docker compose down -v` starts fresh but **deletes the database**. A local (non-Docker) cluster is
+> not affected.
 
 ```bash
 # 1. Set up environment
@@ -204,7 +210,7 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ### Running Tests
 
 ```bash
-pnpm test                                              # backend (152) + frontend (41) via pnpm -r
+pnpm test                                              # backend (152) + frontend (46) via pnpm -r
 uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both

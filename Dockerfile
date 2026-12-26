@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip python3-pil \
     tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+RUN curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh
 ENV PATH="/root/.local/bin:$PATH"
 # Node 25+ no longer bundles corepack; pnpm's version comes from package.json#packageManager.
 RUN npm install -g corepack@0.37.0 && corepack enable

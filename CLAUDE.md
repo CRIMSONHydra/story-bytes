@@ -18,10 +18,10 @@ story-bytes/
 │   │   ├── app.ts         # Express app factory
 │   │   ├── routes.ts      # API route definitions
 │   │   └── server.ts      # Entry point with graceful shutdown
-│   ├── eslint.config.js   # Flat ESLint config
-│   ├── vitest.config.ts   # Test runner config
+│   ├── eslint.config.mjs  # Flat ESLint config
+│   ├── vitest.config.mts   # Test runner config
 │   └── tsconfig.json      # Strict TS (ES2022)
-├── frontend/          # React 19 + Vite (rolldown-vite) SPA
+├── frontend/          # React 19 + Vite SPA
 │   ├── src/
 │   │   ├── pages/         # Route-level components (StoryList, Reader)
 │   │   ├── components/    # Reusable UI (ChatInterface, ComicViewer)
@@ -46,18 +46,19 @@ story-bytes/
 
 ## Tech Stack
 
-- **Package manager:** pnpm 10+ (monorepo workspaces)
-- **Backend:** Express 5, TypeScript 5.9, Node.js 20+, Zod validation, pino logging, express-rate-limit, pg-boss (async jobs)
-- **Frontend:** React 19, TypeScript 5.9, Vite (rolldown-vite 7.2), React Router 7
-- **Database:** PostgreSQL 18+ on port 5433, with pgvector 0.8+ (HNSW cosine similarity)
+- **Package manager:** pnpm 12 (monorepo workspaces; overrides/build allow-list live in `pnpm-workspace.yaml`)
+- **Backend:** Express 5, TypeScript 6.0 (capped by typescript-eslint), Node.js 26 (`.nvmrc`), Zod validation, pino logging, express-rate-limit, pg-boss (async jobs)
+- **Frontend:** React 19, TypeScript 6.0, Vite 8, React Router 7
+- **Database:** PostgreSQL 18+ on port 5433, with pgvector 0.8+ (HNSW cosine similarity); Docker/CI run
+  `pgvector/pgvector:1.0.0-pg19` (the local dev cluster is upgraded separately)
 - **LLM:** Google Gemini via @google/genai SDK — `gemini-flash-lite-latest` (demo-stage default for both
   tiers; override `GEMINI_MAIN_MODEL=gemini-flash-latest` post-demo). Model IDs centralized in
   `backend/src/config/models.ts` + `ingestion/models.py`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 4 + Supertest (backend, 152 tests) · Vitest + React Testing Library + jsdom (frontend, 41 tests)
-- **Linting:** ESLint 9 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)
+- **Testing:** Vitest 5 + Supertest (backend, 152 tests) · Vitest + React Testing Library + jsdom (frontend, 46 tests)
+- **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
-- **Ingestion:** Python 3.12+ (psycopg2, google-genai, ebooklib, BeautifulSoup4, rarfile, pytesseract, Pillow)
+- **Ingestion:** Python 3.14+ (psycopg2, google-genai, ebooklib, BeautifulSoup4, rarfile, pytesseract, Pillow)
 - **Image serving:** JSZip for extracting images from EPUB archives on demand
 
 ## Commands
@@ -80,7 +81,7 @@ pnpm build                 # Build backend + frontend
 pnpm lint                  # Lint backend + frontend
 
 # Test
-pnpm test                  # Run backend + frontend suites (pnpm -r): backend 152, frontend 41
+pnpm test                  # Run backend + frontend suites (pnpm -r): backend 152, frontend 46
 
 # Individual workspace commands
 pnpm --filter backend <script>
