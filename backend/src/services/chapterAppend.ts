@@ -10,15 +10,13 @@ import { pool } from '../db/pool';
 import { EMBEDDING_MODEL_ID, EMBEDDING_DIMENSIONS } from '../config/models';
 import { generateEmbedding, EMBEDDING_MODEL_TAG } from './llm';
 import { costFor } from './pricing';
-import { splitIntoChunks } from './chunk';
+import { embeddingInput, MIN_SUBSTANTIAL_CHARS, splitIntoChunks } from './chunk';
 import { invalidateSummaries } from './chapterRemap';
 import { assertStoriesIdle } from './storyBusy';
 import { withStoryLock } from './storyLock';
 import { QUEUE_EMBED_CHAPTER } from '../jobs/types';
 
-/** Blocks this short carry nothing worth searching for. */
-const MIN_EMBEDDED_CHARS = 10;
-const isEmbeddable = (chunk: string): boolean => chunk.trim().length > MIN_EMBEDDED_CHARS;
+const isEmbeddable = (chunk: string): boolean => chunk.trim().length > MIN_SUBSTANTIAL_CHARS;
 
 export interface AppendResult {
   chapterId: string;
@@ -34,9 +32,12 @@ export interface AppendResult {
 const pendingBlocks = async (
   db: Pick<PoolClient, 'query'>,
   chapterId: string,
-): Promise<{ blockId: string; text: string }[]> => {
-  const { rows } = await db.query<{ block_id: string; text_content: string }>(
-    `SELECT b.block_id, b.text_content FROM chapter_blocks b
+): Promise<{ blockId: string; input: string }[]> => {
+  const { rows } = await db.query<{ block_id: string; text_content: string; previous: string | null }>(
+    `SELECT b.block_id, b.text_content,
+            (SELECT p.text_content FROM chapter_blocks p WHERE p.chapter_id = b.chapter_id
+               AND p.block_index = b.block_index - 1 AND p.block_type = 'text') AS previous
+     FROM chapter_blocks b
      WHERE b.chapter_id = $1 AND b.block_type = 'text'
        AND NOT EXISTS (SELECT 1 FROM block_embeddings e WHERE e.block_id = b.block_id AND e.model = $2)
      ORDER BY b.block_index`,
@@ -44,7 +45,7 @@ const pendingBlocks = async (
   );
   return rows
     .filter((r) => isEmbeddable(r.text_content))
-    .map((r) => ({ blockId: r.block_id, text: r.text_content }));
+    .map((r) => ({ blockId: r.block_id, input: embeddingInput(r.previous, r.text_content) }));
 };
 
 const createEmbedJob = async (
@@ -150,7 +151,7 @@ export const embedChapterBlocks = async (chapterId: string, signal?: AbortSignal
   const blocks = await pendingBlocks(pool, chapterId);
   for (const block of blocks) {
     signal?.throwIfAborted();
-    const vector = await generateEmbedding(block.text, 'document'); // records embedding usage
+    const vector = await generateEmbedding(block.input, 'document'); // records embedding usage
     await pool.query(
       `INSERT INTO block_embeddings (block_id, model, dimensions, vector)
        VALUES ($1, $2, $3, $4::vector)
@@ -167,10 +168,11 @@ export const estimateAppendCost = async (storyId: string, text: string): Promise
 } | null> => {
   const { rowCount } = await pool.query('SELECT 1 FROM stories WHERE story_id = $1', [storyId]);
   if (!rowCount) return null;
-  const chunks = splitIntoChunks(text).filter(isEmbeddable);
-  const estimatedTokens = chunks.reduce((sum, c) => sum + Math.ceil(c.length / 4), 0);
+  const all = splitIntoChunks(text);
+  const inputs = all.flatMap((c, i) => (isEmbeddable(c) ? [embeddingInput(all[i - 1], c)] : []));
+  const estimatedTokens = inputs.reduce((sum, input) => sum + Math.ceil(input.length / 4), 0);
   return {
-    chunks: chunks.length,
+    chunks: inputs.length,
     estimatedTokens,
     estimatedCostUsd: Number(costFor(EMBEDDING_MODEL_ID, estimatedTokens, 0).toFixed(6)),
   };

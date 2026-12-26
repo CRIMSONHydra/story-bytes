@@ -35,9 +35,10 @@ class ImageSources:
 
 
 def split_into_chunks(text: str, max_chars: int = 1600, target_chars: int = 1200) -> List[str]:
-    """Split an over-long text block on paragraph boundaries into ~target_chars sub-chunks with a
-    one-paragraph overlap (plan §3.2.6, M9 D6). Blocks <= max_chars are returned unchanged. A single
-    paragraph longer than target_chars is kept whole (never split mid-paragraph)."""
+    """Split an over-long text block on paragraph boundaries into ~target_chars sub-chunks (plan
+    §3.2.6, M9 D6). Each paragraph lands in exactly one chunk (see ingestion/windowing.py for the
+    retrieval context). Blocks <= max_chars are returned unchanged. A single paragraph longer than
+    target_chars is kept whole (never split mid-paragraph)."""
     if not text or len(text) <= max_chars:
         return [text]
     paras = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
@@ -49,8 +50,7 @@ def split_into_chunks(text: str, max_chars: int = 1600, target_chars: int = 1200
     for p in paras:
         if cur and cur_len + len(p) > target_chars:
             chunks.append("\n\n".join(cur))
-            cur = [cur[-1]]          # 1-paragraph overlap into the next chunk
-            cur_len = len(cur[0])
+            cur, cur_len = [], 0
         cur.append(p)
         cur_len += len(p)
     if cur:

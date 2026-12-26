@@ -29,11 +29,13 @@ try:
     from .gemini import embed_documents
     from .jsonl import emit_result
     from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
+    from .windowing import embedding_input
 except ImportError:  # pragma: no cover - standalone CLI
     import db
     from gemini import embed_documents
     from jsonl import emit_result
     from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
+    from windowing import embedding_input
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -57,7 +59,9 @@ def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, ba
             # Text blocks not yet embedded under the target tag.
             cur.execute(
                 """
-                SELECT cb.block_id, cb.text_content
+                SELECT cb.block_id, cb.text_content,
+                       (SELECT p.text_content FROM chapter_blocks p WHERE p.chapter_id = cb.chapter_id
+                          AND p.block_index = cb.block_index - 1 AND p.block_type = 'text')
                 FROM chapter_blocks cb
                 WHERE cb.chapter_id = %s AND cb.block_type = 'text'
                   AND cb.text_content IS NOT NULL AND length(trim(cb.text_content)) > 10
@@ -75,14 +79,14 @@ def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, ba
 
         for i in range(0, len(rows), batch_size):
             batch = rows[i:i + batch_size]
-            texts = [r[1] for r in batch]
+            texts = [embedding_input(r[2], r[1]) for r in batch]
             try:
                 vectors = embed_documents(client, texts, story_id=story_id, context="backfill-embed")
             except Exception as e:  # noqa: BLE001
                 logging.error(f"Embedding batch failed for chapter {chapter_id}: {e}")
                 raise
             with conn.cursor() as cur:
-                for (block_id, _), vector in zip(batch, vectors, strict=True):
+                for (block_id, *_), vector in zip(batch, vectors, strict=True):
                     cur.execute(
                         """
                         INSERT INTO block_embeddings (block_id, model, dimensions, vector)

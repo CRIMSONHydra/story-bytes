@@ -150,6 +150,15 @@ class TestWhitespaceInsensitiveAdoption:
         assert load(pg, book, tmp_path, client=FakeGemini())["story_id"] == legacy
         assert value(pg, "SELECT COUNT(*) FROM stories") == 1
 
+    def test_a_story_with_split_drop_caps_and_punctuation_is_adopted(self, pg, tmp_path):
+        """The old extractor put a space between every inline element: "W hen", "splash , the"."""
+        new = "\n\n".join(PARAGRAPHS)
+        old = _space_joined(PARAGRAPHS).replace("Paragraph", "P aragraph").replace(",", " ,")
+        legacy = _legacy(pg, [(0, old, None, False)], title="Saga")
+        book = Book(tmp_path, "a", "s", [chapter(0, text(new))], title="Saga")
+
+        assert load(pg, book, tmp_path, client=FakeGemini())["story_id"] == legacy
+
     def test_boilerplate_overlap_in_another_shape_does_not_adopt(self, pg, tmp_path):
         front = _space_joined(PARAGRAPHS)
         legacy = _legacy(pg, [(0, front, None, True), (1, "All rights reserved.", None, False),

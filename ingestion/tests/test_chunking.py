@@ -1,8 +1,9 @@
 """Tests for load_to_db.split_into_chunks (M9 D6 block re-chunking)."""
 
-from itertools import pairwise
+import pytest
 
 from ingestion.loader.chapters import split_into_chunks
+from ingestion.windowing import CONTEXT_MAX_CHARS, embedding_input
 
 
 class TestSplitIntoChunks:
@@ -18,24 +19,24 @@ class TestSplitIntoChunks:
         text = "x" * 5000
         assert split_into_chunks(text) == [text]
 
-    def test_splits_on_paragraph_boundaries_with_overlap(self):
+    def test_splits_on_paragraph_boundaries_without_overlap(self):
         paras = [f"Paragraph {i} " + "y" * 500 for i in range(10)]
-        text = "\n\n".join(paras)
-        chunks = split_into_chunks(text, max_chars=1600, target_chars=1200)
+        chunks = split_into_chunks("\n\n".join(paras), max_chars=1600, target_chars=1200)
         assert len(chunks) > 1
-        # Every chunk is composed of whole paragraphs (never a mid-paragraph cut).
-        for chunk in chunks:
-            for piece in chunk.split("\n\n"):
-                assert piece in paras
-        # One-paragraph overlap: the last paragraph of a chunk starts the next.
-        for a, b in pairwise(chunks):
-            assert a.split("\n\n")[-1] == b.split("\n\n")[0]
+        # Concatenated chunks are exactly the source paragraphs: none repeated, lost or cut.
+        assert [p for c in chunks for p in c.split("\n\n")] == paras
+        assert "\n\n".join(chunks) == "\n\n".join(paras)
 
-    def test_all_paragraphs_preserved(self):
-        paras = [f"P{i} " + "z" * 400 for i in range(8)]
-        text = "\n\n".join(paras)
-        chunks = split_into_chunks(text, max_chars=1000, target_chars=800)
-        seen = set()
-        for chunk in chunks:
-            seen.update(chunk.split("\n\n"))
-        assert seen == set(paras)
+
+class TestEmbeddingInput:
+    def test_prefixes_the_previous_blocks_last_paragraph(self):
+        assert embedding_input("First.\n\nThe last one.", "Next block.") == "The last one.\n\nNext block."
+
+    @pytest.mark.parametrize("previous", [None, "", "***", "  \n\n  "])
+    def test_no_context_without_a_substantial_previous_block(self, previous):
+        assert embedding_input(previous, "Next block.") == "Next block."
+
+    def test_an_over_long_previous_paragraph_is_cut_to_its_tail(self):
+        previous = "a" * 4000 + "END"
+        context = embedding_input(previous, "Next.").split("\n\n")[0]
+        assert len(context) == CONTEXT_MAX_CHARS and context.endswith("END")

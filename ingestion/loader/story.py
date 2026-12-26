@@ -64,21 +64,26 @@ def compute_series_title(title: str) -> str:
 
 
 def _comparable(text: Optional[str]) -> str:
-    """Chapter text as compared across extractors, which differ in line breaks and quote style."""
+    """Chapter text as compared across extractors, which differ in quote style and whitespace."""
     return normalize_text(unicodedata.normalize("NFKC", text or ""))
+
+
+def _fingerprint(comparable: str) -> str:
+    """Older extractors also put spaces inside words ("W hen", "splash , the"), so none are compared."""
+    return comparable.replace(" ", "")
 
 
 def _shares_chapter_text(cursor, story_id: str, data: Dict[str, Any]) -> bool:
     """True if a substantial story chapter (not front matter) has the same words in both."""
     texts = {_comparable(c.get("text")) for c in data.get("chapters", []) if not c.get("is_front_matter")}
-    texts = {t for t in texts if len(t) >= MIN_EVIDENCE_CHARS}
+    texts = {_fingerprint(t) for t in texts if len(t) >= MIN_EVIDENCE_CHARS}
     if not texts:
         return False
     cursor.execute(
         "SELECT aggregated_text FROM chapters WHERE story_id = %s AND NOT is_front_matter",
         (story_id,),
     )
-    return any(_comparable(stored) in texts for (stored,) in cursor.fetchall())
+    return any(_fingerprint(_comparable(stored)) in texts for (stored,) in cursor.fetchall())
 
 
 def _find_legacy_story(cursor, data: Dict[str, Any], options: StoryOptions) -> Optional[str]:
