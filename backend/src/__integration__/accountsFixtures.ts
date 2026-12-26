@@ -14,19 +14,32 @@ import { insertRow } from './inserts';
 export const A_CANARY = 'ACCOUNT_A_CANARY';
 const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
 
-/** Text columns marked as account A's, per table, with how the table reaches `stories`. */
+const IN_STORIES = 'story_id = ANY($1::uuid[])';
+const IN_CHAPTERS = `chapter_id IN (SELECT chapter_id FROM chapters WHERE ${IN_STORIES})`;
+const IN_ENTITIES = `entity_id IN (SELECT entity_id FROM kg_entities WHERE ${IN_STORIES})`;
+
+/**
+ * Every free-text column of account A, per table, with how the table reaches `stories`. Story title
+ * and series stay unmarked: both libraries must hold the same ones.
+ */
 const MARKED: [table: string, columns: string[], storyScope: string][] = [
-  ['chapters', ['title', 'aggregated_text'], 'story_id = ANY($1::uuid[])'],
-  ['chapter_blocks', ['text_content'], 'chapter_id IN (SELECT chapter_id FROM chapters WHERE story_id = ANY($1::uuid[]))'],
-  ['assets', ['visual_description'], 'story_id = ANY($1::uuid[])'],
-  ['external_knowledge', ['content'], 'story_id = ANY($1::uuid[])'],
-  ['chapter_summaries', ['summary_text'], 'story_id = ANY($1::uuid[])'],
-  ['kg_entities', ['canonical_name', 'description'], 'story_id = ANY($1::uuid[])'],
-  ['kg_events', ['title', 'description'], 'story_id = ANY($1::uuid[])'],
-  ['kg_evidence', ['quote'], 'story_id = ANY($1::uuid[])'],
-  ['kg_plot_threads', ['name'], 'story_id = ANY($1::uuid[])'],
-  ['kg_foreshadow_links', ['setup_summary', 'emphasis_hint'], 'story_id = ANY($1::uuid[])'],
-  ['kg_relationships', ['rel_type', 'description'], 'story_id = ANY($1::uuid[])'],
+  ['chapters', ['title', 'aggregated_text'], IN_STORIES],
+  ['chapter_blocks', ['text_content', 'image_alt'], IN_CHAPTERS],
+  ['assets', ['visual_description', 'ocr_text'], IN_STORIES],
+  ['external_knowledge', ['content', 'source_url'], IN_STORIES],
+  ['chapter_summaries', ['summary_text'], IN_STORIES],
+  ['theory_submissions', ['source_url', 'error'], IN_STORIES],
+  ['kg_entities', ['canonical_name', 'description'], IN_STORIES],
+  ['kg_entity_aliases', ['alias'], IN_ENTITIES],
+  ['kg_entity_states', ['description', 'status'], IN_ENTITIES],
+  ['entity_appearance_facts', ['value'], IN_ENTITIES],
+  ['kg_relationships', ['rel_type', 'description'], IN_STORIES],
+  ['kg_events', ['title', 'description', 'event_type'], IN_STORIES],
+  ['kg_event_participants', ['role'], IN_ENTITIES],
+  ['kg_evidence', ['quote'], IN_STORIES],
+  ['kg_plot_threads', ['name', 'description'], IN_STORIES],
+  ['kg_thread_beats', ['description'], `thread_id IN (SELECT thread_id FROM kg_plot_threads WHERE ${IN_STORIES})`],
+  ['kg_foreshadow_links', ['setup_summary', 'emphasis_hint', 'payoff_summary'], IN_STORIES],
 ];
 
 export interface Library {
@@ -66,6 +79,13 @@ export const seedLibrary = async (
       const set = columns.map((c) => `${c} = '${marker} ' || COALESCE(${c}, '')`).join(', ');
       await pool.query(`UPDATE ${table} SET ${set} WHERE ${scope}`, [ids]);
     }
+    await pool.query(
+      `UPDATE stories SET authors = ARRAY[$2::text] WHERE ${IN_STORIES}`, [ids, `${marker} author`],
+    );
+    await pool.query(
+      `UPDATE assets SET enriched_metadata = jsonb_build_object('characters', ARRAY[$2::text]) WHERE ${IN_STORIES}`,
+      [ids, `${marker} character`],
+    );
   }
 
   const profileId = await insertRow(pool, 'users', 'user_id', {
@@ -98,6 +118,10 @@ export const seedLibrary = async (
     `INSERT INTO ingest_jobs (job_id, filename, status, story_id, account_id, error)
      VALUES ($1, $2, 'completed', $3, $4, $5)`,
     [jobId, `${marker} book.epub`, story.storyId, accountId, `${marker} warning`],
+  );
+  await pool.query(
+    `INSERT INTO job_events (job_id, queue, event, message) VALUES ($1, 'ingest', 'completed', $2)`,
+    [jobId, `${marker} event`],
   );
   const traceId = randomUUID();
   await pool.query(

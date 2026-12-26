@@ -2,6 +2,7 @@
  * Rate limiting (M1, Platform F3). Protects the expensive/abusable surfaces:
  *   - chat  — 20 / min  (each call fans out to embedding + model inference)
  *   - ingest — 6 / hr   (each kicks off a multi-minute Python pipeline)
+ *   - login — 10 / 15 min per IP+email · signup — 5 / hr per IP
  *   - llm   — 30 / hr (one shared bucket for the other routes that spend model tokens)
  *   - api   — 300 / min (coarse catch-all for everything else)
  *
@@ -68,5 +69,9 @@ export const ingestLimiter = withTestSkip(createRateLimiter({ windowMs: HOUR, ma
 export const llmLimiter = withTestSkip(createRateLimiter({ windowMs: HOUR, max: 30, code: 'LLM_RATE_LIMITED' }));
 export const loginLimiter = withTestSkip(createRateLimiter({
   windowMs: 15 * MINUTE, max: 10, code: 'LOGIN_RATE_LIMITED', key: loginKey,
+}));
+// By address alone: a new email each time must not buy a new bucket.
+export const signupLimiter = withTestSkip(createRateLimiter({
+  windowMs: HOUR, max: 5, code: 'SIGNUP_RATE_LIMITED', key: (req) => ipKeyGenerator(req.ip ?? ''),
 }));
 export const apiLimiter = withTestSkip(createRateLimiter({ windowMs: MINUTE, max: 300 }));

@@ -154,6 +154,15 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
       expect(Number(rows[0].days)).toBeGreaterThan(29);
     });
 
+    it('ends the old session when the same client logs in again', async () => {
+      const first = await signup('again@example.test');
+      const res = await as(first).post('/auth/login', { email: 'again@example.test', password: PASSWORD });
+      expect(res.status).toBe(200);
+      expect((await as(first).get('/auth/me')).status).toBe(401);
+      const { rows } = await pool.query('SELECT 1 FROM sessions WHERE account_id = $1', [first.accountId]);
+      expect(rows).toHaveLength(1);
+    });
+
     it('refuses a taken email and a short password', async () => {
       const taken = await request(app).post('/api/auth/signup').send({ email: 'A@example.test', password: PASSWORD });
       expect(taken.status).toBe(409);
@@ -209,6 +218,7 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
         ['update story', () => u().patch(`/admin/stories/${s}`, { seriesTitle: 'mine now' })],
         ['delete story', () => u().delete(`/admin/stories/${s}`)],
         ['backfill', () => u().post(`/admin/stories/${s}/backfill`)],
+        ['their entity in own story', () => u().post(`/stories/${libraryB.story.storyId}/entities/${e}/image?${at}`)],
         ['ingest into story', () => u().post('/admin/ingest')
           .field('targetStoryId', s).attach('file', Buffer.from('a new chapter'), 'next.txt')],
       ];
@@ -227,17 +237,39 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
     it('keeps traces to administrators, who see only their own', async () => {
       expect((await as(b).get(`/admin/traces/${libraryA.traceId}`)).status).toBe(403);
       expect((await as(a).get(`/admin/traces/${libraryB.traceId}`)).status).toBe(404);
-      expect((await as(a).get(`/admin/traces/${libraryA.traceId}`)).status).toBe(200);
+      const own = await as(a).get(`/admin/traces/${libraryA.traceId}`);
+      expect(own.status).toBe(200);
+      expect(own.text).toContain(A_CANARY);
     });
 
-    it('reaches its own equivalents, so the 404s are about ownership', async () => {
-      for (const path of [
-        `/stories/${libraryB.story.storyId}`, `/chapters/${libraryB.chapterId}`,
-        `/theories/${libraryB.submissionId}`, `/generated-images/${libraryB.imageId}`,
-        `/assets/${libraryB.assetId}/image`, `/users/${libraryB.profileId}`, `/jobs/${libraryB.jobId}`,
-        `/entities/${libraryB.story.visibleEntityId}?upToChapter=3`,
-      ]) {
-        expect((await as(b).get(path)).status, path).toBe(200);
+    /** The by-id reads of one library, each of which shows some of that library's text. */
+    const byId = (l: Library): string[] => {
+      const e = l.story.visibleEntityId;
+      return [
+        `/stories/${l.story.storyId}`, `/chapters/${l.chapterId}`, `/entities/${e}?upToChapter=3`,
+        `/theories/${l.submissionId}`, `/jobs/${l.jobId}`, `/assets/${l.assetId}/image`,
+        `/generated-images/${l.imageId}`, `/users/${l.profileId}`,
+      ];
+    };
+    const bodyOf = (res: request.Response): string =>
+      Buffer.isBuffer(res.body) ? res.body.toString() : res.text;
+
+    it('would see the canary: A reads it through the same routes (positive control)', async () => {
+      const s = libraryA.story.storyId;
+      for (const path of [...byId(libraryA), `/stories/${s}/graph?upToChapter=3`, `/stories/${s}/theories`, '/admin/jobs']) {
+        const res = await as(a).get(path);
+        expect(res.status, path).toBe(200);
+        expect(bodyOf(res), path).toContain(A_CANARY);
+      }
+      const chat = await as(a).post('/chat', { query: 'Aria lantern', storyId: s, currentChapter: 3 });
+      expect(chat.text).toContain(A_CANARY);
+    });
+
+    it('reaches its own equivalents by id, with nothing of A in them', async () => {
+      for (const path of byId(libraryB)) {
+        const res = await as(b).get(path);
+        expect(res.status, path).toBe(200);
+        expect(bodyOf(res), path).not.toContain(A_CANARY);
       }
     });
 
@@ -376,6 +408,13 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
       expect((await as(c).patch(`/admin/stories/${storyId}`, { volumeNumber: 3 })).status).toBe(200);
       expect((await as(c).get('/admin/stories')).body).toHaveLength(1);
       expect((await as(c).post(`/admin/stories/${storyId}/backfill`)).status).toBe(202);
+      const again = await as(c).post(`/admin/stories/${storyId}/backfill`);
+      expect([again.status, again.body.error.code]).toEqual([409, 'BACKFILL_ALREADY_QUEUED']);
+      await pool.query(`UPDATE ingest_jobs SET status = 'active' WHERE story_id = $1 AND queue = 'backfill'`, [storyId]);
+      expect((await as(c).post(`/admin/stories/${storyId}/backfill`)).status).toBe(409);
+      await pool.query(`UPDATE ingest_jobs SET status = 'failed' WHERE story_id = $1`, [storyId]);
+      const both = await Promise.all([1, 2].map(() => as(c).post(`/admin/stories/${storyId}/backfill`)));
+      expect(both.map((r) => r.status).sort()).toEqual([202, 409]);
       await pool.query(`UPDATE ingest_jobs SET status = 'completed' WHERE story_id = $1`, [storyId]);
       expect((await as(c).delete(`/admin/stories/${storyId}`)).status).toBe(204);
     });

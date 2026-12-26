@@ -1,5 +1,8 @@
 """Private libraries on a real Postgres: story identity, series and usage never cross accounts."""
 
+import os
+
+import psycopg2
 import pytest
 
 from ingestion import gemini, load_to_db
@@ -116,3 +119,22 @@ def test_account_flag_must_be_a_uuid():
     assert load_to_db.parse_args(["x.json"]).account_id == LOCAL
     with pytest.raises(SystemExit):
         load_to_db.parse_args(["x.json", "--account-id", "me"])
+
+
+def test_series_locks_are_per_library(pg, two):
+    a, b = two
+    a1, _ = _volume(pg, a, 1)
+    b1, _ = _volume(pg, b, 1)
+    holder = psycopg2.connect(pg.dsn, password=os.environ["DB_PASSWORD"])
+    try:
+        with holder.cursor() as cur:
+            relink_series(cur, a1)  # holds A's "Saga" until commit
+        with pg, pg.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout = '500ms'")
+            relink_series(cur, b1)
+        with pytest.raises(psycopg2.errors.LockNotAvailable), pg, pg.cursor() as cur:
+            cur.execute("SET LOCAL lock_timeout = '500ms'")
+            # The same key the backend takes (services/seriesLinks.ts).
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s)::bigint)", (f"{a}:Saga",))
+    finally:
+        holder.close()

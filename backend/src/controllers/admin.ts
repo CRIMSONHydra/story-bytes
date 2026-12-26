@@ -8,8 +8,8 @@ import { asyncHandler, badRequest, fromZod, invalidId, notFound } from '../middl
 import { assertStoryAccess } from '../middleware/storyAccess';
 import { enqueueBackfill } from '../jobs/queue';
 import { submitIngest } from '../services/ingestSubmit';
-import { createIngestJob, logJobError, setIngestStatus } from '../jobs/progress';
-import { QUEUE_BACKFILL } from '../jobs/types';
+import { logJobError, setIngestStatus } from '../jobs/progress';
+import { createBackfillJob } from '../services/backfillSubmit';
 import { getStoryById } from '../services/db';
 import { ALLOWED_EXTENSIONS } from '../middleware/upload';
 
@@ -61,7 +61,7 @@ export const handleBackfillStory = asyncHandler(async (req: Request, res: Respon
   if (!story) throw notFound('Story not found');
 
   const jobId = randomUUID();
-  await createIngestJob(jobId, { filename: `backfill: ${story.title}`, queue: QUEUE_BACKFILL, storyId: parsed.data });
+  await createBackfillJob(jobId, parsed.data, story.title);
   try {
     await enqueueBackfill(jobId, { storyId: parsed.data });
   } catch (error) {

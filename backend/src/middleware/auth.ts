@@ -16,7 +16,7 @@ export const SESSION_COOKIE = 'sb_session';
 const cookieOptions = () => ({
   httpOnly: true,
   sameSite: 'lax' as const,
-  secure: env.nodeEnv === 'production',
+  secure: env.cookieSecure,
   path: '/',
 });
 

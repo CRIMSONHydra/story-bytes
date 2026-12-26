@@ -25,7 +25,10 @@ const view = (account: Account) => ({
   accountId: account.accountId, email: account.email, isAdmin: account.isAdmin, authMode: env.authMode,
 });
 
+/** A new session replaces the one the client presented, which would otherwise live on unused. */
 const signIn = async (req: Request, res: Response, account: Account): Promise<void> => {
+  const previous = sessionToken(req);
+  if (previous) await deleteSession(previous);
   setSessionCookie(res, await createSession(account.accountId, req.get('user-agent')));
 };
 

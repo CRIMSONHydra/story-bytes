@@ -120,7 +120,7 @@ export const updateStorySeries = async (
     }
     // Every story whose "what came before" this changes must be idle, and no relink may be running.
     const titles = [before.series_title, after.series_title].filter((t): t is string => t !== null);
-    await lockSeries(client, titles);
+    await lockSeries(client, storyId, titles);
     const own = ownedBy('account_id', 2);
     const members = await client.query<{ story_id: string }>(
       `SELECT story_id FROM stories WHERE series_title = ANY($1::text[])${own.sql}`, [titles, ...own.params],

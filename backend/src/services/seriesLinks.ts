@@ -16,14 +16,15 @@ const SERIES_ENTITIES = `
          AND s.account_id = (SELECT account_id FROM stories WHERE story_id = $1))`;
 
 /**
- * Hold each series against relinking (ingestion/graph/series.py takes the same advisory lock) until
- * the caller's transaction ends. Ordered, so two callers cannot deadlock.
+ * Hold series of the story's account against relinking (ingestion/graph/series.py takes the same
+ * advisory locks) until the caller's transaction ends. Ordered, so two callers cannot deadlock.
  */
-export const lockSeries = async (client: PoolClient, titles: string[]): Promise<void> => {
+export const lockSeries = async (client: PoolClient, storyId: string, titles: string[]): Promise<void> => {
   await client.query(
     `SELECT pg_advisory_xact_lock(key)
-     FROM (SELECT DISTINCT hashtext(t)::bigint AS key FROM unnest($1::text[]) AS t ORDER BY key) AS keys`,
-    [titles],
+     FROM (SELECT DISTINCT hashtext(s.account_id::text || ':' || t)::bigint AS key
+           FROM stories s, unnest($2::text[]) AS t WHERE s.story_id = $1 ORDER BY key) AS keys`,
+    [storyId, titles],
   );
 };
 

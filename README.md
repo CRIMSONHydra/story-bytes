@@ -141,6 +141,11 @@ By default (`AUTH_MODE=local`) there is no login: one library, several reading p
   administrator's `GET /api/admin/usage?groupBy=account` reports token usage per account.
 - While signup is enabled, signing up with a registered email answers 409, so anyone can learn whether
   an email has an account. Leave `SIGNUP_ENABLED` off except while creating accounts.
+- **Plain HTTP (for example on a LAN):** the session cookie is `Secure` in production (the Docker
+  image), so browsers drop it over `http://` on any host but localhost and login appears not to stick.
+  Put HTTPS in front, or set `COOKIE_SECURE=false` knowing that cookies and passwords then cross the
+  network unencrypted. The server warns at boot when nothing in its configuration suggests HTTPS.
+- Signup is limited to 5 an hour per address. Logging in again ends the session the browser presented.
 - There is no login page yet, so this mode is API-only for now.
 
 Apply the migrations first (`pnpm --filter backend migrate:up`); a Docker volume that already has data
@@ -156,9 +161,10 @@ pnpm --filter backend accounts:claim-local -- --email you@example.com
 # in the Docker image:  node backend/dist/scripts/claimLocal.js --email you@example.com
 ```
 
-It moves stories, profiles (with their reading progress), jobs and usage in one transaction. It refuses
-an unknown email, a library with a job still running, or a file the account already has, and running it
-again does nothing.
+It moves stories, profiles (with their reading progress), jobs and usage in one transaction. The
+built-in default profile stays behind for local mode; your account gets a copy that takes over its
+progress, notes and theories. It refuses an unknown email, a library with an upload, backfill or theory
+still queued or running, or a file the account already has, and running it again does nothing.
 
 Moving back to `local` mode shows only the local account's library, never another account's.
 

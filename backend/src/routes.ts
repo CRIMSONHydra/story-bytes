@@ -28,7 +28,7 @@ import { registerStoryAccess } from './middleware/storyAccess';
 import { upload } from './middleware/upload';
 import { adminAuth, ownerAuth } from './middleware/adminAuth';
 import { costlyGetGuard } from './middleware/originGuard';
-import { chatLimiter, ingestLimiter, llmLimiter, loginLimiter } from './middleware/rateLimits';
+import { chatLimiter, ingestLimiter, llmLimiter, loginLimiter, signupLimiter } from './middleware/rateLimits';
 import { asyncHandler } from './middleware/errors';
 import { getSeriesChapters } from './services/db';
 
@@ -36,7 +36,7 @@ const router = Router();
 
 /** Mounted at /api/auth, the only API routes reachable without a session. */
 export const authRoutes = Router();
-authRoutes.post('/signup', loginLimiter, handleSignup);
+authRoutes.post('/signup', signupLimiter, handleSignup);
 authRoutes.post('/login', loginLimiter, handleLogin);
 authRoutes.post('/logout', handleLogout);
 authRoutes.get('/me', handleMe);
@@ -44,7 +44,8 @@ authRoutes.get('/me', handleMe);
 // Another account's story, chapter, entity, asset, image, submission or job answers 404.
 registerStoryAccess(router);
 
-// `llmLimiter` is one shared per-IP budget for the routes below that spend model tokens, chat aside.
+// `llmLimiter` is one shared budget for the routes below that spend model tokens, chat aside: per
+// account when signed in, else per IP.
 
 // Stories
 router.get('/stories', handleGetStories);
@@ -128,6 +129,6 @@ router.delete('/admin/stories/:storyId', ownerAuth, handleAdminDeleteStory);
 router.post('/admin/ingest', ownerAuth, ingestLimiter, upload.single('file'), bindAccount, handleAdminIngest);
 router.get('/admin/traces/:traceId', adminAuth, handleGetTrace);
 router.get('/admin/usage', ownerAuth, handleGetUsage);
-router.post('/admin/stories/:storyId/backfill', ownerAuth, handleBackfillStory);
+router.post('/admin/stories/:storyId/backfill', ownerAuth, llmLimiter, handleBackfillStory);
 
 export default router;

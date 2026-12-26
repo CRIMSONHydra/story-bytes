@@ -142,12 +142,12 @@ describe('accounts mode', () => {
     expect(set).toContain('SameSite=Lax');
     expect(set).not.toContain('Secure');
 
-    env.nodeEnv = 'production';
+    env.cookieSecure = true;
     try {
-      const prod = await request(createApp()).post('/api/auth/login').send(CREDENTIALS);
-      expect(prod.headers['set-cookie'][0]).toContain('Secure');
+      const secure = await request(createApp()).post('/api/auth/login').send(CREDENTIALS);
+      expect(secure.headers['set-cookie'][0]).toContain('Secure');
     } finally {
-      env.nodeEnv = 'test';
+      env.cookieSecure = false;
     }
   });
 
@@ -157,6 +157,18 @@ describe('accounts mode', () => {
     expect(res.status).toBe(401);
     expect(res.body.error.message).toBe('Wrong email or password');
     expect(res.headers['set-cookie']).toBeUndefined();
+  });
+
+  it('deletes the session presented with a new login', async () => {
+    vi.mocked(checkCredentials).mockResolvedValue(ACCOUNT);
+    await request(createApp()).post('/api/auth/login').set('Cookie', cookie).send(CREDENTIALS);
+    expect(deleteSession).toHaveBeenCalledWith(TOKEN);
+  });
+
+  it('keeps the old session when the login fails', async () => {
+    vi.mocked(checkCredentials).mockResolvedValue(null);
+    await request(createApp()).post('/api/auth/login').set('Cookie', cookie).send(CREDENTIALS);
+    expect(deleteSession).not.toHaveBeenCalled();
   });
 
   it('logs out by deleting the session and clearing the cookie', async () => {
@@ -276,6 +288,79 @@ describe('logs', () => {
     const log = pino({ redact: { paths: redactPaths, censor: '[redacted]' } }, { write: (l: string) => lines.push(l) });
     log.info({ req: { headers: { cookie } }, res: { headers: { 'set-cookie': [`${cookie}; Path=/`] } } });
     expect(lines.join('')).not.toContain(TOKEN);
+  });
+});
+
+describe('signup limiter', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('guards signup, and login keeps its own', async () => {
+    const { authRoutes } = await import('../routes.js');
+    const { loginLimiter, signupLimiter } = await import('../middleware/rateLimits.js');
+    const handlers = (path: string) =>
+      authRoutes.stack.find((l) => l.route?.path === path)?.route?.stack.map((h) => h.handle as unknown);
+    expect(handlers('/signup')).toContain(signupLimiter);
+    expect(handlers('/signup')).not.toContain(loginLimiter);
+    expect(handlers('/login')).toContain(loginLimiter);
+  });
+
+  it('allows 5 an hour per address, whatever the email', async () => {
+    vi.resetModules();
+    vi.stubEnv('NODE_ENV', 'production');
+    const { signupLimiter } = await import('../middleware/rateLimits.js');
+    const a = express();
+    a.post('/s', express.json(), signupLimiter, (_req, res) => { res.sendStatus(200); });
+    for (let i = 0; i < 5; i += 1) {
+      expect((await request(a).post('/s').send({ email: `u${i}@example.test` })).status).toBe(200);
+    }
+    const res = await request(a).post('/s').send({ email: 'new@example.test' });
+    expect(res.status).toBe(429);
+    expect(res.body.error.code).toBe('SIGNUP_RATE_LIMITED');
+    expect(Number(res.headers['ratelimit-reset'])).toBeGreaterThan(3000);
+  });
+});
+
+describe('session cookie security setting', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  const load = async (vars: Record<string, string>) => {
+    vi.resetModules();
+    for (const [name, value] of Object.entries({ NODE_ENV: 'test', COOKIE_SECURE: '', ...vars })) {
+      vi.stubEnv(name, value);
+    }
+    const { logger } = await import('../services/logger.js');
+    const warn = vi.spyOn(logger, 'warn');
+    const { env: loaded, validateAtBoot } = await import('../config/env.js');
+    validateAtBoot();
+    const warned = warn.mock.calls.some((c) => String(c[0]).includes('COOKIE_SECURE'));
+    return { secure: loaded.cookieSecure, warned };
+  };
+
+  it('follows NODE_ENV unless COOKIE_SECURE says otherwise', async () => {
+    expect((await load({})).secure).toBe(false);
+    expect((await load({ NODE_ENV: 'production' })).secure).toBe(true);
+    expect((await load({ NODE_ENV: 'production', COOKIE_SECURE: 'false' })).secure).toBe(false);
+    expect((await load({ COOKIE_SECURE: 'true' })).secure).toBe(true);
+  });
+
+  it.each([
+    ['accounts with Secure cookies and nothing suggesting HTTPS', { COOKIE_SECURE: 'true', TRUST_PROXY: '0' }, true],
+    ['the default single proxy', { COOKIE_SECURE: 'true', TRUST_PROXY: '1' }, true],
+    ['a TLS proxy in front of nginx', { COOKIE_SECURE: 'true', TRUST_PROXY: '2' }, false],
+    ['an https origin', { COOKIE_SECURE: 'true', TRUST_PROXY: '0', CORS_ORIGINS: 'https://a.example' }, false],
+    ['cookies that are not Secure', { COOKIE_SECURE: 'false', TRUST_PROXY: '0' }, false],
+  ])('warns at boot for %s: %o', async (_name, vars, warns) => {
+    expect((await load({ AUTH_MODE: 'accounts', CORS_ORIGINS: 'http://lan.example', ...vars })).warned).toBe(warns);
+  });
+
+  it('says nothing about cookies in local mode', async () => {
+    expect((await load({ AUTH_MODE: 'local', COOKIE_SECURE: 'true', TRUST_PROXY: '0' })).warned).toBe(false);
   });
 });
 

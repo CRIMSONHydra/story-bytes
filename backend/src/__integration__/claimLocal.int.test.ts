@@ -4,7 +4,7 @@ import { execFile } from 'child_process';
 import { resolve } from 'path';
 import { promisify } from 'util';
 import type { Pool } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { insertRow } from './inserts';
 import { setupIntegrationDb, teardownIntegrationDb } from './setup';
@@ -34,11 +34,7 @@ describe.skipIf(!hasDb)('claimLocalLibrary (real Postgres)', () => {
     await pool.query('DELETE FROM llm_usage');
     await pool.query('DELETE FROM stories');
     await pool.query('DELETE FROM accounts WHERE account_id <> $1', [LOCAL]);
-    await pool.query(
-      `INSERT INTO users (user_id, display_name) VALUES ($1, 'Default Reader')
-       ON CONFLICT (user_id) DO UPDATE SET account_id = $2`,
-      [DEFAULT_USER, LOCAL],
-    );
+    await pool.query('DELETE FROM users WHERE user_id <> $1', [DEFAULT_USER]);
     account = await insertRow(pool, 'accounts', 'account_id', { email: 'me@example.test', password_hash: '!' });
     story = await insertRow(pool, 'stories', 'story_id', { title: 'Mine', external_id: 'sha256:x' });
     await insertRow(pool, 'ingest_jobs', 'job_id', { job_id: 'done', status: 'completed', story_id: story });
@@ -52,17 +48,76 @@ describe.skipIf(!hasDb)('claimLocalLibrary (real Postgres)', () => {
 
   const owners = async () => (await pool.query(
     `SELECT (SELECT array_agg(DISTINCT account_id::text) FROM stories) AS stories,
-            (SELECT array_agg(DISTINCT account_id::text) FROM users) AS users,
             (SELECT array_agg(DISTINCT account_id::text) FROM ingest_jobs) AS jobs,
             (SELECT array_agg(context ORDER BY context) FROM llm_usage WHERE account_id IS NOT NULL) AS usage`,
   )).rows[0];
 
-  it('moves every local row, keeps progress, and does nothing the second time', async () => {
+  const profiles = async () => (await pool.query<{ user_id: string; account_id: string; display_name: string }>(
+    'SELECT user_id, account_id, display_name FROM users ORDER BY created_at, user_id',
+  )).rows;
+
+  it("copies the default profile and leaves it with the local account", async () => {
+    await insertRow(pool, 'theory_submissions', 'submission_id', {
+      story_id: story, user_id: DEFAULT_USER, status: 'completed',
+    });
+    await insertRow(pool, 'annotations', 'annotation_id', { story_id: story, user_id: DEFAULT_USER, note: 'n' });
+    // The profile signup made, which is younger than the default one.
+    await insertRow(pool, 'users', 'user_id', { display_name: 'me', account_id: account });
+
     expect(await claim('ME@example.test')).toEqual({ stories: 1, users: 1, jobs: 1, usage: 1 });
-    expect(await owners()).toEqual({ stories: [account], users: [account], jobs: [account], usage: ['mine'] });
-    const { rows } = await pool.query('SELECT last_chapter_order FROM reading_progress WHERE user_id = $1', [DEFAULT_USER]);
-    expect(rows).toEqual([{ last_chapter_order: 4 }]);
+
+    expect(await owners()).toEqual({ stories: [account], jobs: [account], usage: ['mine'] });
+    const all = await profiles();
+    expect(all.find((p) => p.user_id === DEFAULT_USER)?.account_id).toBe(LOCAL);
+    // The copy is the account's oldest profile, so its default.
+    const first = all.filter((p) => p.account_id === account)[0];
+    expect(first).toMatchObject({ display_name: 'Default Reader' });
+    expect(first.user_id).not.toBe(DEFAULT_USER);
+    for (const [table, column] of [['reading_progress', 'user_id'], ['theory_submissions', 'user_id'], ['annotations', 'user_id']]) {
+      const { rows } = await pool.query(`SELECT DISTINCT ${column} AS owner FROM ${table}`);
+      expect(rows, table).toEqual([{ owner: first.user_id }]);
+    }
+
     expect(await claim('me@example.test')).toEqual({ stories: 0, users: 0, jobs: 0, usage: 0 });
+    expect(await profiles()).toHaveLength(3);
+  });
+
+  it('moves other local profiles as they are', async () => {
+    const other = await insertRow(pool, 'users', 'user_id', { display_name: 'Kid' });
+    await pool.query('DELETE FROM reading_progress');
+    expect(await claim('me@example.test')).toMatchObject({ users: 1 });
+    expect((await profiles()).find((p) => p.user_id === other)?.account_id).toBe(account);
+    await pool.query('DELETE FROM users WHERE user_id = $1', [other]);
+  });
+
+  it.each(['queued', 'active'])('refuses while a theory submission is %s', async (status) => {
+    await insertRow(pool, 'theory_submissions', 'submission_id', { story_id: story, status });
+    await expect(claim('me@example.test')).rejects.toThrow(/still running/);
+    expect((await owners()).stories).toEqual([LOCAL]);
+  });
+
+  it.each([
+    ['upload', `INSERT INTO ingest_jobs (job_id, status, queue) VALUES ('late', 'queued', 'ingest')`],
+    ['backfill', `INSERT INTO ingest_jobs (job_id, status, queue, story_id)
+                  SELECT 'late', 'queued', 'backfill', story_id FROM stories`],
+    ['theory', `INSERT INTO theory_submissions (story_id, status) SELECT story_id, 'queued' FROM stories`],
+  ])('waits for a %s being submitted, then refuses', async (_kind, sql) => {
+    const submitter = await pool.connect();
+    try {
+      await submitter.query('BEGIN');
+      await submitter.query(sql);
+      const claiming = claim('me@example.test');
+      const outcome = expect(claiming).rejects.toThrow(/still running/);
+      await vi.waitFor(async () => {
+        const { rows } = await pool.query('SELECT 1 FROM pg_locks WHERE NOT granted');
+        expect(rows.length).toBeGreaterThan(0);
+      });
+      await submitter.query('COMMIT');
+      await outcome;
+    } finally {
+      submitter.release();
+    }
+    expect((await owners()).stories).toEqual([LOCAL]);
   });
 
   it.each(['nobody@example.test', 'local@localhost'])('refuses %s and moves nothing', async (email) => {
@@ -79,7 +134,7 @@ describe.skipIf(!hasDb)('claimLocalLibrary (real Postgres)', () => {
   it('refuses, naming them, when the account already has the same file', async () => {
     await insertRow(pool, 'stories', 'story_id', { title: 'Copy', external_id: 'sha256:x', account_id: account });
     await expect(claim('me@example.test')).rejects.toThrow(/Mine/);
-    expect((await owners()).users).toEqual([LOCAL]);
+    expect((await profiles()).map((p) => p.account_id)).toEqual([LOCAL]);
   });
 
   it('runs from the command line', async () => {
