@@ -363,6 +363,8 @@ CRUD), `backend/src/services/rag.ts`; tests `__tests__/retrieval.test.ts` + `__i
   `first_chapter_order > boundary` and which has **no** alias visible at the boundary. Runs for **all** modes and
   summaries; on hit ⇒ safe fallback answer.
 - Guard failure (any throw) ⇒ safe fallback (fail-closed), logged.
+- Read side for S7: `getForeshadowLinks` (and every reader query on `kg_foreshadow_links`) excludes links the ingest
+  guard did not pass (`guard_status <> 'blocked'`, NULL treated as unvetted ⇒ excluded); flips the Task 1 S7 cases.
 - Clamp: `upToChapter`/`currentChapter` > story max ⇒ clamped to max (keeps cache keys bounded).
 - `resolveSpoilerScope` fallback with no progress row ⇒ `-1` (nothing visible), not `0` — EPUB order 0 is real content.
 
