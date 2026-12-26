@@ -131,7 +131,8 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
     // broken query would make the matching canary checks pass without testing anything.
     const BLOCKS = [`${PAST_MARKER}_vol2`, `${PAST_MARKER}_asset_description`];
     // Entity alias, state and relationship.
-    const GRAPH = ['The Scout', 'Exhausted but travelling', 'travels_with', 'They share a boat'];
+    // The last two are facts of the first volume, reached through the series identity.
+    const GRAPH = ['The Scout', 'Exhausted but travelling', 'travels_with', 'They share a boat', 'apprentice_of', 'Old Tam'];
     // Foreshadow seed (setup + hint) and open thread with its latest visible beat.
     const FORESHADOW = ['Aria notices soot on the lantern', 'Keep an eye on the soot', 'The Lantern: The lantern flickers'];
     const EXTERNAL = [`${PAST_MARKER}_theory`];
@@ -269,24 +270,27 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
 
     it('GET /graph shows only revealed entities and edges', async () => {
       const body = await get(`/stories/${story.storyId}/graph?${at}`);
-      expect(body.entities).toHaveLength(2);
-      expect(body.edges).toHaveLength(1);
+      expect(body.entities.map((e: { name: string }) => e.name).sort()).toEqual(['Aria', 'Bram', 'Old Tam']);
+      expect(body.edges).toHaveLength(2);
       expect(leaks(body)).toEqual([]);
     });
 
     it('GET /entities lists only revealed entities and never matches a future alias', async () => {
       const all = await get(`/stories/${story.storyId}/entities?${at}`);
-      expect(all.entities).toHaveLength(2);
+      expect(all.entities).toHaveLength(3);
       expect(leaks(all)).toEqual([]);
       const searched = await get(`/stories/${story.storyId}/entities?${at}&q=future_canary`);
       expect(searched.entities).toEqual([]);
+      const found = await get(`/stories/${story.storyId}/entities?${at}&q=Aria`);
+      expect(found.entities.map((e: { name: string }) => e.name)).toEqual(['Aria']);
+      expect(leaks(found)).toEqual([]);
     });
 
     it('GET /entities/:id hides later aliases, states, edges, events and evidence', async () => {
       const body = await get(`/entities/${story.visibleEntityId}?${at}`);
       expect(body.entity.name).toBe('Aria');
-      expect(body.states).toHaveLength(1);
-      expect(body.edges).toHaveLength(1);
+      expect(body.states).toHaveLength(2);
+      expect(body.edges).toHaveLength(2);
       expect(body.events).toHaveLength(1);
       expect(body.evidence).toHaveLength(1);
       expect(leaks(body)).toEqual([]);
@@ -307,7 +311,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
 
     it('GET /cast lists only revealed characters', async () => {
       const body = await get(`/stories/${story.storyId}/cast?${at}`);
-      expect(body.cast).toHaveLength(2);
+      expect(body.cast).toHaveLength(3);
       expect(leaks(body)).toEqual([]);
     });
 
@@ -321,7 +325,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
   describe('reading and listing endpoints', () => {
     it('GET /series-chapters carries no story content (titles are visible by design)', async () => {
       const body = await get(`/stories/${story.storyId}/series-chapters`);
-      expect(body).toHaveLength(3);
+      expect(body).toHaveLength(4);
       expect(except(leaks(body), VISIBLE_TITLES)).toEqual([]);
     });
 

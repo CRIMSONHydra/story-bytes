@@ -24,6 +24,16 @@ export interface SpoilerScope {
   boundaryKey: string;
 }
 
+/** What the series-wide graph reads need of a scope. */
+export type GraphScope = Pick<SpoilerScope, 'storyId' | 'priorVolumeIds' | 'maxChapterOrder'>;
+
+/** The scope for a boundary the client chose, as given (the graph endpoints require one). */
+export const chosenScope = async (storyId: string, boundary: number): Promise<GraphScope> => ({
+  storyId,
+  priorVolumeIds: await getPriorVolumeIds(storyId),
+  maxChapterOrder: boundary,
+});
+
 /** `chapterOrder`, capped at the story's last non-front-matter chapter (-1 if it has none). */
 export const clampToStory = async (storyId: string, chapterOrder: number): Promise<number> => {
   const result = await pool.query(

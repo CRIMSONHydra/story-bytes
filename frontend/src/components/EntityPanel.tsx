@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { API_BASE } from '../config';
+import { chapterLabel } from './chapterLabel';
 import { entityColor } from './entityGraph';
 
 interface EntityDetail {
@@ -12,8 +13,9 @@ interface EntityDetail {
     aliases: string[];
     description: string | null;
     firstChapter: number;
+    volume?: number;
   };
-  states: { chapter: number; description: string; status: string | null }[];
+  states: { chapter: number; description: string; status: string | null; volume?: number }[];
   edges: {
     relId: string;
     sourceId: string;
@@ -22,9 +24,11 @@ interface EntityDetail {
     description: string | null;
     sinceChapter: number;
     untilChapter: number | null;
+    sinceVolume?: number;
+    untilVolume?: number;
   }[];
-  events: { eventId: string; chapter: number; title: string; eventType: string | null; role: string }[];
-  evidence: { chapter: number; quote: string | null; blockId: string | null }[];
+  events: { eventId: string; chapter: number; title: string; eventType: string | null; role: string; volume?: number }[];
+  evidence: { chapter: number; quote: string | null; blockId: string | null; volume?: number; storyId?: string }[];
 }
 
 interface EntityPanelProps {
@@ -50,12 +54,12 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
   const [result, setResult] = useState<{ key: string; detail: EntityDetail } | null>(null);
   const [errState, setErrState] = useState<ErrorState | null>(null);
 
-  const requestKey = `${entityId}|${upToChapter}`;
+  const requestKey = `${storyId}|${entityId}|${upToChapter}`;
 
   const loadDetail = useCallback(() => {
     const controller = new AbortController();
-    const key = `${entityId}|${upToChapter}`;
-    const url = `${API_BASE}/api/entities/${entityId}?upToChapter=${upToChapter}`;
+    const key = `${storyId}|${entityId}|${upToChapter}`;
+    const url = `${API_BASE}/api/entities/${entityId}?upToChapter=${upToChapter}&storyId=${storyId}`;
 
     fetch(url, { signal: controller.signal })
       .then(res => {
@@ -79,7 +83,7 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
       });
 
     return () => controller.abort();
-  }, [entityId, upToChapter]);
+  }, [storyId, entityId, upToChapter]);
 
   useEffect(loadDetail, [loadDetail]);
 
@@ -107,7 +111,7 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
             <div>
               <h3>{detail.entity.name}</h3>
               <span className="entity-panel-type">{detail.entity.entityType}</span>
-              <span className="entity-panel-first">First seen Ch. {detail.entity.firstChapter}</span>
+              <span className="entity-panel-first">First seen {chapterLabel(detail.entity.firstChapter, detail.entity.volume)}</span>
             </div>
           </header>
 
@@ -129,7 +133,7 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
               <ul className="entity-timeline">
                 {detail.states.map((state, i) => (
                   <li key={`${state.chapter}-${i}`} className="entity-timeline-item">
-                    <span className="entity-chapter-tag">Ch. {state.chapter}</span>
+                    <span className="entity-chapter-tag">{chapterLabel(state.chapter, state.volume)}</span>
                     <div className="entity-timeline-body">
                       {state.status && <span className="entity-status">{state.status}</span>}
                       <p>{state.description}</p>
@@ -153,8 +157,8 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
                       </span>
                       {edge.description && <span className="entity-rel-desc">{edge.description}</span>}
                       <span className="entity-rel-meta">
-                        since Ch. {edge.sinceChapter}
-                        {edge.untilChapter !== null && ` · ended Ch. ${edge.untilChapter}`}
+                        {`since ${chapterLabel(edge.sinceChapter, edge.sinceVolume)}${edge.untilChapter !== null
+                          ? ` · ended ${chapterLabel(edge.untilChapter, edge.untilVolume)}` : ''}`}
                       </span>
                     </li>
                   );
@@ -169,7 +173,7 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
               <ul className="entity-events">
                 {detail.events.map(event => (
                   <li key={event.eventId} className="entity-event">
-                    <span className="entity-chapter-tag">Ch. {event.chapter}</span>
+                    <span className="entity-chapter-tag">{chapterLabel(event.chapter, event.volume)}</span>
                     <div className="entity-event-body">
                       <span className="entity-event-title">{event.title}</span>
                       <span className="entity-event-meta">
@@ -190,10 +194,10 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
                   <li key={`${item.chapter}-${item.blockId ?? i}`} className="entity-evidence-item">
                     {item.quote && <blockquote>{item.quote}</blockquote>}
                     <Link
-                      to={`/story/${storyId}/chapter/${item.chapter}${item.blockId ? `#block-${item.blockId}` : ''}`}
+                      to={`/story/${item.storyId ?? storyId}/chapter/${item.chapter}${item.blockId ? `#block-${item.blockId}` : ''}`}
                       className="entity-jump-link"
                     >
-                      Jump to Ch. {item.chapter} &rarr;
+                      Jump to {chapterLabel(item.chapter, item.volume)} &rarr;
                     </Link>
                   </li>
                 ))}

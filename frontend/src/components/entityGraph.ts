@@ -5,6 +5,7 @@ export interface GraphEntity {
   aliases: string[];
   latestState: string | null;
   firstChapter: number;
+  volume?: number;
   degree: number;
 }
 
@@ -15,6 +16,8 @@ export interface GraphEdge {
   relType: string;
   description: string | null;
   sinceChapter: number;
+  sinceVolume?: number;
+  untilVolume?: number;
   untilChapter: number | null;
 }
 

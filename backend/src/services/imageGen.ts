@@ -14,6 +14,8 @@ import { resolve } from 'path';
 import { pool } from '../db/pool';
 import { getProjectRoot } from './paths';
 import { getEntityCanon } from './canon';
+import { loadSeriesView } from './seriesNodes';
+import type { GraphScope } from './spoilerScope';
 import { buildImagePrompt } from './promptBuilder';
 import { generateImage } from './generator';
 import { recordUsage } from './usage';
@@ -30,30 +32,34 @@ export interface EntityImageResult {
 const extFor = (mime: string): string =>
   mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
 
+/** A ready render of any of the character's rows with this canon: same facts, same picture. */
+const findRender = async (memberIds: string[], canonHash: string): Promise<string | null> => {
+  const { rows } = await pool.query<{ image_id: string }>(
+    `SELECT image_id FROM generated_images
+     WHERE entity_id = ANY($1::uuid[]) AND canon_hash = $2 AND status = 'ready'
+     ORDER BY created_at DESC LIMIT 1`,
+    [memberIds, canonHash],
+  );
+  return rows[0]?.image_id ?? null;
+};
+
 /**
- * Return (or generate) the image for an entity at the boundary. Returns null when the entity is
- * unknown or not yet revealed (existence is a spoiler → the controller 404s).
+ * Return (or generate) the image for an entity as this reader knows it. Returns null when the entity
+ * is unknown or not yet revealed (existence is a spoiler → the controller 404s).
  */
 export const getOrGenerateEntityImage = async (
   entityId: string,
-  boundary: number,
+  scope: GraphScope,
   opts: { force?: boolean } = {},
 ): Promise<EntityImageResult | null> => {
-  const ent = (await pool.query<{ entity_type: string; first_chapter_order: number }>(
-    'SELECT entity_type, first_chapter_order FROM kg_entities WHERE entity_id = $1',
-    [entityId],
-  )).rows[0];
-  if (!ent || ent.first_chapter_order > boundary) return null; // unrevealed = spoiler
+  const { nodes } = await loadSeriesView(scope);
+  const node = nodes.find((n) => n.memberIds.includes(entityId));
+  if (!node) return null; // unrevealed = spoiler
 
-  const canon = await getEntityCanon(entityId, boundary);
+  const canon = await getEntityCanon(node.memberIds, scope);
 
-  const cached = (await pool.query<{ image_id: string; status: string }>(
-    'SELECT image_id, status FROM generated_images WHERE entity_id = $1 AND canon_hash = $2',
-    [entityId, canon.canonHash],
-  )).rows[0];
-  if (cached && cached.status === 'ready' && !opts.force) {
-    return { status: 'ready', imageId: cached.image_id, cached: true };
-  }
+  const cached = await findRender(node.memberIds, canon.canonHash);
+  if (cached && !opts.force) return { status: 'ready', imageId: cached, cached: true };
 
   if (!IMAGE_GEN_ENABLED) return { status: 'blocked', reason: 'Image generation is disabled' };
 
@@ -62,7 +68,7 @@ export const getOrGenerateEntityImage = async (
   )).rows[0].c);
   if (today >= IMAGE_GEN_DAILY_CAP) return { status: 'blocked', reason: 'Daily image cap reached' };
 
-  const prompt = buildImagePrompt(ent.entity_type, canon);
+  const prompt = buildImagePrompt(node.entityType, canon);
   try {
     const image = await generateImage(prompt);
     const imageId = randomUUID();
@@ -77,7 +83,7 @@ export const getOrGenerateEntityImage = async (
        ON CONFLICT (entity_id, canon_hash)
        DO UPDATE SET image_id = EXCLUDED.image_id, file_path = EXCLUDED.file_path,
                      prompt = EXCLUDED.prompt, model = EXCLUDED.model, status = 'ready', created_at = NOW()`,
-      [imageId, entityId, canon.canonHash, filePath, prompt, IMAGE_GEN_MODEL],
+      [imageId, node.entityId, canon.canonHash, filePath, prompt, IMAGE_GEN_MODEL],
     );
     recordUsage({ context: 'image-gen', model: IMAGE_GEN_MODEL, inputTokens: image.inputTokens, outputTokens: image.outputTokens });
     return { status: 'ready', imageId, cached: false };
@@ -87,7 +93,7 @@ export const getOrGenerateEntityImage = async (
     await pool.query(
       `INSERT INTO generated_images (entity_id, canon_hash, prompt, model, status)
        VALUES ($1, $2, $3, $4, 'failed') ON CONFLICT (entity_id, canon_hash) DO NOTHING`,
-      [entityId, canon.canonHash, prompt, IMAGE_GEN_MODEL],
+      [node.entityId, canon.canonHash, prompt, IMAGE_GEN_MODEL],
     );
     return { status: 'failed', reason: err instanceof Error ? err.message : 'generation error' };
   }
@@ -120,25 +126,19 @@ export interface CastMember {
   imageId: string | null;
 }
 
-/** Revealed characters at the boundary, each flagged with whether their CURRENT canon has an image. */
-export const listCast = async (storyId: string, boundary: number): Promise<CastMember[]> => {
-  const entities = (await pool.query<{ entity_id: string; canonical_name: string; entity_type: string }>(
-    `SELECT entity_id, canonical_name, entity_type FROM kg_entities
-     WHERE story_id = $1 AND entity_type = 'character' AND first_chapter_order <= $2
-     ORDER BY canonical_name`,
-    [storyId, boundary],
-  )).rows;
+/** Revealed characters, each flagged with whether their CURRENT canon has an image. */
+export const listCast = async (scope: GraphScope): Promise<CastMember[]> => {
+  const characters = (await loadSeriesView(scope)).nodes
+    .filter((n) => n.entityType === 'character')
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   // Parallelize the per-entity canon + image lookup (was a 2N+1 sequential round-trip).
-  return Promise.all(entities.map(async (e) => {
-    const canon = await getEntityCanon(e.entity_id, boundary);
-    const img = (await pool.query<{ image_id: string }>(
-      "SELECT image_id FROM generated_images WHERE entity_id = $1 AND canon_hash = $2 AND status = 'ready'",
-      [e.entity_id, canon.canonHash],
-    )).rows[0];
+  return Promise.all(characters.map(async (n) => {
+    const canon = await getEntityCanon(n.memberIds, scope);
+    const imageId = await findRender(n.memberIds, canon.canonHash);
     return {
-      entityId: e.entity_id, name: e.canonical_name, entityType: e.entity_type,
-      hasImage: Boolean(img), imageId: img?.image_id ?? null,
+      entityId: n.entityId, name: n.name, entityType: n.entityType,
+      hasImage: imageId !== null, imageId,
     };
   }));
 };

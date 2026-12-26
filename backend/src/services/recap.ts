@@ -11,18 +11,12 @@
 import { pool } from '../db/pool';
 import { summarizeSeriesSoFar } from './summaryService';
 import { logger } from './logger';
-import {
-  storyHasGraph,
-  getLastEvent,
-  getMainCast,
-  getOpenThreads,
-  getForeshadowLinks,
-  type CastMember,
-  type OpenThread,
-  type LastEvent,
-  type ForeshadowItem,
-} from './graph';
+import { getForeshadowLinks, type ForeshadowItem } from './graph';
+import { getMainCast, storyHasGraph } from './seriesGraph';
+import { getLastEvent, getOpenThreads, type LastEvent, type OpenThread } from './seriesNarrative';
 import type { SpoilerScope } from './spoilerScope';
+
+type MainCastMember = Awaited<ReturnType<typeof getMainCast>>[number];
 
 export interface RecentChapter {
   chapterOrder: number;
@@ -36,7 +30,7 @@ export interface Recap {
   storySoFar: string;
   recentChapters: RecentChapter[];
   lastEvent: LastEvent | null;
-  mainCast: CastMember[];
+  mainCast: MainCastMember[];
   openThreads: OpenThread[];
   foreshadowing: ForeshadowItem[] | null;
   meta: { hasGraph: boolean; foreshadowEnabled: boolean };
@@ -75,19 +69,19 @@ export const buildRecap = async (
       return '';
     }),
     getRecentChapters(storyId, maxChapterOrder),
-    storyHasGraph(storyId),
+    storyHasGraph(scope),
   ]);
 
   let lastEvent: LastEvent | null = null;
-  let mainCast: CastMember[] = [];
+  let mainCast: MainCastMember[] = [];
   let openThreads: OpenThread[] = [];
   let foreshadowing: ForeshadowItem[] | null = null;
 
   if (hasGraph) {
     [lastEvent, mainCast, openThreads] = await Promise.all([
-      getLastEvent(storyId, maxChapterOrder),
-      getMainCast(storyId, maxChapterOrder),
-      getOpenThreads(storyId, maxChapterOrder),
+      getLastEvent(scope),
+      getMainCast(scope),
+      getOpenThreads(scope),
     ]);
     if (includeForeshadow) {
       foreshadowing = await getForeshadowLinks(storyId, maxChapterOrder);

@@ -430,6 +430,13 @@ CREATE TABLE IF NOT EXISTS kg_entity_links (
     PRIMARY KEY (entity_a, entity_b),
     CHECK (entity_a < entity_b)
 );
+CREATE INDEX IF NOT EXISTS idx_kg_entity_links_b ON kg_entity_links (entity_b);
+
+-- The earliest-volume row of the same character (NULL = itself).
+ALTER TABLE kg_entities
+  ADD COLUMN IF NOT EXISTS series_root_id UUID REFERENCES kg_entities(entity_id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_kg_entities_series_root ON kg_entities (series_root_id)
+  WHERE series_root_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS kg_extraction_runs (
     run_id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),

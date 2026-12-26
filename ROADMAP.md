@@ -421,6 +421,9 @@ Phase 1 (Fix embeddings)
   payoff guards, guarded foreshadow links only, boundaries clamped with a `-1` default
 - [x] One volume-ordering rule: `volume_number` only, NULL never prior; recap and chat summaries cover prior
   volumes; later/unnumbered volumes' entities are guarded; admin can set series and volume number
+- [x] Series-wide knowledge graph: cross-volume identity, one node per character in graph, cast, recap and
+  chat (migration 1700000000013; run `pnpm migrate:up`, then `extract_graph.py --relink-series`)
+- [ ] Relink identities automatically when an admin renumbers or regroups a volume
 - [ ] Serve images from the asset store (`DATA_DIR`)
 
 ## Key Decisions

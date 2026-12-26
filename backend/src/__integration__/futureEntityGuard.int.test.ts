@@ -39,6 +39,12 @@ describe.skipIf(!hasDb)('future-entity guard (real Postgres)', () => {
     expect(await check(canary('later_volume_entity'), 6)).toBe(true);
   });
 
+  it('flags the next volume\'s new entity and names, but not a returning character', async () => {
+    expect(await check(canary('vol3_entity'))).toBe(true);
+    expect(await check(canary('vol3_alias'))).toBe(true);
+    expect(await check('Aria crossed the river with Old Tam.')).toBe(false);
+  });
+
   it('resolves -1 without progress and clamps to the last chapter', async () => {
     const volumeOne = story.seriesIds[0];
     expect((await scope.resolveSpoilerScope(volumeOne, undefined)).maxChapterOrder).toBe(-1);

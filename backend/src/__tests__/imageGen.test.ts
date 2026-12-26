@@ -40,14 +40,22 @@ import * as generator from '../services/generator';
 import { getOrGenerateEntityImage } from '../services/imageGen';
 
 const mockQuery = vi.mocked(pool.query);
+const SCOPE = { storyId: 's1', priorVolumeIds: [], maxChapterOrder: 10 };
 
 /** Route queries by SQL; `cache` controls the generated_images cache lookup. */
-const routeQueries = (opts: { firstChapter: number; cache?: { image_id: string; status: string }; capCount?: number }) => {
+const routeQueries = (opts: { firstChapter: number; cache?: { image_id: string }; capCount?: number }) => {
   mockQuery.mockImplementation((sql: unknown) => {
     const s = String(sql);
-    if (s.includes('FROM kg_entities')) return Promise.resolve({ rows: [{ entity_type: 'character', first_chapter_order: opts.firstChapter }] } as never);
-    if (s.includes('FROM entity_appearance_facts')) return Promise.resolve({ rows: [{ chapter_order: 1, fact_type: 'hair', value: 'brown' }] } as never);
-    if (s.includes('SELECT image_id, status FROM generated_images')) return Promise.resolve({ rows: opts.cache ? [opts.cache] : [] } as never);
+    if (s.includes('FROM kg_entities ')) {
+      // The series view selects only revealed rows.
+      const row = {
+        entity_id: 'e1', story_id: 's1', volume_number: 1, entity_type: 'character', canonical_name: 'Aria',
+        description: null, first_chapter_order: opts.firstChapter, series_root_id: null, aliases: [], latest_state: null,
+      };
+      return Promise.resolve({ rows: opts.firstChapter <= 10 ? [row] : [] } as never);
+    }
+    if (s.includes('FROM entity_appearance_facts')) return Promise.resolve({ rows: [{ fact_type: 'hair', value: 'brown' }] } as never);
+    if (s.includes('SELECT image_id FROM generated_images')) return Promise.resolve({ rows: opts.cache ? [opts.cache] : [] } as never);
     if (s.includes('COUNT(*) AS c FROM generated_images')) return Promise.resolve({ rows: [{ c: String(opts.capCount ?? 0) }] } as never);
     return Promise.resolve({ rows: [], rowCount: 1 } as never);
   });
@@ -58,20 +66,20 @@ describe('getOrGenerateEntityImage', () => {
 
   it('returns null for an entity not yet revealed at the boundary (spoiler)', async () => {
     routeQueries({ firstChapter: 40 });
-    expect(await getOrGenerateEntityImage('e1', 10)).toBeNull();
+    expect(await getOrGenerateEntityImage('e1', SCOPE)).toBeNull();
     expect(generator.generateImage).not.toHaveBeenCalled();
   });
 
   it('returns the cached image without generating', async () => {
-    routeQueries({ firstChapter: 1, cache: { image_id: 'img-1', status: 'ready' } });
-    const res = await getOrGenerateEntityImage('e1', 10);
+    routeQueries({ firstChapter: 1, cache: { image_id: 'img-1' } });
+    const res = await getOrGenerateEntityImage('e1', SCOPE);
     expect(res).toMatchObject({ status: 'ready', imageId: 'img-1', cached: true });
     expect(generator.generateImage).not.toHaveBeenCalled();
   });
 
   it('blocks when the daily cap is reached', async () => {
     routeQueries({ firstChapter: 1, capCount: 25 });
-    const res = await getOrGenerateEntityImage('e1', 10);
+    const res = await getOrGenerateEntityImage('e1', SCOPE);
     expect(res).toMatchObject({ status: 'blocked' });
     expect(generator.generateImage).not.toHaveBeenCalled();
   });
@@ -79,7 +87,7 @@ describe('getOrGenerateEntityImage', () => {
   it('generates, writes to disk, and returns ready on a cache miss under cap', async () => {
     routeQueries({ firstChapter: 1, capCount: 0 });
     vi.mocked(generator.generateImage).mockResolvedValueOnce({ data: Buffer.from('img'), mimeType: 'image/png', inputTokens: 12, outputTokens: 0 });
-    const res = await getOrGenerateEntityImage('e1', 10);
+    const res = await getOrGenerateEntityImage('e1', SCOPE);
     expect(res).toMatchObject({ status: 'ready', cached: false });
     expect(generator.generateImage).toHaveBeenCalledTimes(1);
     expect(mockQuery.mock.calls.some((c) => String(c[0]).includes('INSERT INTO generated_images'))).toBe(true);
@@ -88,7 +96,7 @@ describe('getOrGenerateEntityImage', () => {
   it('returns failed when the generator throws', async () => {
     routeQueries({ firstChapter: 1, capCount: 0 });
     vi.mocked(generator.generateImage).mockRejectedValueOnce(new Error('model 500'));
-    const res = await getOrGenerateEntityImage('e1', 10);
+    const res = await getOrGenerateEntityImage('e1', SCOPE);
     expect(res).toMatchObject({ status: 'failed' });
   });
 });

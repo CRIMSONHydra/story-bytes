@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 
+import { chapterLabel } from '../components/chapterLabel';
 import { API_BASE } from '../config';
 import './Recap.css';
 
@@ -13,6 +14,7 @@ interface RecentChapter {
 
 interface LastEvent {
   chapterOrder: number;
+  volume?: number;
   title: string;
   description: string;
 }
@@ -197,7 +199,7 @@ export default function RecapPage() {
               <h3>Where you left off</h3>
               <div className="recap-last-event">
                 <div className="recap-recent-head">
-                  <span className="recap-chapter-tag">Ch. {recap.lastEvent.chapterOrder}</span>
+                  <span className="recap-chapter-tag">{chapterLabel(recap.lastEvent.chapterOrder, recap.lastEvent.volume)}</span>
                   <span className="recap-recent-title">{recap.lastEvent.title}</span>
                 </div>
                 <p className="recap-prose">{recap.lastEvent.description}</p>

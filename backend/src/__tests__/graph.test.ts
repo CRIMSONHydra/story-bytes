@@ -17,12 +17,9 @@ import { pool } from '../db/pool';
 import {
   getForeshadowLinks,
   getLivePayoffSummaries,
-  getMainCast,
-  getOpenThreads,
-  getLastEvent,
-  getStoryGraph,
-  getEntityDetail,
 } from '../services/graph';
+import { getEntityDetail, getMainCast, getSeriesGraph, linkGraph, searchEntities, storyHasGraph } from '../services/seriesGraph';
+import { getLastEvent, getOpenThreads, getThreadsWithStatus } from '../services/seriesNarrative';
 
 const mockQuery = vi.mocked(pool.query);
 
@@ -65,91 +62,195 @@ describe('graph service — foreshadowing spoiler safety', () => {
     expect(payoffs).toEqual(['The door hides the lair.']);
   });
 
-  it('getMainCast bounds by the chapter boundary', async () => {
+  it('getLivePayoffSummaries is not capped: a payoff left out is one the guard cannot catch', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [] } as never);
-    await getMainCast('story-1', 10);
-    const sql = mockQuery.mock.calls[0][0] as string;
-    expect(sql).toContain('first_chapter_order <= $2');
-    expect(mockQuery.mock.calls[0][1]).toEqual(['story-1', 10, 6]);
+    await getLivePayoffSummaries('story-1', 12);
+    expect(mockQuery.mock.calls[0][0]).not.toContain('LIMIT');
+    expect(mockQuery.mock.calls[0][1]).toEqual(['story-1', 12, 2]);
+  });
+});
+
+// --- Series view --------------------------------------------------------------------------------
+
+/** Reading volume 2 at chapter 3, after volume 1. */
+const SCOPE = { storyId: 'v2', priorVolumeIds: ['v1'], maxChapterOrder: 3 };
+
+const entityRow = (id: string, story: string, name: string, extra: Record<string, unknown> = {}) => ({
+  entity_id: id, story_id: story, volume_number: story === 'v1' ? 1 : 2, entity_type: 'character',
+  canonical_name: name, description: null, first_chapter_order: 1, series_root_id: null,
+  aliases: [], latest_state: null, ...extra,
+});
+
+const edgeRow = (id: string, story: string, source: string, target: string, extra: Record<string, unknown> = {}) => ({
+  rel_id: id, story_id: story, volume_number: story === 'v1' ? 1 : 2, source_entity_id: source,
+  target_entity_id: target, rel_type: 'ally_of', description: null, since_chapter: 1, until_chapter: null,
+  ...extra,
+});
+
+/** Answers each query by the table it reads. */
+const serve = (tables: Record<string, unknown[]>) => {
+  mockQuery.mockImplementation((sql: unknown) => {
+    const table = Object.keys(tables).find((t) => String(sql).includes(`FROM ${t} `));
+    return Promise.resolve({ rows: table ? tables[table] : [] } as never);
+  });
+};
+
+const PAUL = [
+  entityRow('p1', 'v1', 'Paul Greyrat', { aliases: ['Dad'], latest_state: { chapter: 9, description: 'A knight' } }),
+  entityRow('p2', 'v2', 'Paul', { series_root_id: 'p1', description: 'Older now' }),
+  entityRow('z', 'v1', 'Zenith'),
+];
+
+describe('series view — visibility and collapse', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('selects only the current volume up to the boundary and the prior volumes', async () => {
+    serve({});
+    await getSeriesGraph(SCOPE);
+    for (const [sql, params] of mockQuery.mock.calls as unknown as [string, unknown[]][]) {
+      expect(sql).toContain('= ANY($2::uuid[]) AND (');
+      expect(sql).toContain('<= $3');
+      expect(params).toEqual(['v2', ['v1', 'v2'], 3]);
+    }
   });
 
-  it('getOpenThreads only returns threads whose latest visible beat is not resolved', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
-    await getOpenThreads('story-1', 10);
-    const sql = mockQuery.mock.calls[0][0] as string;
-    expect(sql).toContain('chapter_order <= $2');
-    expect(sql).toContain("NOT IN ('payoff', 'resolution')");
+  it('collapses one character into a node named by its latest row, with every seen name', async () => {
+    serve({ kg_entities: PAUL, kg_relationships: [edgeRow('r1', 'v1', 'p1', 'z')] });
+    const { entities, edges, generatedUpTo } = await getSeriesGraph(SCOPE);
+    expect(generatedUpTo).toBe(3);
+    expect(entities[0]).toEqual({
+      entityId: 'p2', entityType: 'character', name: 'Paul', aliases: ['Dad', 'Paul Greyrat'],
+      latestState: 'A knight', firstChapter: 1, volume: 1, degree: 1,
+    });
+    expect(edges).toEqual([expect.objectContaining({ sourceId: 'p2', targetId: 'z', sinceVolume: 1 })]);
   });
 
-  it('getLastEvent bounds by the chapter boundary and returns null when none', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never);
-    const ev = await getLastEvent('story-1', 10);
-    expect(ev).toBeNull();
-    const sql = mockQuery.mock.calls[0][0] as string;
-    expect(sql).toContain('chapter_order <= $2');
+  it('does not merge rows whose root the reader has not seen', async () => {
+    serve({
+      kg_entities: [
+        entityRow('a', 'v1', 'Masked Man', { series_root_id: 'hidden' }),
+        entityRow('b', 'v2', 'Paul', { series_root_id: 'hidden' }),
+      ],
+    });
+    expect((await getSeriesGraph(SCOPE)).entities).toHaveLength(2);
   });
 
-  it('getStoryGraph filters entities and both edge endpoints by the boundary', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never)  // entities
-             .mockResolvedValueOnce({ rows: [] } as never); // edges
-    await getStoryGraph('story-1', 12);
-    const entitySql = mockQuery.mock.calls[0][0] as string;
-    const edgeSql = mockQuery.mock.calls[1][0] as string;
-    expect(entitySql).toContain('e.first_chapter_order <= $2');
-    // both endpoints must be revealed, and a relationship's END is hidden unless it's <= boundary
-    expect(edgeSql).toContain('se.first_chapter_order <= $2');
-    expect(edgeSql).toContain('te.first_chapter_order <= $2');
-    expect(edgeSql).toContain('valid_from_chapter <= $2');
-    expect(edgeSql).toContain('WHEN r.valid_to_chapter <= $2');
+  it('keeps one edge for a relationship restated in a later volume, dated from the first', async () => {
+    serve({
+      kg_entities: PAUL,
+      kg_relationships: [
+        edgeRow('r2', 'v2', 'p2', 'z', { since_chapter: 2 }),
+        edgeRow('r1', 'v1', 'p1', 'z', { since_chapter: 4 }),
+      ],
+    });
+    const { edges } = await getSeriesGraph(SCOPE);
+    expect(edges).toEqual([expect.objectContaining({ relId: 'r2', sinceChapter: 4, sinceVolume: 1 })]);
   });
 
-  it('getEntityDetail returns null when the entity is not yet revealed (existence is a spoiler)', async () => {
-    // Entity first appears at ch 40; reader is at ch 10 -> 404, and no further queries run.
-    mockQuery.mockResolvedValueOnce({
-      rows: [{ entity_id: 'e1', entity_type: 'character', canonical_name: 'Aldric',
-               description: null, first_chapter_order: 40, story_id: 'story-1' }],
-    } as never);
-    const detail = await getEntityDetail('e1', 10);
-    expect(detail).toBeNull();
-    expect(mockQuery).toHaveBeenCalledTimes(1); // bailed before the detail sub-queries
+  it('keeps both periods of a relationship that ended and began again, and drops self edges', async () => {
+    serve({
+      kg_entities: PAUL,
+      kg_relationships: [
+        edgeRow('r1', 'v1', 'p1', 'z', { until_chapter: 6 }),
+        edgeRow('r2', 'v2', 'p2', 'z'),
+        edgeRow('self', 'v2', 'p2', 'p1'),
+        edgeRow('unmet', 'v2', 'p2', 'nobody'),
+      ],
+    });
+    const { edges } = await getSeriesGraph(SCOPE);
+    expect(edges.map((e) => e.relId)).toEqual(['r1', 'r2']);
+    expect(edges[0]).toMatchObject({ untilChapter: 6, untilVolume: 1 });
   });
 
-  it('getEntityDetail returns detail when revealed at the boundary', async () => {
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ entity_id: 'e1', entity_type: 'character', canonical_name: 'Rudeus',
-        description: 'A reincarnated man.', first_chapter_order: 6, story_id: 'story-1' }] } as never)
-      .mockResolvedValueOnce({ rows: [{ alias: 'the boy' }] } as never)      // aliases
-      .mockResolvedValueOnce({ rows: [] } as never)                          // states
-      .mockResolvedValueOnce({ rows: [] } as never)                          // edges
-      .mockResolvedValueOnce({ rows: [] } as never)                          // events
-      .mockResolvedValueOnce({ rows: [] } as never);                         // evidence
-    const detail = await getEntityDetail('e1', 10);
-    expect(detail?.entity.name).toBe('Rudeus');
-    expect(detail?.entity.aliases).toEqual(['the boy']);
+  it('filters by type and searches every seen name', async () => {
+    serve({ kg_entities: [...PAUL, entityRow('town', 'v2', 'Roa', { entity_type: 'location' })] });
+    expect((await getSeriesGraph(SCOPE, ['location'])).entities.map((e) => e.name)).toEqual(['Roa']);
+    expect((await getSeriesGraph(SCOPE, ['nonsense'])).entities).toEqual([]);
+    expect((await searchEntities(SCOPE, ' greyrat ')).map((e) => e.entityId)).toEqual(['p2']);
+    expect((await searchEntities(SCOPE, undefined, 'location')).map((e) => e.name)).toEqual(['Roa']);
+    expect(await searchEntities(SCOPE, 'norn')).toEqual([]);
   });
 
-  it('getEntityDetail edge query gates BOTH relationship endpoints by the boundary (spoiler safety)', async () => {
-    // Regression guard: a relationship to an entity revealed AHEAD of the reader is itself a spoiler,
-    // even when the queried entity is visible. The edge sub-query must JOIN both endpoints on
-    // first_chapter_order (matching getStoryGraph/getEgoNetwork), not just filter the queried entity.
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ entity_id: 'e1', entity_type: 'character', canonical_name: 'Rudeus',
-        description: null, first_chapter_order: 6, story_id: 'story-1' }] } as never)
-      .mockResolvedValueOnce({ rows: [] } as never)   // aliases
-      .mockResolvedValueOnce({ rows: [] } as never)   // states
-      .mockResolvedValueOnce({ rows: [] } as never)   // edges
-      .mockResolvedValueOnce({ rows: [] } as never)   // events
-      .mockResolvedValueOnce({ rows: [] } as never);  // evidence
-    await getEntityDetail('e1', 10);
-    // Promise.all order: [aliases(1), states(2), edges(3), events(4), evidence(5)] after the entity query(0).
-    const edgeSql = mockQuery.mock.calls[3][0] as string;
-    expect(edgeSql).toContain('se.first_chapter_order <= $2');
-    expect(edgeSql).toContain('te.first_chapter_order <= $2');
-    expect(edgeSql).not.toContain('payoff'); // relationships carry no payoff column anyway
+  it('getEntityDetail returns null for an entity outside the view and asks nothing more', async () => {
+    serve({ kg_entities: PAUL });
+    expect(await getEntityDetail('later-volume-entity', SCOPE)).toBeNull();
+    expect(mockQuery).toHaveBeenCalledTimes(2);
+  });
+
+  it('getEntityDetail gathers every row of the character, marking prior-volume facts', async () => {
+    const at = { story_id: 'v1', volume_number: 1, chapter_order: 2 };
+    serve({
+      kg_entities: PAUL,
+      kg_entity_states: [{ ...at, description: 'A knight', status: null }],
+      kg_event_participants: [
+        { ...at, event_id: 'ev', title: 'Duel', event_type: null, role: 'participant' },
+        { ...at, event_id: 'ev', title: 'Duel', event_type: null, role: 'participant' },
+      ],
+      kg_evidence: [{ ...at, quote: 'He laughed.', block_id: null }],
+    });
+    const detail = await getEntityDetail('p1', SCOPE);
+    expect(detail?.entity).toMatchObject({ entityId: 'p2', name: 'Paul', description: 'Older now', volume: 1 });
+    expect(detail?.states).toEqual([{ chapter: 2, description: 'A knight', status: null, volume: 1 }]);
+    expect(detail?.events).toHaveLength(1);
+    expect(detail?.evidence[0]).toMatchObject({ volume: 1, storyId: 'v1' });
+    for (const call of mockQuery.mock.calls.slice(2) as unknown as [string, unknown[]][]) {
+      expect(call[1][3]).toEqual(['p1', 'p2']);
+    }
+  });
+
+  it('getMainCast lists characters only', async () => {
+    serve({ kg_entities: [...PAUL, entityRow('town', 'v2', 'Roa', { entity_type: 'location' })] });
+    expect((await getMainCast(SCOPE)).map((c) => c.name).sort()).toEqual(['Paul', 'Zenith']);
+  });
+
+  it('linkGraph matches whole words of seen names and resolves neighbour names', async () => {
+    serve({ kg_entities: PAUL, kg_relationships: [edgeRow('r1', 'v1', 'p1', 'z')] });
+    const linked = await linkGraph('What did Dad do?', SCOPE);
+    expect(linked.entities.map((e) => e.name)).toEqual(['Paul']);
+    expect(linked.edges).toEqual([expect.objectContaining({ sourceName: 'Paul', targetName: 'Zenith' })]);
+    expect((await linkGraph('Daddy issues', SCOPE)).entities).toEqual([]);
+  });
+
+  it('storyHasGraph looks across the visible volumes', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 1 } as never);
+    expect(await storyHasGraph(SCOPE)).toBe(true);
+    expect(mockQuery.mock.calls[0][1]).toEqual([['v1', 'v2']]);
   });
 
   it('propagates the error when the database query rejects', async () => {
-    mockQuery.mockRejectedValueOnce(new Error('connection reset'));
-    await expect(getStoryGraph('story-1', 12)).rejects.toThrow('connection reset');
+    mockQuery.mockRejectedValue(new Error('connection reset'));
+    await expect(getSeriesGraph(SCOPE)).rejects.toThrow('connection reset');
+  });
+});
+
+describe('series view — threads and events', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const beat = (story: string, name: string, kind: string, chapter: number) => ({
+    thread_id: `${story}-${name}`, name, story_id: story, volume_number: story === 'v1' ? 1 : 2,
+    beat_kind: kind, chapter_order: chapter, description: `${name} ${kind}`,
+  });
+
+  it('joins threads of one name across volumes and orders open ones by recency', async () => {
+    serve({
+      kg_plot_threads: [
+        beat('v2', 'the letter', 'payoff', 1), beat('v1', 'The Letter', 'setup', 5),
+        beat('v1', 'The Debt', 'setup', 2), beat('v2', 'The Ring', 'setup', 0),
+      ],
+    });
+    const threads = await getThreadsWithStatus(SCOPE);
+    expect(threads.map((t) => [t.name, t.status])).toEqual(
+      [['The Debt', 'open'], ['the letter', 'resolved'], ['The Ring', 'open']]);
+    expect(threads[1].beats.map((b) => b.volume)).toEqual([1, undefined]);
+    expect(await getOpenThreads(SCOPE)).toEqual([
+      { name: 'The Ring', latestBeat: 'The Ring setup' }, { name: 'The Debt', latestBeat: 'The Debt setup' },
+    ]);
+  });
+
+  it('getLastEvent is null without events and marks a prior-volume one', async () => {
+    serve({});
+    expect(await getLastEvent(SCOPE)).toBeNull();
+    serve({ kg_events: [{ story_id: 'v1', volume_number: 1, chapter_order: 7, title: 'Duel', description: null }] });
+    expect(await getLastEvent(SCOPE)).toEqual({ chapterOrder: 7, volume: 1, title: 'Duel', description: '' });
   });
 });

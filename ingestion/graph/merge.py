@@ -6,7 +6,7 @@ entity already known from earlier chapters.
 """
 
 import re
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 # Honorifics / titles stripped before comparing names.
 _HONORIFICS = {
@@ -115,6 +115,29 @@ class EntityIndex:
 
 def _only(owners: Optional[Set[str]]) -> Optional[str]:
     return next(iter(owners)) if owners and len(owners) == 1 else None
+
+
+def match_identity(name: str, identities: Mapping[str, Iterable[str]]) -> Tuple[Optional[str], bool]:
+    """Which already-known identity `name` refers to, as (key, matched on the full name).
+
+    `identities` maps a key to every name it goes by. Same uniqueness rules as EntityIndex.resolve:
+    anything two identities share is ambiguous and matches neither.
+    """
+    norm = normalize_name(name)
+    if not norm:
+        return None, False
+    full = {key: {normalize_name(n) for n in names} for key, names in identities.items()}
+    exact = {key for key, names in full.items() if norm in names}
+    if exact:
+        found = _only(exact)
+        return found, found is not None
+    tokens = norm.split()
+    owners = {key for key, names in identities.items() if any(tokens[0] in name_variants(n) for n in names)}
+    found = _only(owners)
+    # A full name joins a given name only when the identity is known by that given name alone.
+    if found is not None and len(tokens) > 1 and full[found] != {tokens[0]}:
+        found = None
+    return found, False
 
 
 def choose_canonical(existing: Optional[str], candidate: str) -> str:

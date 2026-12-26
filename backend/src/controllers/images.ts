@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 import { asyncHandler, badRequest, invalidId, notFound } from '../middleware/errors';
 import { getOrGenerateEntityImage, getGeneratedImageFile, listCast } from '../services/imageGen';
+import { chosenScope } from '../services/spoilerScope';
 
 const uuidSchema = z.string().uuid();
 const boundarySchema = z.coerce.number().int().min(0);
@@ -26,16 +27,17 @@ const parseBoundary = (v: unknown): number => {
 export const handleGetCast = asyncHandler(async (req: Request, res: Response) => {
   const storyId = parseId(req.params.storyId);
   const boundary = parseBoundary(req.query.upToChapter);
-  res.json({ cast: await listCast(storyId, boundary) });
+  res.json({ cast: await listCast(await chosenScope(storyId, boundary)) });
 });
 
 export const handleGenerateEntityImage = asyncHandler(async (req: Request, res: Response) => {
-  parseId(req.params.storyId);
+  const storyId = parseId(req.params.storyId);
   const entityId = parseId(req.params.entityId);
   const boundary = parseBoundary(req.query.upToChapter);
   const force = req.query.force === '1' || req.query.force === 'true';
 
-  const result = await getOrGenerateEntityImage(entityId, boundary, { force });
+  const scope = await chosenScope(storyId, boundary);
+  const result = await getOrGenerateEntityImage(entityId, scope, { force });
   if (!result) throw notFound('Entity not found or not yet revealed');
   res.json(result);
 });

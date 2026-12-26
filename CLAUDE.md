@@ -112,12 +112,17 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   `chapter_summaries`, `reading_progress`
 - Platform tables (M4–M6): `users` (profiles; FK on `reading_progress`/`annotations`), `ingest_jobs` +
   `job_events` (async ingestion; pg-boss owns its own `pgboss.*` schema), `llm_usage` (token accounting).
-  Latest migrations: `..._users`, `..._jobs`, `..._llm_usage`.
+  Latest migrations: `..._users`, `..._jobs`, `..._llm_usage`, `..._series_graph`.
 - Knowledge-graph + foreshadowing tables (Improvement Plan M14): `kg_entities`, `kg_entity_aliases`,
   `kg_entity_states`, `kg_relationships`, `kg_events`, `kg_event_participants`, `kg_plot_threads`,
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
   Every graph row is chapter-versioned; `kg_foreshadow_links.payoff_summary` is server-side-only and must
   never be selected for a link whose payoff is ahead of the reader (see `docs/IMPROVEMENT_PLAN.md` §2.14).
+- Series identity: entity rows are per volume; `kg_entities.series_root_id` + `kg_entity_links` join the
+  same character across volumes (`ingestion/graph/series.py`, recomputed after every extraction, or with
+  `extract_graph.py --story-id <uuid> --relink-series`, no model calls). Readers see prior volumes in full
+  plus the current one to the boundary, collapsed per character (`services/seriesNodes.ts`); a fact from a
+  prior volume carries `volume`, because chapter numbers restart. Later/unnumbered volumes are never read.
   Extraction rules: every entity, state, relationship, event and beat needs a verbatim quote (4+ words,
   20+ characters, whole words) found in that chapter (stored in `kg_evidence`, else the fact is dropped);
   names and aliases must be written in the chapter; appearance facts and image enrichment use only what
@@ -161,6 +166,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/admin/usage` | LLM token usage + read-time cost (M6, admin) |
 | GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management (M13); paste-append `POST /api/stories/:id/chapters` (**202** `{chapterId, order, blocks, jobId}`; embedding is queued, retries return the same chapter) + `/estimate` |
 | GET/POST | `/api/stories/:id/cast`, `/entities/:id/image`, `/generated-images/:id` | Character cast + spoiler-safe image generation (M17) |
+| GET | `/api/stories/:id/graph`, `/entities`, `/threads`, `/api/entities/:id?storyId=` | Series-wide graph to `?upToChapter=N` of the story being read |
 | GET/POST | `/api/stories/:id/theories`, `/api/theories/:id` | Fan-theory submit (async, spoiler-classified) + poll (M19) |
 | POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set — graph→foreshadow→appearance (M-Backfill) |
 

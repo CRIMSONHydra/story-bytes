@@ -181,6 +181,11 @@ already read; a volume without a number sees nothing before it and is never coun
 story's series or number with `PATCH /api/admin/stories/:storyId`
 (`{"seriesTitle": "...", "volumeNumber": 2}`; either field may be omitted, `null` clears it).
 
+**The knowledge graph is series-wide.** Graph extraction links a character to the same one in earlier
+volumes, and readers see prior volumes in full plus the current one up to their chapter. To link volumes
+extracted earlier, or after renumbering, without any model calls:
+`uv run --project ingestion python ingestion/graph/extract_graph.py --story-id <uuid> --relink-series`.
+
 ## API Endpoints
 
 | Method | Path | Description |
@@ -193,7 +198,7 @@ story's series or number with `PATCH /api/admin/stories/:storyId`
 | POST | `/api/chat` | RAG-powered Q&A (spoiler-aware; recall/foreshadowing/theory; `storyId` required) |
 | POST | `/api/stories/:storyId/summarize` | Generate chapter summary |
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap (`?upToChapter=N&foreshadow=1`) |
-| GET | `/api/stories/:storyId/graph` · `/entities/:id` · `/threads` | Spoiler-gated knowledge graph (M15) |
+| GET | `/api/stories/:storyId/graph` · `/entities` · `/threads` · `/api/entities/:id?storyId=` | Spoiler-gated, series-wide knowledge graph (M15) |
 | GET/POST | `/api/stories/:id/cast` · `/entities/:id/image` · `/generated-images/:id` | Cast + spoiler-safe AI portraits (M17) |
 | POST/GET | `/api/stories/:id/theories` · `/api/theories/:id` | Fan-theory submit (async classify) + poll (M19) |
 | GET/POST | `/api/stories/:id/chapters/manage` · `/api/chapters/:id` | Chapter management + paste-append (M13); append returns 202 + `jobId` and embeds in the background |

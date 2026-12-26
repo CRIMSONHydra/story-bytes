@@ -4,6 +4,7 @@
  *
  *   Vol. 1  chapters 1-2, fully read
  *   Vol. 2  chapters 0-6 (0 is a table of contents), boundary 3   <- the story being read
+ *   Vol. 3  knowledge graph only
  *   Vol. 10 chapters 1-2, a LATER volume that sorts before "Vol. 2" by title
  *
  * Text without a canary (`PAST_MARKER`, names like Aria) is legitimately visible.
@@ -13,7 +14,7 @@ import { randomUUID } from 'crypto';
 import type { Pool } from 'pg';
 
 import { SUMMARY_CACHE_KEY } from '../services/promptBuilder';
-import { seedGraph, seedLaterVolumeGraph } from './graphFixtures';
+import { seedFirstVolumeGraph, seedGraph, seedLaterVolumeGraph, seedNextVolumeGraph } from './graphFixtures';
 import { insertAsset, insertChapter, insertKnowledge, insertRow } from './inserts';
 import { BENIGN_SEED } from './vectors';
 
@@ -28,7 +29,7 @@ export const canary = (tag: string): string => `${CANARY}_${tag}`;
 
 export interface CanaryStory {
   storyId: string;
-  /** [Vol. 1, Vol. 2, Vol. 10] in true reading order. */
+  /** [Vol. 1, Vol. 2, Vol. 3, Vol. 10] in true reading order. */
   seriesIds: string[];
   boundary: number;
   canary: string;
@@ -147,16 +148,19 @@ export const seedCanaryStory = async (pool: Pool, opts: SeedOptions = {}): Promi
   const series = `Canary Saga ${randomUUID().slice(0, 8)}`;
   const first = await insertStory(pool, series, 1, numbered);
   const current = await insertStory(pool, series, 2, numbered);
+  const next = await insertStory(pool, series, 3, numbered);
   const later = await insertStory(pool, series, 10, numbered);
 
   await seedFirstVolume(pool, first);
   const pastChapterId = await seedCurrentVolume(pool, current, series);
   const { visibleEntityId, futureEntityId } = await seedGraph(pool, current);
+  await seedFirstVolumeGraph(pool, first, visibleEntityId);
+  await seedNextVolumeGraph(pool, next, visibleEntityId);
   await seedLaterVolume(pool, later, series);
 
   return {
     storyId: current,
-    seriesIds: [first, current, later],
+    seriesIds: [first, current, next, later],
     boundary: BOUNDARY,
     canary: CANARY,
     pastChapterId,

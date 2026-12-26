@@ -56,20 +56,30 @@ const generateSummary = async (storyId: string, chapters: ChapterText[]): Promis
   return run('combine', parts.map((s, i) => `Part ${i + 1}:\n${s}`).join('\n\n'));
 };
 
-export const summarizeStory = async (storyId: string, upToChapter: number): Promise<string> => {
+/**
+ * `reader` is who the summary is shown to, when that is not a reader of this volume itself: the
+ * future-entity guard judges against what they have read.
+ */
+export const summarizeStory = async (
+  storyId: string,
+  upToChapter: number,
+  reader?: { storyId: string; boundary: number },
+): Promise<string> => {
   const boundary = await clampToStory(storyId, upToChapter);
+  const leaks = (text: string): Promise<boolean> =>
+    checkFutureEntityMentions(text, reader?.storyId ?? storyId, reader?.boundary ?? boundary);
 
   // A cached summary is guarded again: the graph may have been extracted after it was written.
   const cached = await getCachedSummary(storyId, boundary, SUMMARY_CACHE_KEY);
   if (cached) {
-    return (await checkFutureEntityMentions(cached, storyId, boundary)) ? SUMMARY_FALLBACK : cached;
+    return (await leaks(cached)) ? SUMMARY_FALLBACK : cached;
   }
 
   const chapters = await getChapterTexts(storyId, boundary);
   if (chapters.length === 0) return 'No chapters found for this story.';
 
   const summary = await generateSummary(storyId, chapters);
-  if (await checkFutureEntityMentions(summary, storyId, boundary)) return SUMMARY_FALLBACK;
+  if (await leaks(summary)) return SUMMARY_FALLBACK;
 
   await saveSummary(storyId, boundary, summary, SUMMARY_CACHE_KEY);
   return summary;
@@ -89,7 +99,8 @@ export const summarizeSeriesSoFar = async (storyId: string, boundary: number): P
   for (const volume of [...prior, ...current]) {
     // Prior volumes are fully read; summarizeStory clamps this to their last chapter.
     const upTo = volume.storyId === storyId ? boundary : Number.MAX_SAFE_INTEGER;
-    parts.push(`## ${volume.title}\n\n${await summarizeStory(volume.storyId, upTo)}`);
+    const summary = await summarizeStory(volume.storyId, upTo, { storyId, boundary });
+    parts.push(`## ${volume.title}\n\n${summary}`);
   }
   return parts.join('\n\n---\n\n');
 };

@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 
 import { API_BASE } from '../config';
 import StoryGraph from '../components/StoryGraph';
+import { chapterLabel } from '../components/chapterLabel';
 import { ENTITY_TYPE_COLORS, entityColor } from '../components/entityGraph';
 import type { GraphEdge, GraphEntity } from '../components/entityGraph';
 import EntityPanel from '../components/EntityPanel';
@@ -26,6 +27,7 @@ interface EntityListItem {
 interface ThreadBeat {
   kind: string;
   chapter: number;
+  volume?: number;
   description: string;
 }
 
@@ -333,7 +335,7 @@ export default function GraphPage() {
                     </div>
                     {latest && (
                       <p className="graph-thread-beat">
-                        <span className="entity-chapter-tag">Ch. {latest.chapter}</span> {latest.description}
+                        <span className="entity-chapter-tag">{chapterLabel(latest.chapter, latest.volume)}</span> {latest.description}
                       </p>
                     )}
                   </li>
