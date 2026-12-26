@@ -217,10 +217,21 @@ class TestInlineText:
         assert _paragraphs(tmp_path, body) == ["When I woke.", "Later."]
 
     def test_quoted_drop_cap_in_its_own_block(self, tmp_path):
-        assert _paragraphs(tmp_path, "<div>\u201cW</div><p>hen?</p>") == ["\u201cWhen?"]
+        assert _paragraphs(tmp_path, '<div class="initial">\u201cW</div><p>hen?</p>') == ["\u201cWhen?"]
+
+    @pytest.mark.parametrize("cap", [
+        '<p class="drop-cap">W</p>', '<p style="float: left" class="x first-letter">W</p>',
+        '<div class="DropCap"><p>W</p></div>', "<p><span>W</span></p>", "<p><b>W</b></p>",
+        "<div><big>W</big></div>",
+    ])
+    def test_marked_drop_caps_are_merged(self, tmp_path, cap):
+        assert _paragraphs(tmp_path, f"{cap}<p>hen I woke.</p>") == ["When I woke."]
 
     def test_a_written_space_after_an_own_block_letter_is_kept(self, tmp_path):
-        assert _paragraphs(tmp_path, "<div>I</div><p> was there.</p>") == ["I was there."]
+        assert _paragraphs(tmp_path, "<div><span>I</span></div><p> was there.</p>") == ["I was there."]
+
+    def test_an_unmarked_lone_letter_is_its_own_paragraph(self, tmp_path):
+        assert _paragraphs(tmp_path, "<p>I</p><p>had never seen it.</p>") == ["I", "had never seen it."]
 
     def test_a_lone_letter_before_a_capitalised_paragraph_stays(self, tmp_path):
         assert _paragraphs(tmp_path, "<p>I</p><p>The first part.</p>") == ["I", "The first part."]
@@ -234,6 +245,19 @@ class TestInlineText:
 
     def test_a_document_that_is_not_xml_is_still_read(self, tmp_path):
         assert _paragraphs(tmp_path, "<p>one<br><i>two</p>") == ["one", "two"]
+
+    @pytest.mark.parametrize("body, expected", [
+        ("<dl><dt>Name</dt><dd>Rudeus</dd></dl>", ["Name", "Rudeus"]),
+        ("<figure><figcaption>The map</figcaption></figure><aside>Note</aside>", ["The map", "Note"]),
+        ("<pre>a</pre><pre>b</pre>", ["a", "b"]),
+        ("<ul>one<li>two</li></ul><ol>three</ol>", ["one", "two", "three"]),
+        ("<table><caption>Title</caption><tr><th>a</th><td>b</td></tr></table>", ["Title", "a", "b"]),
+        ("<header>Top</header><nav>Menu</nav><center>Mid</center><footer>End</footer>",
+         ["Top", "Menu", "Mid", "End"]),
+        ("<main>a</main><address>b</address>", ["a", "b"]),
+    ])
+    def test_minified_block_elements_do_not_glue_words(self, tmp_path, body, expected):
+        assert _paragraphs(tmp_path, body) == expected
 
     def test_comments_are_not_text(self, tmp_path):
         assert _paragraphs(tmp_path, "<p>one<!-- note --> two</p>") == ["one two"]

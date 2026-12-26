@@ -3,7 +3,7 @@
 import pytest
 
 from ingestion.loader.chapters import split_into_chunks
-from ingestion.windowing import CONTEXT_MAX_CHARS, embedding_input
+from ingestion.windowing import CONTEXT_MAX_CHARS, windowed_text
 
 
 class TestSplitIntoChunks:
@@ -30,13 +30,13 @@ class TestSplitIntoChunks:
 
 class TestEmbeddingInput:
     def test_prefixes_the_previous_blocks_last_paragraph(self):
-        assert embedding_input("First.\n\nThe last one.", "Next block.") == "The last one.\n\nNext block."
+        assert windowed_text("First.\n\nThe last one.", "Next block.") == "The last one.\n\nNext block."
 
     @pytest.mark.parametrize("previous", [None, "", "***", "  \n\n  "])
     def test_no_context_without_a_substantial_previous_block(self, previous):
-        assert embedding_input(previous, "Next block.") == "Next block."
+        assert windowed_text(previous, "Next block.") == "Next block."
 
     def test_an_over_long_previous_paragraph_is_cut_to_its_tail(self):
         previous = "a" * 4000 + "END"
-        context = embedding_input(previous, "Next.").split("\n\n")[0]
+        context = windowed_text(previous, "Next.").split("\n\n")[0]
         assert len(context) == CONTEXT_MAX_CHARS and context.endswith("END")

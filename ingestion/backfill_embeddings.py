@@ -29,13 +29,13 @@ try:
     from .gemini import embed_documents
     from .jsonl import emit_result
     from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
-    from .windowing import embedding_input
+    from .windowing import windowed_text
 except ImportError:  # pragma: no cover - standalone CLI
     import db
     from gemini import embed_documents
     from jsonl import emit_result
     from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
-    from windowing import embedding_input
+    from windowing import windowed_text
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -79,7 +79,7 @@ def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, ba
 
         for i in range(0, len(rows), batch_size):
             batch = rows[i:i + batch_size]
-            texts = [embedding_input(r[2], r[1]) for r in batch]
+            texts = [windowed_text(r[2], r[1]) for r in batch]
             try:
                 vectors = embed_documents(client, texts, story_id=story_id, context="backfill-embed")
             except Exception as e:  # noqa: BLE001

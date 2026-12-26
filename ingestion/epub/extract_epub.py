@@ -60,11 +60,29 @@ def flatten_toc(toc: Sequence) -> list:
     return items
 
 
-BLOCK_TAGS = frozenset({"p", "div", "section", "article", "blockquote", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr",
-                       "td", "th"})
+# Anything a browser lays out on its own line: words never run together across these.
+BLOCK_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "caption", "center", "dd", "div", "dl", "dt", "figcaption",
+    "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "pre",
+    "section", "table", "td", "th", "tr", "ul",
+})
 SCENE_BREAK_RE = re.compile(r"^\s*(\*{3,}|[—–-]{3,}|#\s*#\s*#)\s*$")
 # A drop cap set in its own block: one capital, perhaps behind an opening quote.
 DROP_CAP_RE = re.compile(r"[\"'“‘]?[A-Z]")
+DROP_CAP_MARK_RE = re.compile(r"drop-?cap|initial|first-letter", re.IGNORECASE)
+DROP_CAP_WRAPPERS = frozenset({"span", "b", "big"})
+
+
+def is_drop_cap_markup(node: NavigableString) -> bool:
+    """True if the text is wrapped inline, or its block or a wrapper is classed or styled as a drop cap."""
+    for tag in node.parents:
+        attributes = f"{tag.get('class', '')} {tag.get('style', '')}"
+        if tag.name.lower() in DROP_CAP_WRAPPERS or DROP_CAP_MARK_RE.search(attributes):
+            return True
+        if tag.name.lower() in BLOCK_TAGS:
+            # A drop-cap container may hold its own paragraph.
+            return bool(tag.parent and DROP_CAP_MARK_RE.search(str(tag.parent.get("class", ""))))
+    return False
 
 
 XML_ENTITIES = frozenset({"amp", "lt", "gt", "quot", "apos"})
@@ -100,8 +118,11 @@ def extract_blocks_from_html(
     paragraphs: List[str] = []  # accumulates paragraphs within a text block
     buffer: List[str] = []  # the paragraph's text nodes, exactly as written
     owner = None  # the block element the last buffered text belongs to
+    marked = False  # the buffered paragraph carries drop-cap markup
+    drop_cap = False  # the last paragraph is a lone marked capital, awaiting the rest of its word
 
     def flush_paragraph() -> None:
+        nonlocal marked, drop_cap
         if buffer:
             raw = "".join(buffer)
             text = normalise_whitespace(raw)
@@ -111,13 +132,16 @@ def extract_blocks_from_html(
                     buffer.clear()  # or flush_text() re-enters here with the same words forever
                     flush_text()
                     blocks.append({"type": "text", "text": "***"})
-                elif paragraphs and text[0].islower() and DROP_CAP_RE.fullmatch(paragraphs[-1]):
+                elif paragraphs and drop_cap and text[0].islower():
                     # A written space ("I" + " was") is a word break; indentation is not.
                     gap = " " if raw.startswith((" ", "\xa0")) else ""
                     paragraphs[-1] += gap + text
+                    drop_cap = False
                 else:
                     paragraphs.append(text)
+                    drop_cap = marked and DROP_CAP_RE.fullmatch(text) is not None
             buffer.clear()
+            marked = False
 
     def flush_text() -> None:
         flush_paragraph()
@@ -139,6 +163,7 @@ def extract_blocks_from_html(
                     # Before the block's own leading space, so the drop-cap check still sees it.
                     buffer.append(" ")
                 owner = block
+                marked = marked or is_drop_cap_markup(node)
             elif not buffer:
                 continue  # indentation between blocks: a paragraph starts at its first text
             buffer.append(text)

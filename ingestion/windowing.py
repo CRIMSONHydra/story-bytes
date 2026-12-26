@@ -15,7 +15,7 @@ MIN_SUBSTANTIAL_CHARS = 10
 CONTEXT_MAX_CHARS = 1200
 
 
-def embedding_input(previous_block: Optional[str], block: str) -> str:
+def windowed_text(previous_block: Optional[str], block: str) -> str:
     previous = (previous_block or "").strip()
     if len(previous) <= MIN_SUBSTANTIAL_CHARS:
         return block

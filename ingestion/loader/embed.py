@@ -7,7 +7,7 @@ from google.genai import errors
 
 from ingestion.gemini import embed_documents
 from ingestion.models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
-from ingestion.windowing import embedding_input
+from ingestion.windowing import windowed_text
 
 EMBEDDING_BATCH_SIZE = 100  # Gemini supports up to 100 per batch
 
@@ -95,7 +95,7 @@ def _embed_pending(conn, client, story_id: str, query: str, sql: str,
 def embed_blocks(conn, client, story_id: str) -> bool:
     sql = _INSERT.format(table="block_embeddings", key="block_id")
     return _embed_pending(conn, client, story_id, _PENDING_BLOCKS, sql,
-                          lambda block, previous: embedding_input(previous, block))
+                          lambda block, previous: windowed_text(previous, block))
 
 
 def embed_assets(conn, client, story_id: str) -> bool:

@@ -50,4 +50,21 @@ describe.skipIf(!hasDb)('appended chapter embedding (real Postgres)', () => {
       blocks.map((block, i) => (i === 0 ? block : `${blocks[i - 1].split('\n\n').at(-1)}\n\n${block}`)),
     );
   });
+
+  it("borrows nothing from the previous chapter for a chapter's first block", async () => {
+    embed.mockClear();
+    embed.mockResolvedValue(FAKE_VECTOR(QUERY_SEED));
+    const storyId = await insertRow(pool, 'stories', 'story_id', { title: 'Two' });
+    const first = 'The first chapter ends here.';
+    const second = 'The second chapter starts here.';
+
+    const one = await service.appendChapter(storyId, 'One', first);
+    // the first chapter's embed job holds the story until it is finished
+    await pool.query("UPDATE ingest_jobs SET status = 'completed' WHERE story_id = $1", [storyId]);
+    const two = await service.appendChapter(storyId, 'Two', second);
+    await service.embedChapterBlocks(one!.chapterId);
+    await service.embedChapterBlocks(two!.chapterId);
+
+    expect(embed.mock.calls.map((c) => c[0])).toEqual([first, second]);
+  });
 });
