@@ -38,6 +38,11 @@ describe('GraphPage', () => {
       expect(screen.getByRole('link', { name: /back to reading/i })).toHaveAttribute('href', '/story/s1/chapter/2'));
   });
 
+  it('opens the entity panel named in the URL', async () => {
+    const calls = renderGraph(5, '/story/s1/graph?entity=e1');
+    await vi.waitFor(() => expect(calls.some((c) => c.path.includes('/api/entities/e1?upToChapter=5'))).toBe(true));
+  });
+
   it('honours a chosen ?upTo even with no progress', async () => {
     const calls = renderGraph(null, '/story/s1/graph?upTo=3');
     await vi.waitFor(() => expect(calls.some((c) => c.path.endsWith('/graph?upToChapter=3'))).toBe(true));

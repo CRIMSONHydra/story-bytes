@@ -434,13 +434,15 @@ Phase 1 (Fix embeddings)
   daily cap (migration 1700000000014; run `pnpm migrate:up`)
 - [x] Uploads without chapter breaks wait to be confirmed as a chapter or a volume (API; migration
   1700000000016, run `pnpm migrate:up`)
-- [ ] Upload UI for confirming them
+- [x] Upload UI for confirming them; series/volume, append-to-story and `.txt/.md/.pdf` on the upload form
+- [x] Reading position shown and editable (Reader, Recap), "last read", cast cards open the entity panel
+- [x] Login/signup page for `AUTH_MODE=accounts`; inline series/volume edit; append embedding progress
 - [x] Docker applies idempotent migrations at start (no init SQL, no seed data), runs the backend
   unprivileged, publishes on loopback; CI checks schema drift and pushes the smoked image
 - [x] Seed dump removed from the tree (`scripts/seed_demo.sh` instead)
 - [x] Frontend: one API client, chat history, spoiler limit defaulting to the furthest chapter read, working
   citations, Reader/comic robustness, links to Recap/Cast/Graph from the Reader
-- [ ] Field to enter the admin token (set `localStorage['sb.adminToken']` by hand today)
+- [x] Field to enter the admin token
 - [ ] Citations into comics do not jump to the cited page
 - [ ] Purge the seed dump from git history (maintainer step)
 

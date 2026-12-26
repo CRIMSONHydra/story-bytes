@@ -22,7 +22,7 @@ import {
 } from './controllers/chapterAdmin';
 import { handleGetCast, handleGenerateEntityImage, handleServeGeneratedImage } from './controllers/images';
 import { handleSubmitTheory, handleGetSubmission, handleListSubmissions } from './controllers/theories';
-import { handleSignup, handleLogin, handleLogout, handleMe } from './controllers/auth';
+import { handleSignup, handleLogin, handleLogout, handleMe, handleAuthConfig } from './controllers/auth';
 import { bindAccount } from './middleware/auth';
 import { registerStoryAccess } from './middleware/storyAccess';
 import { upload } from './middleware/upload';
@@ -40,6 +40,7 @@ authRoutes.post('/signup', signupLimiter, handleSignup);
 authRoutes.post('/login', loginLimiter, handleLogin);
 authRoutes.post('/logout', handleLogout);
 authRoutes.get('/me', handleMe);
+authRoutes.get('/config', handleAuthConfig);
 
 // Another account's story, chapter, entity, asset, image, submission or job answers 404.
 registerStoryAccess(router);

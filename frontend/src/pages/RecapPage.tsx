@@ -3,8 +3,11 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 
 import { errorMessage } from '../api/errors';
 import { chapterLabel } from '../components/chapterLabel';
+import { lastRead } from '../components/lastRead';
+import ReadingPosition from '../components/ReadingPosition';
 import { SafeMarkdown } from '../components/SafeMarkdown';
 import { useApi } from '../hooks/useApi';
+import { useChapters } from '../hooks/useChapters';
 import { useProgress } from '../hooks/useProgress';
 import './Recap.css';
 
@@ -62,7 +65,12 @@ export default function RecapPage() {
   const upTo = searchParams.get('upTo');
 
   const { data: story } = useApi<StoryMeta>(storyId ? `/api/stories/${storyId}` : null);
-  const { current } = useProgress(storyId);
+  const { chapters } = useChapters(storyId);
+  const {
+    current, furthest, updatedAt, loading: progressLoading, error: progressError, setFurthest,
+  } = useProgress(storyId);
+  // Bumped when the reader changes how far they have read, to ask for the recap again.
+  const [version, setVersion] = useState(0);
   const [foreshadow, setForeshadow] = useState(false);
 
   // A boundary chosen in the URL; anything else leaves the server to use the reader's progress.
@@ -73,7 +81,13 @@ export default function RecapPage() {
   const qs = params.toString();
   const { data: recap, error: failure, loading } = useApi<RecapResponse>(
     storyId ? `/api/stories/${storyId}/recap${qs ? `?${qs}` : ''}` : null,
+    version,
   );
+  const saveFurthest = async (order: number) => {
+    const saved = await setFurthest(order);
+    if (saved) setVersion((v) => v + 1);
+    return saved;
+  };
   const error = failure === null ? null : errorMessage(failure, 'Could not load your recap. Please try again.');
 
   // -1: nothing has been read, so there is no boundary.
@@ -114,6 +128,14 @@ export default function RecapPage() {
           <Link to={readerPath} className="recap-continue">Back to reading &rarr;</Link>
         </div>
       </header>
+
+      {!progressLoading && progressError === null && (
+        <div className="recap-position">
+          <ReadingPosition key={storyId} current={current} furthest={furthest} chapters={chapters}
+            onSetFurthest={saveFurthest} />
+          {updatedAt && <span className="recap-last-read">{lastRead(updatedAt)}</span>}
+        </div>
+      )}
 
       {loading && <p className="recap-status">Preparing your recap...</p>}
 
@@ -175,7 +197,12 @@ export default function RecapPage() {
                 {recap.mainCast.map(member => (
                   <div key={member.entityId} className="recap-cast-card">
                     <div className="recap-cast-head">
-                      <span className="recap-cast-name">{member.name}</span>
+                      <Link
+                        className="recap-cast-name"
+                        to={`/story/${storyId}/graph?entity=${member.entityId}${chosen === null ? '' : `&upTo=${chosen}`}`}
+                      >
+                        {member.name}
+                      </Link>
                       <span className="recap-cast-type">{member.entityType}</span>
                     </div>
                     {member.latestState && (

@@ -32,8 +32,9 @@ export function useProgress(storyId: string | undefined) {
     return () => controller.abort();
   }, [storyId]);
 
+  /** Resolves to whether the change was saved. */
   const write = useCallback(async (body: { chapterOrder: number } | { furthestChapterOrder: number }) => {
-    if (!storyId) return;
+    if (!storyId) return false;
     // A callback kept from a story since left still saves, but shows nothing.
     const story = shown.current;
     const asOf = story.storyId === storyId ? ++story.writes : -1;
@@ -41,6 +42,7 @@ export function useProgress(storyId: string | undefined) {
     try {
       const position = await apiPut<ReadingPosition>(`/api/stories/${storyId}/progress`, body);
       if (latest()) setLoaded({ storyId, position, error: null });
+      return true;
     } catch {
       // Saving is best effort, but the read this write superseded was discarded: read again.
       try {
@@ -49,6 +51,7 @@ export function useProgress(storyId: string | undefined) {
       } catch (error) {
         if (latest()) setLoaded({ storyId, position: null, error });
       }
+      return false;
     }
   }, [storyId]);
 
@@ -59,6 +62,7 @@ export function useProgress(storyId: string | undefined) {
   return {
     current: known?.position?.currentChapterOrder ?? null,
     furthest: known?.position?.furthestChapterOrder ?? null,
+    updatedAt: known?.position?.updatedAt ?? null,
     error: known?.error ?? null,
     loading: !known,
     setCurrent,

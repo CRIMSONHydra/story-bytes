@@ -10,7 +10,16 @@ import {
   listChapters, updateChapter, deleteChapter, reorderChapters, appendChapter, estimateAppend,
   type AdminChapter, type AppendEstimate,
 } from '../api/chapters';
+import { errorMessage } from '../api/errors';
+import AppendStatus from './AppendStatus';
 import './ChapterManager.css';
+
+interface Appended {
+  jobId: string;
+  order: number;
+  blocks: number;
+  body: { title: string; text: string };
+}
 
 export default function ChapterManager() {
   const { storyId } = useParams<{ storyId: string }>();
@@ -20,10 +29,13 @@ export default function ChapterManager() {
   const [pasteText, setPasteText] = useState('');
   const [estimate, setEstimate] = useState<AppendEstimate | null>(null);
   const [busy, setBusy] = useState(false);
+  const [appended, setAppended] = useState<Appended | null>(null);
+  const fail = (fallback: string) => (error: unknown) => setStatus(errorMessage(error, fallback));
 
   const refresh = useCallback(() => {
     if (!storyId) return;
-    listChapters(storyId).then((d) => setChapters(d.chapters)).catch(() => setStatus('Failed to load chapters'));
+    listChapters(storyId).then((d) => setChapters(d.chapters))
+      .catch((error: unknown) => setStatus(errorMessage(error, 'Failed to load chapters')));
   }, [storyId]);
 
   useEffect(refresh, [refresh]);
@@ -31,19 +43,19 @@ export default function ChapterManager() {
   const rename = async (c: AdminChapter) => {
     const title = prompt('New title', c.title ?? '');
     if (title === null || title.trim() === (c.title ?? '')) return;
-    await updateChapter(c.chapterId, { title: title.trim() }).catch(() => setStatus('Rename failed'));
+    await updateChapter(c.chapterId, { title: title.trim() }).catch(fail('Rename failed'));
     refresh();
   };
 
   const toggleFrontMatter = async (c: AdminChapter) => {
-    await updateChapter(c.chapterId, { isFrontMatter: !c.isFrontMatter }).catch(() => setStatus('Update failed'));
+    await updateChapter(c.chapterId, { isFrontMatter: !c.isFrontMatter }).catch(fail('Update failed'));
     refresh();
   };
 
   const remove = async (c: AdminChapter) => {
     if (!confirm(`Delete "${c.title ?? 'Untitled'}"? Its blocks and embeddings are removed.`)) return;
-    const res = await deleteChapter(c.chapterId).catch(() => null);
-    setStatus(res ? `Deleted (${res.annotationCount} annotation(s) were attached)` : 'Delete failed');
+    await deleteChapter(c.chapterId)
+      .then((res) => setStatus(`Deleted (${res.annotationCount} annotation(s) were attached)`), fail('Delete failed'));
     refresh();
   };
 
@@ -52,7 +64,7 @@ export default function ChapterManager() {
     if (!storyId || next < 0 || next >= chapters.length) return;
     const ids = chapters.map((c) => c.chapterId);
     [ids[idx], ids[next]] = [ids[next], ids[idx]];
-    await reorderChapters(storyId, ids).catch(() => setStatus('Reorder failed'));
+    await reorderChapters(storyId, ids).catch(fail('Reorder failed'));
     refresh();
   };
 
@@ -60,23 +72,33 @@ export default function ChapterManager() {
     if (!storyId || !pasteText.trim()) return;
     try {
       setEstimate(await estimateAppend(storyId, pasteText));
-    } catch {
-      setStatus('Estimate failed');
+    } catch (error) {
+      fail('Estimate failed')(error);
+    }
+  };
+
+  /** Sending the same text again finds the chapter already made and queues its embedding again. */
+  const append = async (body: Appended['body']): Promise<boolean> => {
+    if (!storyId) return false;
+    setBusy(true);
+    setStatus('');
+    try {
+      const { jobId, order, blocks } = await appendChapter(storyId, body);
+      setAppended({ jobId, order, blocks, body });
+      refresh();
+      return true;
+    } catch (error) {
+      fail('Append failed')(error);
+      return false;
+    } finally {
+      setBusy(false);
     }
   };
 
   const submitAppend = async () => {
-    if (!storyId || !pasteTitle.trim() || !pasteText.trim()) return;
-    setBusy(true);
-    try {
-      const res = await appendChapter(storyId, { title: pasteTitle.trim(), text: pasteText });
-      setStatus(`Appended chapter ${res.order} (${res.blocks} block(s) queued for embedding)`);
+    if (!pasteTitle.trim() || !pasteText.trim()) return;
+    if (await append({ title: pasteTitle.trim(), text: pasteText })) {
       setPasteTitle(''); setPasteText(''); setEstimate(null);
-      refresh();
-    } catch {
-      setStatus('Append failed');
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -85,6 +107,9 @@ export default function ChapterManager() {
       <p><Link to="/admin">&larr; Admin</Link></p>
       <h2>Manage chapters</h2>
       {status && <p className="cm-status" role="status">{status}</p>}
+      {appended && (
+        <AppendStatus key={appended.jobId} {...appended} onRetry={() => void append(appended.body)} />
+      )}
 
       <ul className="cm-list">
         {chapters.map((c, i) => (

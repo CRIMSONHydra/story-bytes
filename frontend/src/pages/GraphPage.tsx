@@ -68,8 +68,10 @@ export default function GraphPage() {
   const debouncedUpTo = choice?.debounced ?? defaultUpTo;
   const sliderTimeoutRef = useRef<number | null>(null);
 
-  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
-  const [focusEntityId, setFocusEntityId] = useState<string | null>(null);
+  // ?entity opens that entity's panel (the recap's cast cards link here).
+  const linkedEntity = searchParams.get('entity');
+  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(linkedEntity);
+  const [focusEntityId, setFocusEntityId] = useState<string | null>(linkedEntity);
 
   const [searchInput, setSearchInput] = useState('');
   const [searchResults, setSearchResults] = useState<EntityListItem[]>([]);

@@ -84,6 +84,21 @@ describe('Reader', () => {
   });
 });
 
+describe('Reader reading position', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('sends furthestChapterOrder when the reader edits how far they have read', async () => {
+    const calls = backend();
+    open('/story/s1/chapter/2');
+    await screen.findByText('Reading ch 2 · read up to ch 2');
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: /read up to/i }), '3');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body))
+      .toContainEqual({ furthestChapterOrder: 3 }));
+  });
+});
+
 describe('Reader chat across volumes', () => {
   afterEach(() => vi.unstubAllGlobals());
 

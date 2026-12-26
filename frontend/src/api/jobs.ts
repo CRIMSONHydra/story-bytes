@@ -17,6 +17,31 @@ export interface IngestJob {
   status: 'queued' | 'active' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled';
   storyId: string | null;
   error: string | null;
+  /** What to confirm for a waiting upload; null unless the server may tell this caller. */
+  suggestion: UploadSuggestion | null;
+}
+
+export interface UploadCandidate {
+  storyId: string;
+  title: string;
+  seriesTitle: string | null;
+  volumeNumber: number | null;
+  lastChapterOrder: number | null;
+}
+
+export type ConfirmTarget =
+  | { as: 'chapter'; storyId: string; title?: string }
+  | { as: 'volume'; seriesTitle?: string; volumeNumber?: number };
+
+export interface UploadSuggestion {
+  as: 'chapter';
+  targetStoryId: string | null;
+  nextChapterOrder: number | null;
+  title: string;
+  candidates: UploadCandidate[];
+  target?: ConfirmTarget;
+  /** Part of the load is saved: only `target` can be confirmed, to finish it. */
+  resumeOnly?: boolean;
 }
 
 export interface JobDetail {
@@ -30,13 +55,28 @@ export interface IngestAccepted {
   deduplicated?: boolean;
 }
 
-/** Submit an ingest (multipart). */
-export const submitIngest = (file: File, seriesTitle?: string): Promise<IngestAccepted> => {
+export interface IngestFields {
+  seriesTitle?: string;
+  volumeNumber?: string;
+  /** Append the file to this story as a chapter. */
+  targetStoryId?: string;
+  title?: string;
+}
+
+/** Submit an ingest (multipart). Empty fields are left out. */
+export const submitIngest = (file: File, fields: IngestFields = {}): Promise<IngestAccepted> => {
   const form = new FormData();
   form.append('file', file);
-  if (seriesTitle) form.append('seriesTitle', seriesTitle);
+  for (const [name, value] of Object.entries(fields)) {
+    if (value?.trim()) form.append(name, value.trim());
+  }
   return apiPost<IngestAccepted>('/api/admin/ingest', form);
 };
+
+export const confirmJob = (jobId: string, target: ConfirmTarget): Promise<IngestAccepted> =>
+  apiPost<IngestAccepted>(`/api/admin/jobs/${jobId}/confirm`, target);
+
+export const cancelJob = (jobId: string): Promise<unknown> => apiPost(`/api/admin/jobs/${jobId}/cancel`);
 
 export const getJob = (jobId: string, signal?: AbortSignal): Promise<JobDetail> =>
   apiGet<JobDetail>(`/api/jobs/${jobId}`, signal);

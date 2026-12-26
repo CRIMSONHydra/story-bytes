@@ -54,9 +54,30 @@ describe('RecapPage', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
+  it('says when the story was last read, and links cast to the graph panel', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    mockApi([
+      [/recap/, () => ({
+        ...recap('So far.'),
+        mainCast: [{ entityId: 'e1', name: 'Aria', entityType: 'character', latestState: null }],
+      })],
+      [/progress/, () => ({ ...position(1, 1), updatedAt: new Date(Date.now() - 65 * day).toISOString() })],
+      [/chapters$/, () => []],
+      [/stories\/s$/, () => ({ story_id: 's', title: 'Saga' })],
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/story/s/recap']}>
+        <Routes><Route path="/story/:storyId/recap" element={<RecapPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Last read 2 months ago')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Aria' })).toHaveAttribute('href', '/story/s/graph?entity=e1');
+    expect(screen.getByText('Reading ch 1 · read up to ch 1')).toBeInTheDocument();
+  });
+
   it.each([
     [429, 'LLM_RATE_LIMITED', "You've hit the hourly limit for AI features — try again later."],
-    [409, 'STORY_BUSY', 'A job is still running for this story; try again when it has finished'],
+    [409, 'STORY_BUSY', 'This story is busy with a background job — try again when it finishes.'],
     [500, 'INTERNAL', 'Could not load your recap. Please try again.'],
   ])('explains a %i', async (status, code, message) => {
     renderRecap(() => fail(status, code));

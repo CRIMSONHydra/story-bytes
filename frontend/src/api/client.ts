@@ -38,12 +38,29 @@ const isErrorBody = (v: unknown): v is ApiErrorBody =>
 
 const ADMIN_TOKEN_KEY = 'sb.adminToken';
 
-const getAdminToken = (): string | null => {
+export const getAdminToken = (): string | null => {
   try {
     return localStorage.getItem(ADMIN_TOKEN_KEY);
   } catch {
     return null;
   }
+};
+
+/** null clears it. */
+export const setAdminToken = (token: string | null): void => {
+  try {
+    if (token) localStorage.setItem(ADMIN_TOKEN_KEY, token);
+    else localStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    /* best effort */
+  }
+};
+
+let onUnauthorized: (() => void) | null = null;
+
+/** Told of a 401 from anything but the auth routes, so an ended session can be noticed. */
+export const setUnauthorizedHandler = (handler: (() => void) | null): void => {
+  onUnauthorized = handler;
 };
 
 const send = async <T>(path: string, options: RequestOptions, userId: string | null): Promise<T> => {
@@ -65,6 +82,7 @@ const send = async <T>(path: string, options: RequestOptions, userId: string | n
     signal,
   });
 
+  if (res.status === 401 && !path.startsWith('/api/auth/')) onUnauthorized?.();
   if (res.status === 204) return undefined as T;
 
   const text = await res.text();

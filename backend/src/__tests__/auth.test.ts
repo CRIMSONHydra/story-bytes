@@ -66,6 +66,12 @@ describe('local mode', () => {
     expect(resolveSession).not.toHaveBeenCalled();
   });
 
+  it('offers no signup, whatever SIGNUP_ENABLED says', async () => {
+    env.signupEnabled = true;
+    const res = await request(createApp()).get('/api/auth/config');
+    expect(res.body).toEqual({ authMode: 'local', signupEnabled: false });
+  });
+
   it.each(['login', 'signup'])('has no %s', async (path) => {
     env.signupEnabled = true;
     const res = await request(createApp()).post(`/api/auth/${path}`).send(CREDENTIALS);
@@ -102,6 +108,13 @@ describe('accounts mode', () => {
     vi.mocked(resolveSession).mockResolvedValue({ account: ACCOUNT, renewed: true });
     const res = await request(createApp()).get('/api/auth/me').set('Cookie', cookie);
     expect(res.headers['set-cookie'][0]).toContain('Max-Age=2592000');
+  });
+
+  it.each([true, false])('tells a signed-out client whether signup is open (%s)', async (open) => {
+    env.signupEnabled = open;
+    const res = await request(createApp()).get('/api/auth/config');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ authMode: 'accounts', signupEnabled: open });
   });
 
   it('refuses signup unless it is enabled', async () => {

@@ -1,0 +1,62 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { fail, mockApi, reply } from '../test/api';
+import ChapterManager from './ChapterManager';
+
+const open = (append: () => unknown, status = 'completed', error: string | null = null) => {
+  const calls = mockApi([
+    [/chapters\/manage/, () => ({ chapters: [] })],
+    [/POST .*\/chapters$/, append],
+    [/jobs\/j1$/, () => ({ job: { jobId: 'j1', status, error }, events: [] })],
+  ]);
+  render(
+    <MemoryRouter initialEntries={['/story/s1/manage']}>
+      <Routes><Route path="/story/:storyId/manage" element={<ChapterManager />} /></Routes>
+    </MemoryRouter>,
+  );
+  return calls;
+};
+
+const submit = async () => {
+  await userEvent.type(screen.getByLabelText('New chapter title'), 'T');
+  await userEvent.type(screen.getByLabelText('New chapter text'), 'Body');
+  await userEvent.click(screen.getByRole('button', { name: /append \+ embed/i }));
+};
+const accepted = () => reply(202, { chapterId: 'c', order: 4, blocks: 1, jobId: 'j1' });
+
+describe('ChapterManager append', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('follows the embedding job to completion', async () => {
+    const calls = open(accepted);
+    await submit();
+    expect(await screen.findByText('Chapter 4 embedded and searchable.')).toBeInTheDocument();
+    expect(calls.some((c) => c.path.endsWith('/api/jobs/j1'))).toBe(true);
+  });
+
+  it('shows progress while the job runs', async () => {
+    open(accepted, 'active');
+    await submit();
+    expect(await screen.findByText(/Appended chapter 4 — embedding 1 block/)).toBeInTheDocument();
+  });
+
+  it('shows a failed embedding and can retry it', async () => {
+    const calls = open(accepted, 'failed', 'quota');
+    await submit();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Embedding of chapter 4 failed: quota');
+    await userEvent.click(screen.getByRole('button', { name: /retry embedding/i }));
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2));
+    expect(calls.filter((c) => c.method === 'POST')[1].body).toEqual({ title: 'T', text: 'Body' });
+  });
+
+  it('says clearly that the story is busy, keeping the text', async () => {
+    open(() => fail(409, 'STORY_BUSY'));
+    await submit();
+    expect(await screen.findByText(
+      'This story is busy with a background job — try again when it finishes.')).toBeInTheDocument();
+    expect(screen.getByLabelText('New chapter text')).toHaveValue('Body');
+  });
+});

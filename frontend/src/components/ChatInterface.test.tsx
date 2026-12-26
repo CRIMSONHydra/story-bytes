@@ -54,7 +54,7 @@ describe('ChatInterface', () => {
     expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({ storyId: 's1', currentChapter: 0 });
   });
 
-  it('keeps a manual choice until the reader moves', async () => {
+  it('keeps a manual choice while the reader moves within the story', async () => {
     backend();
     const { rerender } = render(view(4, 1));
     await screen.findByRole('option', { name: 'Chapter 0' });
@@ -62,7 +62,9 @@ describe('ChatInterface', () => {
     rerender(view(4, 1));
     expect(limit().value).toBe('s1:0');
     rerender(view(4, 4));
-    expect(limit().value).toBe('s1:4');
+    expect(limit().value).toBe('s1:0');
+    rerender(<MemoryRouter><ChatInterface storyId="s2" furthest={4} currentChapter={4} /><Where /></MemoryRouter>);
+    expect(limit().value).toBe('s2:4');
   });
 
   it.each([null, -1])('is disabled with a hint when nothing has been read (%s)', async (furthest) => {
@@ -106,7 +108,7 @@ describe('ChatInterface', () => {
 
   it.each([
     [429, 'CHAT_RATE_LIMITED', "You're sending messages quickly — wait a minute and try again."],
-    [409, 'STORY_BUSY', 'A job is still running for this story; try again when it has finished'],
+    [409, 'STORY_BUSY', 'This story is busy with a background job — try again when it finishes.'],
     [502, 'CHAT_PIPELINE_FAILED', 'Sorry, something went wrong. Please try again.'],
   ])('explains a %i', async (status, code, message) => {
     backend(() => fail(status, code));

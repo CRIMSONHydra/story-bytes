@@ -2,7 +2,10 @@
 
 import { ApiError } from './client';
 
-export const STORY_BUSY_MESSAGE = 'A job is still running for this story; try again when it has finished';
+const CODE_MESSAGES: Record<string, string> = {
+  STORY_BUSY: 'This story is busy with a background job — try again when it finishes.',
+  CONFIRM_TARGET_PINNED: 'This upload already started loading into another story — resume it there or cancel it.',
+};
 
 /** By limiter: each has its own window, so each asks for a different wait. */
 const RATE_LIMIT_MESSAGES: Record<string, string> = {
@@ -14,6 +17,5 @@ const RATE_LIMIT_MESSAGES: Record<string, string> = {
 export const errorMessage = (error: unknown, fallback: string): string => {
   if (!(error instanceof ApiError)) return fallback;
   if (error.status === 429) return RATE_LIMIT_MESSAGES[error.code] ?? 'Too many requests — slow down and try again.';
-  if (error.code === 'STORY_BUSY') return STORY_BUSY_MESSAGE;
-  return fallback;
+  return CODE_MESSAGES[error.code] ?? fallback;
 };

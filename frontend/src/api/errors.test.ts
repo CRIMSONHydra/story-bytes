@@ -14,6 +14,13 @@ describe('errorMessage', () => {
     expect(errorMessage(new ApiError(429, code, code), 'fallback')).toBe(message);
   });
 
+  it.each([
+    ['STORY_BUSY', 'This story is busy with a background job — try again when it finishes.'],
+    ['CONFIRM_TARGET_PINNED', 'This upload already started loading into another story — resume it there or cancel it.'],
+  ])('words %s', (code, message) => {
+    expect(errorMessage(new ApiError(409, code, code), 'fallback')).toBe(message);
+  });
+
   it('falls back for anything it does not know', () => {
     expect(errorMessage(new ApiError(500, 'INTERNAL', 'x'), 'fallback')).toBe('fallback');
     expect(errorMessage(new TypeError('offline'), 'fallback')).toBe('fallback');

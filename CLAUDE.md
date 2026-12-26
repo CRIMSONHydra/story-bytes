@@ -233,7 +233,8 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
 ### Accounts and private libraries (`AUTH_MODE`)
 
 - `local` (default) runs every request as the local account; `accounts` needs a session
-  (`middleware/auth.ts`, `/api/auth/*`). Library-management routes use `ownerAuth` (any account, own
+  (`middleware/auth.ts`, `/api/auth/*`; `GET /api/auth/config` needs no session). The frontend gates on
+  `GET /api/auth/me` (`components/auth/AuthGate.tsx`, `useAuth`). Library-management routes use `ownerAuth` (any account, own
   library; `ADMIN_TOKEN` in local mode); `adminAuth` then means `req.account.isAdmin` and is only for
   cross-account or operator views.
 - **Every route parameter naming story-owned data must be listed in `middleware/storyAccess.ts`**

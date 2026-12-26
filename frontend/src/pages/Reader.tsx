@@ -5,6 +5,7 @@ import { API_BASE } from '../config';
 import type { ChapterRef } from '../api/types';
 import ChatInterface from '../components/ChatInterface';
 import ComicViewer from '../components/ComicViewer';
+import ReadingPosition from '../components/ReadingPosition';
 import { isFormTarget } from '../components/formTarget';
 import { useApi } from '../hooks/useApi';
 import { useChapters } from '../hooks/useChapters';
@@ -33,7 +34,9 @@ export default function Reader() {
   const { hash, key: visit } = useLocation();
   const { data: story } = useApi<Story>(storyId ? `/api/stories/${storyId}` : null);
   const { chapters, loading: listLoading, error: listError } = useChapters(storyId);
-  const { furthest, loading: progressLoading, error: progressError, setCurrent } = useProgress(storyId);
+  const {
+    current, furthest, loading: progressLoading, error: progressError, setCurrent, setFurthest,
+  } = useProgress(storyId);
 
   const target = findChapter(chapters, Number(chapterId));
   const { data: chapter, error: chapterError } = useApi<Chapter>(
@@ -92,6 +95,10 @@ export default function Reader() {
           <Link to={`/story/${storyId}/cast`}>Cast</Link>
           <Link to={`/story/${storyId}/graph`}>Graph</Link>
         </nav>
+        {!progressLoading && progressError === null && (
+          <ReadingPosition key={storyId} current={current} furthest={furthest} chapters={chapters}
+            onSetFurthest={setFurthest} />
+        )}
         <header className="chapter-header">
           <button onClick={() => prevChapter && open(prevChapter.chapter_order)} disabled={!prevChapter}>&larr; Prev</button>
           <div className="chapter-title-nav">

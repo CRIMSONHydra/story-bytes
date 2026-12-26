@@ -8,13 +8,16 @@ import AdminPage from './pages/AdminPage';
 import RecapPage from './pages/RecapPage';
 import ChapterManager from './pages/ChapterManager';
 import CastPage from './pages/CastPage';
+import AuthGate from './components/auth/AuthGate';
 import { ProfilePicker } from './components/ProfilePicker';
+import { useAuth } from './hooks/useAuth';
 
 // Lazy-loaded so the heavy vis-network dependency is only fetched when a reader
 // actually opens the knowledge graph.
 const GraphPage = lazy(() => import('./pages/GraphPage'));
 
-function App() {
+function Shell() {
+  const { authMode, isAdmin, email, logout } = useAuth();
   return (
     <Router>
       <div className="app-container">
@@ -23,10 +26,17 @@ function App() {
           <nav className="nav-links">
             <Link to="/">Home</Link>
             <Link to="/chat">Chat</Link>
-            <Link to="/admin">Admin</Link>
+            {/* The same page for everyone: an account that is not an admin manages its own uploads. */}
+            <Link to="/admin">{isAdmin ? 'Admin' : 'My uploads'}</Link>
             {/* A full load of the home page: every scoped view refetches as the new profile, and no
                 page of the old one's (a chapter, a peeked recap) is carried over. */}
             <ProfilePicker onChange={() => window.location.assign('/')} />
+            {authMode === 'accounts' && (
+              <span className="account">
+                {email}
+                <button type="button" onClick={logout}>Log out</button>
+              </span>
+            )}
           </nav>
         </header>
         <main>
@@ -50,6 +60,14 @@ function App() {
         </main>
       </div>
     </Router>
+  );
+}
+
+function App() {
+  return (
+    <AuthGate>
+      <Shell />
+    </AuthGate>
   );
 }
 

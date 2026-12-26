@@ -29,7 +29,7 @@ describe('jobs API', () => {
   it('submitIngest posts multipart FormData and returns the accepted job', async () => {
     const fn = vi.fn().mockResolvedValue({ ok: true, status: 202, text: async () => JSON.stringify({ jobId: 'j2', status: 'queued' }) });
     vi.stubGlobal('fetch', fn);
-    const res = await submitIngest(new File(['x'], 'book.epub'), 'My Series');
+    const res = await submitIngest(new File(['x'], 'book.epub'), { seriesTitle: 'My Series' });
     expect(res).toMatchObject({ jobId: 'j2', status: 'queued' });
     expect(fn.mock.calls[0][1].method).toBe('POST');
     expect(fn.mock.calls[0][1].body).toBeInstanceOf(FormData);

@@ -1,0 +1,20 @@
+.reading-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.reading-position button {
+  padding: 0.2em 0.7em;
+}
+
+.reading-position select {
+  max-width: 16rem;
+}
+
+.reading-position-error {
+  color: #ff7b7b;
+}

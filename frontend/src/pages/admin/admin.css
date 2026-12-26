@@ -1,0 +1,94 @@
+.admin-token,
+.admin-series-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.admin-token {
+  margin-bottom: 1rem;
+}
+
+.admin-token input,
+.admin-series-edit input,
+.upload-fields input,
+.confirm-dialog input,
+.confirm-dialog select {
+  padding: 0.4em 0.6em;
+  border-radius: 6px;
+  border: 1px solid #444;
+  font: inherit;
+}
+
+.admin-token input {
+  min-width: 16rem;
+}
+
+.admin-series-edit input[type="number"] {
+  width: 5em;
+}
+
+.upload-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 0.6rem 1rem;
+}
+
+.upload-fields button {
+  grid-column: 2;
+  justify-self: start;
+}
+
+.admin-series-header {
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.admin-error,
+.confirm-error {
+  color: #ff7b7b;
+}
+
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 100;
+}
+
+.confirm-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: min(32rem, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 1.5rem;
+  border-radius: 12px;
+  border: 1px solid #444;
+  background: #2a2a2a;
+  color: rgba(255, 255, 255, 0.87);
+}
+
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.confirm-last-error {
+  font-size: 0.85rem;
+  opacity: 0.8;
+}

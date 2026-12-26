@@ -293,3 +293,15 @@
     grid-template-columns: 1fr;
   }
 }
+
+.recap-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+
+.recap-last-read {
+  font-size: 0.85rem;
+  opacity: 0.75;
+}

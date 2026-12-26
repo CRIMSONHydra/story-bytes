@@ -1,0 +1,35 @@
+.login-page {
+  max-width: 22rem;
+  margin: 4rem auto;
+  padding: 0 1rem;
+  text-align: center;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  text-align: left;
+}
+
+.login-form input {
+  padding: 0.6em 0.8em;
+  border-radius: 8px;
+  border: 1px solid #444;
+  font-size: 1em;
+}
+
+.login-error {
+  color: #ff7b7b;
+}
+
+.login-switch {
+  margin-top: 1rem;
+}
+
+.account {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}

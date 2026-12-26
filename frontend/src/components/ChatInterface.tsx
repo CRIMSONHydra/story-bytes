@@ -29,11 +29,11 @@ export default function ChatInterface({ storyId, furthest, progressLoading, prog
   const [mode, setMode] = useState<ChatMode>('recall');
   const [choice, setChoice] = useState<Boundary | null>(null);
 
-  // Moving to another chapter/story drops the manual choice. Adjusted during render (not in an
-  // effect) so no frame is painted with the previous boundary.
-  const [position, setPosition] = useState({ storyId, currentChapter });
-  if (position.storyId !== storyId || position.currentChapter !== currentChapter) {
-    setPosition({ storyId, currentChapter });
+  // A manual choice lasts while the reader stays in the story. Adjusted during render (not in an
+  // effect) so no frame is painted with the previous story's boundary.
+  const [choiceStory, setChoiceStory] = useState(storyId);
+  if (choiceStory !== storyId) {
+    setChoiceStory(storyId);
     setChoice(null);
   }
 
