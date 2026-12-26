@@ -18,11 +18,11 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-import psycopg2
 from google import genai
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ingestion import db  # noqa: E402
 from ingestion.gemini import generate_text  # noqa: E402
 from ingestion.jsonl import emit_result  # noqa: E402
 from ingestion.models import GRAPH_MODEL  # noqa: E402
@@ -111,11 +111,7 @@ def extract_for_story(conn, client, story_id: str, max_chapter: int) -> dict:
 
 
 def _db():
-    return psycopg2.connect(
-        host=os.getenv("DB_HOST", "localhost"), port=os.getenv("DB_PORT", "5432"),
-        dbname=os.getenv("DB_NAME", "postgres"), user=os.getenv("DB_USER", "postgres"),
-        password=os.getenv("DB_PASSWORD", "postgres"),
-    )
+    return db.connect()
 
 
 def _max_chapter(cur, story_id: str) -> int:

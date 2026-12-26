@@ -15,9 +15,9 @@ import math
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Dict, Any, List, Optional
 
-import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 from google import genai
 from google.genai import types as genai_types
@@ -25,11 +25,16 @@ from dotenv import load_dotenv
 
 # IMAGE_MODEL is centralized in ingestion/models.py. Dual import supports the package run mode
 # (pytest / `python -m`) and the standalone CLI (`uv run python ingestion/enrich_images.py`).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root, for `ingestion.*`
+from ingestion.loader.assets import resolve_data_dir, story_dir  # noqa: E402
+
 try:
+    from . import db
     from .gemini import generate_json  # ingestion.enrich_images
     from .jsonl import emit_result
     from .models import IMAGE_MODEL
 except ImportError:  # pragma: no cover - standalone CLI
+    import db
     from gemini import generate_json
     from jsonl import emit_result
     from models import IMAGE_MODEL
@@ -52,12 +57,6 @@ def _format_duration(seconds: float) -> str:
     secs = seconds % 60
     return f"{minutes}m {secs:.0f}s"
 
-
-DB_HOST = os.getenv("DB_HOST", "localhost")
-DB_PORT = os.getenv("DB_PORT", "5432")
-DB_NAME = os.getenv("DB_NAME", "postgres")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "postgres")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
@@ -84,10 +83,7 @@ KNOWN CHARACTERS:
 
 
 def get_db_connection():
-    return psycopg2.connect(
-        host=DB_HOST, port=DB_PORT, dbname=DB_NAME,
-        user=DB_USER, password=DB_PASSWORD,
-    )
+    return db.connect()
 
 
 def get_story_characters(cursor, story_id: str) -> List[str]:
@@ -200,8 +196,9 @@ def enrich_image(
 
     # Include the image if we can find it on disk
     if image_path:
-        from pathlib import Path
         p = Path(image_path)
+        if story_id and image_path.startswith("assets/"):
+            p = story_dir(resolve_data_dir(), story_id) / image_path
         if not p.exists():
             for prefix in ("processed", "dataset"):
                 candidate = Path(prefix) / image_path

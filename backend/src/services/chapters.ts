@@ -136,8 +136,11 @@ export const appendChapter = async (
   try {
     await client.query('BEGIN');
     const chapterRow = await client.query<{ chapter_id: string; chapter_order: number }>(
-      `INSERT INTO chapters (story_id, chapter_order, title, aggregated_text, content_hash, is_front_matter)
-       VALUES ($1, (SELECT COALESCE(MAX(chapter_order), 0) + 1 FROM chapters WHERE story_id = $1), $2, $3, $4, $5)
+      // origin=append tells a later re-ingest of the source file to leave this chapter alone.
+      `INSERT INTO chapters (story_id, chapter_order, title, aggregated_text, content_hash, is_front_matter,
+                             metadata)
+       VALUES ($1, (SELECT COALESCE(MAX(chapter_order), 0) + 1 FROM chapters WHERE story_id = $1), $2, $3, $4, $5,
+               '{"origin":"append"}')
        RETURNING chapter_id, chapter_order`,
       [storyId, title, text, contentHash, isFrontMatter],
     );

@@ -18,13 +18,13 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-import psycopg2
 from google import genai
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # project root (for ingestion.*)
+from ingestion import db  # noqa: E402
 from ingestion.gemini import embed_documents  # noqa: E402
-from ingestion.load_to_db import split_into_chunks  # noqa: E402
+from ingestion.loader.chapters import split_into_chunks  # noqa: E402
 from ingestion.models import (  # noqa: E402
     EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, GUARD_MODEL,
 )
@@ -39,11 +39,7 @@ def emit(event: str, **fields) -> None:
 
 
 def _db():
-    return psycopg2.connect(
-        host=os.getenv("DB_HOST", "localhost"), port=os.getenv("DB_PORT", "5432"),
-        dbname=os.getenv("DB_NAME", "postgres"), user=os.getenv("DB_USER", "postgres"),
-        password=os.getenv("DB_PASSWORD", "postgres"),
-    )
+    return db.connect()
 
 
 def _chapters(cur, story_id: str) -> List[Tuple[int, str]]:

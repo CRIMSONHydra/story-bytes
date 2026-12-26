@@ -20,16 +20,17 @@ import os
 import sys
 import time
 
-import psycopg2
 from google import genai
 from dotenv import load_dotenv
 
 # Dual import: package run mode (`python -m`) and standalone CLI.
 try:
+    from . import db
     from .gemini import embed_documents
     from .jsonl import emit_result
     from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
 except ImportError:  # pragma: no cover - standalone CLI
+    import db
     from gemini import embed_documents
     from jsonl import emit_result
     from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
@@ -37,16 +38,11 @@ except ImportError:  # pragma: no cover - standalone CLI
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
 
-DB = dict(
-    host=os.getenv("DB_HOST", "localhost"), port=os.getenv("DB_PORT", "5433"),
-    dbname=os.getenv("DB_NAME", "postgres"), user=os.getenv("DB_USER", "postgres"),
-    password=os.getenv("DB_PASSWORD", "postgres"),
-)
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 
 def get_db_connection():
-    return psycopg2.connect(**DB)
+    return db.connect()
 
 
 def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, batch_size: int) -> dict:

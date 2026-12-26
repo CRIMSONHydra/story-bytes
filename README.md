@@ -165,9 +165,16 @@ the async job progress. Or run the pipeline steps directly under the locked proj
 
 ```bash
 uv run --project ingestion python ingestion/epub/extract_epub.py dataset/<book_folder> -o processed -v
-uv run --project ingestion python ingestion/load_to_db.py processed/<filename>.json --tag-images
+uv run --project ingestion python ingestion/load_to_db.py processed/<filename>.json \
+  --source-path dataset/<book_folder>/<book>.epub --tag-images
 uv run --project ingestion python ingestion/enrich_images.py --all
 ```
+
+The loader identifies a story by the hash of `--source-path`, so two files with the same name are two
+stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `data/`). `--mode diff`
+(default) writes only new or changed chapters and resumes missing embeddings; `replace` rewrites all;
+`append` only adds missing chapter orders. `--append-to-story <uuid>` adds a one-chapter file to the end
+of a story, and `--volume-number` / `--series-title` set series grouping.
 
 ## API Endpoints
 
@@ -213,6 +220,7 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ```bash
 pnpm test                                              # backend (152) + frontend (46) via pnpm -r
 uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests
+# set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both
 ```

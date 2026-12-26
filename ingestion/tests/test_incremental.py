@@ -1,6 +1,6 @@
 """Tests for the M11 incremental-ingest decision logic (content hashing + per-mode action)."""
 
-from ingestion.load_to_db import chapter_content_hash, decide_chapter_action
+from ingestion.loader.chapters import chapter_content_hash, decide_chapter_action
 
 
 def _chapter(title="Ch 1", text="hello world", blocks=None):
@@ -21,6 +21,16 @@ class TestChapterContentHash:
         c1 = _chapter(blocks=[{"type": "text", "text": "x"}])
         c2 = _chapter(blocks=[{"type": "text", "text": "x"}, {"type": "image", "src": "p.jpg"}])
         assert chapter_content_hash(c1) != chapter_content_hash(c2)
+
+
+    def test_changes_when_front_matter_flag_changes(self):
+        flagged = {**_chapter(), "is_front_matter": True}
+        assert chapter_content_hash(_chapter()) != chapter_content_hash(flagged)
+
+    def test_ignores_the_folder_part_of_an_image_path(self):
+        c1 = _chapter(blocks=[{"type": "image", "src": "a_images/abc.png"}])
+        c2 = _chapter(blocks=[{"type": "image", "src": "b_images/abc.png"}])
+        assert chapter_content_hash(c1) == chapter_content_hash(c2)
 
 
 class TestDecideChapterAction:

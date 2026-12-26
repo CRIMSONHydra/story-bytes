@@ -409,6 +409,12 @@ Phase 1 (Fix embeddings)
           +---> Phase 7+ (Improvement Plan — see docs/IMPROVEMENT_PLAN.md)
 ```
 
+## Audit remediation
+
+- [x] Loader: hash-based story identity, volume numbers, diff-by-default re-ingest, append-to-story,
+  story-scoped image store, resumable embedding (migration 1700000000011)
+- [ ] Serve images from the asset store (`DATA_DIR`)
+
 ## Key Decisions
 
 | Decision | Choice | Rationale |

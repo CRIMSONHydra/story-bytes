@@ -17,18 +17,19 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
-import psycopg2
 from google import genai
 from dotenv import load_dotenv
 
 # Allow running both as a module (uv run -m) and as a bare script.
 try:
+    from .. import db
     from . import prompts, writer
     from ..front_matter import is_front_matter
     from ..gemini import generate_json
     from ..jsonl import emit_result
 except ImportError:  # pragma: no cover - script execution fallback
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import db  # type: ignore
     from graph import prompts, writer  # type: ignore
     from front_matter import is_front_matter  # type: ignore
     from gemini import generate_json  # type: ignore
@@ -37,18 +38,13 @@ except ImportError:  # pragma: no cover - script execution fallback
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
 
-DB_HOST = os.getenv("DB_HOST", "localhost")
-DB_PORT = os.getenv("DB_PORT", "5433")
-DB_NAME = os.getenv("DB_NAME", "postgres")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "postgres")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 CALL_DELAY = 2.0
 MAX_CHUNK_CHARS = 30000
 
 def get_db_connection():
-    return psycopg2.connect(host=DB_HOST, port=DB_PORT, dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD)
+    return db.connect()
 
 
 def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> str:

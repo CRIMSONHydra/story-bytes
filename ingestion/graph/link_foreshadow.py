@@ -24,16 +24,17 @@ import sys
 import time
 from typing import Any, Dict, List, Optional
 
-import psycopg2
 from google import genai
 from dotenv import load_dotenv
 
 try:
+    from .. import db
     from . import prompts, writer, guard
     from ..gemini import generate_json
     from ..jsonl import emit_result
 except ImportError:  # pragma: no cover
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import db  # type: ignore
     from graph import prompts, writer, guard  # type: ignore
     from gemini import generate_json  # type: ignore
     from jsonl import emit_result  # type: ignore
@@ -41,11 +42,6 @@ except ImportError:  # pragma: no cover
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
 
-DB_HOST = os.getenv("DB_HOST", "localhost")
-DB_PORT = os.getenv("DB_PORT", "5433")
-DB_NAME = os.getenv("DB_NAME", "postgres")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "postgres")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 CALL_DELAY = 1.5
@@ -57,7 +53,7 @@ MIN_FORESHADOW_GAP = 2
 
 
 def get_db_connection():
-    return psycopg2.connect(host=DB_HOST, port=DB_PORT, dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD)
+    return db.connect()
 
 
 def format_beats(beats: List[Dict[str, Any]]) -> str:

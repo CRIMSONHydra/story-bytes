@@ -33,7 +33,9 @@ story-bytes/
 ├── ingestion/         # Python data pipelines
 │   ├── epub/              # EPUB extraction (extract_epub.py)
 │   ├── comic/             # CBZ/CBR extraction (extract_comic.py, ocr.py)
-│   ├── load_to_db.py      # Unified DB loader with embedding generation
+│   ├── load_to_db.py      # Loader CLI (--mode diff|replace|append, --append-to-story, --source-path)
+│   ├── loader/            # story identity, chapter sync, image store, resumable embedding
+│   ├── db.py              # Shared Postgres connect (port 5433 default)
 │   └── enrich_images.py   # Post-ingestion image enrichment with story context
 ├── db/                # PostgreSQL schema + migrations (pgvector)
 │   ├── schema.sql         # Full schema (13 tables)
@@ -94,7 +96,7 @@ pnpm --filter frontend <script>
 # the source of truth; `uv sync --locked` (Docker) installs it. requirements*.txt are legacy shims.
 uv run --project ingestion python ingestion/epub/extract_epub.py dataset/<folder> -o processed -v
 uv run --project ingestion python ingestion/comic/extract_comic.py <archive> -o processed -v --ocr
-uv run --project ingestion python ingestion/load_to_db.py processed/<file>.json [--tag-images]
+uv run --project ingestion python ingestion/load_to_db.py processed/<file>.json --source-path <file> [--tag-images]
 uv run --project ingestion python ingestion/enrich_images.py --all
 ```
 
@@ -118,7 +120,10 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   never be selected for a link whose payoff is ahead of the reader (see `docs/IMPROVEMENT_PLAN.md` §2.14).
 - Vector search uses HNSW indexes on `block_embeddings`, `asset_embeddings`, and `knowledge_embeddings`
 - Front-matter chapters (ToC, credits, etc.) are filtered from API responses
-- Ingest data: `uv run python ingestion/load_to_db.py processed/<file>.json`
+- Ingest data: `uv run python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
+  (story identity = `sha256:` of that file; images go to `$DATA_DIR/stories/<story_id>/assets/` and
+  `chapter_blocks.image_src` = `assets/<sha256>.<ext>`; asset `href` is unique per story; chapters carry
+  `metadata.origin` = `file`|`append`, and a diff re-ingest never removes non-`file` chapters)
 - Extract knowledge graph: `uv run python ingestion/graph/extract_graph.py --story-id <uuid>`
   then `uv run python ingestion/graph/link_foreshadow.py --story-id <uuid>`
 
@@ -165,6 +170,8 @@ GEMINI_API_KEY=...
 GOOGLE_SEARCH_API_KEY=...
 GOOGLE_CX=...
 ```
+
+Optional: `DATA_DIR` (asset store root, default `<project>/data`).
 
 Optional (M1): `ADMIN_TOKEN` (when set, `/api/admin/*` requires `Authorization: Bearer <token>`;
 unset ⇒ open with a boot warning), `LOG_LEVEL` (pino level, default `info`), `NODE_ENV`. Model

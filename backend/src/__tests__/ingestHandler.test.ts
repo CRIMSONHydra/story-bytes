@@ -4,6 +4,7 @@
  * failure marks the job failed and rethrows (so pg-boss can retry).
  */
 
+import { resolve } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/pythonRunner', () => ({ runPythonJson: vi.fn() }));
@@ -14,6 +15,8 @@ vi.mock('fs/promises', () => ({ unlink: vi.fn().mockResolvedValue(undefined), rm
 import { runIngestPipeline } from '../jobs/handlers/ingest';
 import { runPythonJson } from '../services/pythonRunner';
 import { setIngestStatus, recordJobEvent } from '../jobs/progress';
+import { env } from '../config/env';
+import { getDataDir, getProjectRoot } from '../services/paths';
 
 const data = { filePath: '/proj/processed/j/x.epub', workDir: '/proj/processed/j', filename: 'x.epub', ext: '.epub' };
 
@@ -33,6 +36,48 @@ describe('runIngestPipeline', () => {
     const events = vi.mocked(recordJobEvent).mock.calls.map((c) => c[1].event);
     expect(events).toContain('started');
     expect(events).toContain('completed');
+  });
+
+  it('gives the loader the uploaded file, the data dir and diff mode', async () => {
+    vi.mocked(runPythonJson).mockReset().mockResolvedValue({ result: null, events: [], stderrTail: '' });
+
+    await runIngestPipeline('j4', { ...data, seriesTitle: 'Saga' });
+
+    const loadArgs = vi.mocked(runPythonJson).mock.calls[1][1];
+    expect(loadArgs.slice(0, 2)).toEqual(['ingestion/load_to_db.py', resolve('/proj/processed/j', 'x.json')]);
+    const valueOf = (flag: string) => loadArgs[loadArgs.indexOf(flag) + 1];
+    expect(valueOf('--source-path')).toBe(data.filePath);
+    expect(valueOf('--data-dir')).toBe(getDataDir());
+    expect(valueOf('--mode')).toBe('diff');
+    expect(valueOf('--series-title')).toBe('Saga');
+    expect(loadArgs).toContain('--tag-images');
+  });
+
+  it('resolves DATA_DIR against the project root, defaulting to data/', () => {
+    const before = env.dataDir;
+    env.dataDir = undefined;
+    expect(getDataDir()).toBe(resolve(getProjectRoot(), 'data'));
+    env.dataDir = 'store';
+    expect(getDataDir()).toBe(resolve(getProjectRoot(), 'store'));
+    env.dataDir = '/var/lib/story-bytes';
+    expect(getDataDir()).toBe('/var/lib/story-bytes');
+    env.dataDir = before;
+  });
+
+  it('surfaces the loader warning on the completed event', async () => {
+    vi.mocked(recordJobEvent).mockClear();
+    vi.mocked(runPythonJson)
+      .mockReset()
+      .mockResolvedValueOnce({ result: null, events: [], stderrTail: '' })
+      .mockResolvedValueOnce({
+        result: { event: 'result', story_id: 's-1', message: '3 of 9 text blocks have no embedding' },
+        events: [], stderrTail: '',
+      });
+
+    await runIngestPipeline('j5', data);
+
+    const completed = vi.mocked(recordJobEvent).mock.calls.map((c) => c[1]).find((e) => e.event === 'completed');
+    expect(completed?.message).toBe('3 of 9 text blocks have no embedding');
   });
 
   it('rejects unsupported file types and marks the job failed', async () => {
