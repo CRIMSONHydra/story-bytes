@@ -71,10 +71,8 @@ You are analyzing an image from a story. You have:
 
 Based on ALL of this information, return a JSON object with:
 - "characters": Array of full character names identified in the image
-- "location": Specific location name from the story
-- "scene": Brief description of the scene
 
-If you can't determine a field with confidence, use null.
+If you can't identify anyone with confidence, use an empty array.
 Return ONLY valid JSON, no markdown formatting.
 
 SURROUNDING TEXT:
@@ -244,7 +242,10 @@ def enrich_image(
 
 def keep_supported_names(enriched: Dict[str, Any], known: List[str], context: str) -> int:
     """Drop the character names that neither the chapter-bounded list nor the surrounding text writes:
-    the model knows them from outside what the reader has read. Returns how many were dropped."""
+    the model knows them from outside what the reader has read. Free text cannot be checked that way, so
+    any location or scene it volunteers is dropped too. Returns how many names were dropped."""
+    for field in ("location", "scene"):
+        enriched.pop(field, None)
     raw = enriched.get("characters")
     names = raw if isinstance(raw, list) else ([raw] if raw else [])
     kept = [

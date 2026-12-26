@@ -1,6 +1,7 @@
 /**
  * Backfill pipeline (M-Backfill). Brings an EXISTING story up to the current feature set by running,
- * in dependency order, the graph extraction → foreshadow linking → appearance-fact extraction. This
+ * in dependency order, the graph extraction → foreshadow linking → appearance-fact extraction → image
+ * enrichment. This
  * is what populates the Graph, Recap threads, and Cast portraits for a story that was ingested before
  * those features existed (e.g. the seed dump). Progress is streamed to job_events; status on
  * ingest_jobs (reused as the generic job record so GET /api/jobs/:jobId works).
@@ -22,6 +23,8 @@ const STEPS: { stage: string; script: string; unit: string }[] = [
   { stage: 'graph', script: 'ingestion/graph/extract_graph.py', unit: 'chapter' },
   { stage: 'foreshadow', script: 'ingestion/graph/link_foreshadow.py', unit: 'link' },
   { stage: 'appearance', script: 'ingestion/graph/extract_appearance.py', unit: 'character' },
+  // Names the characters in images that have none yet, from the graph built above.
+  { stage: 'enrich', script: 'ingestion/enrich_images.py', unit: 'image' },
 ];
 
 export const runBackfillPipeline = async (
@@ -36,7 +39,7 @@ export const runBackfillPipeline = async (
   if (!(await setIngestStatus(jobId, 'active'))) return;
   // The three steps share one budget.
   const deadline = Date.now() + JOB_TIMEOUT_MS[QUEUE_BACKFILL];
-  await ev('started', 'graph', 'Backfilling graph → foreshadow → appearance');
+  await ev('started', 'graph', 'Backfilling graph → foreshadow → appearance → image enrichment');
 
   try {
     const shortfalls: string[] = [];
@@ -59,7 +62,7 @@ export const runBackfillPipeline = async (
       }
     }
     await setIngestStatus(jobId, 'completed', { storyId: data.storyId });
-    await ev('completed', 'appearance',
+    await ev('completed', 'enrich',
       shortfalls.length > 0 ? `Backfill completed with ${shortfalls.join(', ')}` : 'Backfill complete');
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

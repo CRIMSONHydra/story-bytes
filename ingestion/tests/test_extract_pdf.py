@@ -44,7 +44,8 @@ class TestSplitPages:
 
     @pytest.mark.parametrize("heading", [
         "Chapter 12", "CHAPTER XIV", "Part Two", "Chapter twenty: End", "Prologue",
-        "Epilogue - Home", "Interlude",
+        "Epilogue - Home", "Interlude", "Chapter Twenty-Nine", "Chapter Thirty", "Chapter Forty-Two",
+        "Chapter One Hundred",
     ])
     def test_heading_forms(self, heading):
         assert _titles([f"intro\n{heading}\nbody"]) == ["", heading]

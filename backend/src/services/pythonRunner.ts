@@ -159,9 +159,10 @@ export const runPythonJson = (
       const fail = (what: string) => reject(new Error(`Python process ${what}: ${stderrTail.slice(-500)}`));
       if (stopReason) fail(stopReason);
       // A script that says why it gave up is quoted as is; stderr is for the log.
-      else if (code !== 0 && result?.status === 'error' && typeof result.message === 'string') {
+      // The loader calls it `message`, the graph and enrichment scripts `error`.
+      else if (code !== 0 && result?.status === 'error' && typeof (result.message ?? result.error) === 'string') {
         logger.warn({ code, stderr: stderrTail.slice(-500) }, 'Python process reported an error');
-        reject(new Error(result.message));
+        reject(new Error(String(result.message ?? result.error)));
       } else if (code !== 0) fail(`exited ${code}`);
       else if (!result) fail('exited 0 without a result event');
       else resolve({ result, events, stderrTail });

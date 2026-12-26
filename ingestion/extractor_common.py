@@ -13,10 +13,12 @@ try:  # dual import: package (pytest / -m) vs standalone (ingestion/ on sys.path
 except ImportError:  # pragma: no cover - standalone CLI
     from jsonl import emit_result
 
-_NUMBER_WORDS = (
-    "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
-    "sixteen|seventeen|eighteen|nineteen|twenty"
-)
+_ONES = "one|two|three|four|five|six|seven|eight|nine"
+_TEENS = "ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen"
+_TENS = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+_BELOW_HUNDRED = rf"(?:(?:{_TENS})(?:[- ](?:{_ONES}))?|{_TEENS}|{_ONES})"
+# "Forty-Two", "One Hundred and Five": a missed heading merges chapters and widens the spoiler boundary.
+_NUMBER_WORDS = rf"(?:(?:(?:{_ONES})[- ])?hundred(?:[- ](?:and[- ])?{_BELOW_HUNDRED})?|{_BELOW_HUNDRED})"
 # Digits, a well-formed roman numeral (so "Part did..." is not one) or a number word.
 _NUMBER = rf"(?i:\d+|(?=[ivxlcdm])m{{0,3}}(?:cm|cd|d?c{{0,3}})(?:xc|xl|l?x{{0,3}})(?:ix|iv|v?i{{0,3}})(?<=[ivxlcdm])|{_NUMBER_WORDS})\b"
 # Heading words must be capitalised: wrapped prose starts lines with "part" and "chapter" too.
@@ -78,6 +80,7 @@ def _summarise(path: Path) -> dict:
         "chapter_breaks_detected": data["chapter_breaks_detected"],
         "volume_number_hint": data["volume_number_hint"],
         "images": len(images),
+        "skipped_pages": data.get("skipped_pages", 0),
     }
 
 

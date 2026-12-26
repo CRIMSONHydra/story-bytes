@@ -187,10 +187,14 @@ def build_chapter_data(
     source_names: List[str] = []
     ocr_texts: List[str] = []
 
+    skipped = 0
     for page_name, page_data in chapter_pages:
+        viewable = _viewable(page_data, page_name)
+        if viewable is None:
+            skipped += 1
+            continue
         source_names.append(page_name)
-
-        stored_data, stored_name = _viewable(page_data, page_name)
+        stored_data, stored_name = viewable
         # Image block
         content_blocks.append({
             "type": "image",
@@ -218,16 +222,22 @@ def build_chapter_data(
         "content": content_blocks,
         "text": aggregated_text,
         "raw_html": [],
+        "skipped_pages": skipped,
     }
 
 
-def _viewable(data: bytes, name: str) -> Tuple[bytes, str]:
-    """TIFF pages become PNG: browsers cannot show TIFF, and the image store does not take it."""
+def _viewable(data: bytes, name: str) -> Optional[Tuple[bytes, str]]:
+    """TIFF pages become PNG: browsers cannot show TIFF, and the image store does not take it.
+    None for a TIFF that cannot be read."""
     if PurePosixPath(name).suffix.lower() not in (".tif", ".tiff"):
         return data, name
     png = io.BytesIO()
-    with Image.open(io.BytesIO(data)) as page:
-        page.convert("RGB").save(png, format="PNG")
+    try:
+        with Image.open(io.BytesIO(data)) as page:
+            page.convert("RGB").save(png, format="PNG")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        logger.warning("Skipping unreadable page %s: %s", name, error)
+        return None
     return png.getvalue(), str(PurePosixPath(name).with_suffix(".png"))
 
 
@@ -315,6 +325,7 @@ def process_comic(
         "content_type": content_type,
         "chapter_breaks_detected": breaks_detected,
         "volume_number_hint": volume_hint(archive_path.stem),
+        "skipped_pages": sum(chapter.pop("skipped_pages") for chapter in chapters),
         "chapters": chapters,
     }
 

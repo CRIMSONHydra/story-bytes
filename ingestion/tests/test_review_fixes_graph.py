@@ -109,6 +109,12 @@ class TestEnrichedNames:
         assert enriched["characters"] == ["Aria", "Eris Boreas Greyrat", "Mira"]
         assert dropped == 2
 
+    def test_free_text_fields_are_not_kept(self):
+        enriched = {"characters": ["Aria"], "location": "The Demon Continent", "scene": "Paul dies"}
+        enrich.keep_supported_names(enriched, ["Aria"], "")
+        assert enriched == {"characters": ["Aria"]}
+        assert "location" not in enrich.ENRICHMENT_PROMPT and '"scene"' not in enrich.ENRICHMENT_PROMPT
+
     @pytest.mark.parametrize("raw, expected", [(None, []), ("Aria", ["Aria"]), ([], [])])
     def test_tolerates_an_odd_shape(self, raw, expected):
         enriched = {"characters": raw}
@@ -144,7 +150,7 @@ class TestEnrichmentRuns:
             enrich.enrich_story(story, MagicMock())
         with pg, pg.cursor() as cur:
             cur.execute("SELECT enriched_metadata FROM assets WHERE enriched_metadata <> '{}'")
-            assert cur.fetchall() == [({"characters": [], "scene": "s"},)]
+            assert cur.fetchall() == [({"characters": []},)]
 
     @pytest.mark.parametrize("replies, code", [([None, None], 1), ([None, {"scene": "s"}], None)])
     def test_exits_1_only_when_every_attempted_asset_failed(self, pg, monkeypatch, capsys, replies, code):

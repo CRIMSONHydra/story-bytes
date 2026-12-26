@@ -324,7 +324,8 @@ Renumbering or regrouping a volume (the `PATCH` above, which then answers `needs
 re-ingest with a different `--volume-number` / `--series-title`) and
 reordering or deleting chapters **drop** the series' links, so a name cannot merge two characters before
 the story reveals it. They show as separate characters until you run `--relink-series` or the backfill
-(`POST /api/admin/stories/:storyId/backfill`).
+(`POST /api/admin/stories/:storyId/backfill`). A backfill also names the characters in any image that has
+none yet (needed once after upgrading, which clears the earlier names).
 
 Known limitation: a returning character who is introduced by a description and only named later in a
 volume is not linked to their earlier self.

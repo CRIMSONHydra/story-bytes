@@ -15,7 +15,7 @@ from ingestion.comic.extract_comic import (
     parse_chapter_breaks,
     process_comic,
 )
-from ingestion.tests.helpers import make_cbz, result_event, run_script
+from ingestion.tests.helpers import PNG, make_cbz, result_event, run_script
 
 
 # ---------------------------------------------------------------------------
@@ -266,6 +266,18 @@ def test_tiff_pages_are_stored_as_png(tmp_path, name):
     assert block["archive_path"] == name and block["src"].endswith(".png")
     with Image.open(out / block["src"]) as stored:
         assert stored.format == "PNG"
+
+
+def test_an_unreadable_tiff_page_is_skipped_and_counted(tmp_path):
+    src = tmp_path / "book.cbz"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("1.tif", b"not a tiff")
+        archive.writestr("2.png", PNG)
+    data = json.loads(process_comic(src, tmp_path / "out").read_text())
+
+    assert data["skipped_pages"] == 1
+    assert _pages(data["chapters"][0]) == ["2.png"]
+    assert data["chapters"][0]["sources"] == ["2.png"] and "skipped_pages" not in data["chapters"][0]
 
 
 class TestComicCli:

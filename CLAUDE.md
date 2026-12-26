@@ -112,11 +112,11 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 637, frontend 205
+pnpm test                  # Unit suites (pnpm -r): backend 638, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
   pnpm --filter backend test:integration        # 228 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 713 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 720 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
@@ -151,7 +151,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 - Migrations run `1700000000000` to `1700000000020` (`db/migrations/`): `..._legacy_front_matter` (012) is a
   data-only backfill of `is_front_matter`; 013 series graph, 014 missing portraits, 015 job queue, 016 upload
   confirmation, 017 reading position, 018 accounts, 019 foreign-key indexes, 020
-  clears image enrichment so it is redone with the name filter.
+  clears image enrichment so it is redone with the name filter (a backfill restores it).
 - Knowledge-graph + foreshadowing tables (Improvement Plan M14): `kg_entities`, `kg_entity_aliases`,
   `kg_entity_states`, `kg_relationships`, `kg_events`, `kg_event_participants`, `kg_plot_threads`,
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
@@ -207,7 +207,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/jobs/:jobId` | Ingest job status + event stream |
 | GET/POST | `/api/admin/jobs`, `/api/admin/jobs/:jobId/cancel` | Recent ingest jobs; cancel |
 | GET/PATCH/DELETE | `/api/admin/stories`, `/api/admin/stories/:storyId` | Library admin; PATCH `{seriesTitle?, volumeNumber?}`. `volume_number` is the only series order; NULL is never a prior volume |
-| POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set (graph → foreshadow → appearance) |
+| POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set (graph → foreshadow → appearance → image enrichment) |
 | GET | `/api/admin/usage`, `/api/admin/traces/:traceId` | LLM token usage + read-time cost; one RAG trace |
 | GET/POST | `/api/stories/:id/cast`, `/entities/:entityId/image`, `/api/generated-images/:id` | Character cast + spoiler-safe image generation |
 | GET | `/api/stories/:id/graph`, `/entities`, `/threads`, `/api/entities/:id?storyId=` | Series-wide graph to `?upToChapter=N` of the story being read |
