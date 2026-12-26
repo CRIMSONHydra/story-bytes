@@ -1,25 +1,34 @@
-# Ingestion Pipelines (Python)
+# Ingestion pipelines (Python)
 
-This directory contains Python tooling used to transform source media into structured story data.
-
-Current modules:
-
-- `epub/` – EPUB parsing utilities (text + image extraction) built with `ebooklib`, `BeautifulSoup`, and friends.
-- `ocr/` – (planned) OCR pipelines for comic panels and images.
-- `embeddings/` – (planned) embedding generation and RAG preparation.
-
-## Environment
-
-- Python 3.14 managed via [`uv`](https://github.com/astral-sh/uv) (as per local dev environment).
-- Dependencies installed inside `.venv` (see project root instructions).
-
-## Running the EPUB extractor
+Turns books into searchable, chapter-versioned data. Python 3.14, managed by
+[`uv`](https://github.com/astral-sh/uv): `pyproject.toml` and `uv.lock` are the source of truth.
 
 ```bash
-uv run python ingestion/epub/extract_epub.py dataset/Jobless\\ reincarnation -o processed -v
+uv sync --locked --project ingestion
 ```
 
-Outputs JSON documents under `processed/` with chapter-aligned content blocks, images, and provenance metadata.
+The backend runs these scripts itself for uploads; the commands below are for running them by hand.
+
+| Step | Command (prefix `uv run --project ingestion python ingestion/`) |
+|------|------------------------------------------------------------------|
+| Extract EPUB | `epub/extract_epub.py dataset/<folder> -o processed -v` |
+| Extract comic | `comic/extract_comic.py <archive> -o processed -v --ocr` |
+| Extract TXT/MD, PDF | `extract_text.py`, `extract_pdf.py` (see `--help`) |
+| Load and embed | `load_to_db.py processed/<file>.json --source-path <original> [--tag-images]` |
+| Enrich images | `enrich_images.py --all` |
+| Knowledge graph | `graph/extract_graph.py --story-id <uuid>`, then `graph/link_foreshadow.py --story-id <uuid>` |
+| Relink series characters | `graph/extract_graph.py --story-id <uuid> --relink-series` (no model calls) |
+| Portrait appearance facts | `graph/extract_appearance.py` (see `--help`) |
+| Re-embed text | `backfill_embeddings.py --story-id <uuid>` or `--all` |
+
+## Layout
+
+- `loader/`: story identity (hash of the source file), chapter sync (`--mode diff|replace|append`), image
+  store, resumable embedding
+- `graph/`: extraction, evidence checks (`evidence.py`), cross-volume identity (`series.py`), foreshadowing
+- `external/`: fan-theory classification
+- `gemini.py`: every Gemini call (retries, `llm_usage` rows); `db.py`: Postgres connection;
+  `models.py`: model ids; `front_matter.py`: front-matter titles
 
 ## Extractor contract
 
@@ -30,18 +39,18 @@ Outputs JSON documents under `processed/` with chapter-aligned content blocks, i
 - image blocks: `src` is a file under `<out>/<stem>_images/`, relative to the output dir (null if the source
   image is missing); `archive_path` is the path inside the source archive.
 
-Chapter boundaries: EPUB follows the TOC (split at anchors; spine content ahead of the first entry joins the first
-chapter; no TOC means one chapter per spine document). Comics get one chapter per folder, unless
-`--chapter-breaks` is given. TXT/MD split on headings after a blank line.
-PDF splits on `Chapter N` / `Part N` / `Prologue` / `Epilogue` / `Interlude` lines anywhere on a page, ignoring
-running page headers.
+Chapter boundaries: EPUB follows the TOC (split at anchors; spine content ahead of the first entry joins the
+first chapter; no TOC means one chapter per spine document). Comics get one chapter per folder, unless
+`--chapter-breaks` is given. TXT/MD split on headings after a blank line. PDF splits on `Chapter N` /
+`Part N` / `Prologue` / `Epilogue` / `Interlude` lines anywhere on a page, ignoring running page headers.
 
-Every script the backend runs ends its stdout with one JSONL `{"event": "result", ...}` line and exits non-zero on
-failure.
+Every script the backend runs ends its stdout with one JSONL `{"event": "result", ...}` line and exits
+non-zero on failure.
 
-Future tasks will extend this pipeline to:
+## Tests
 
-- push extracted data into PostgreSQL (schema from `db/migrations/`);
-- perform OCR over panel images;
-- compute embeddings and cache them in pgvector / local vector store.
-
+```bash
+uv run --project ingestion python -m pytest ingestion/tests -q
+# set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway database)
+uvx ruff@0.17.8 check ingestion eval
+```

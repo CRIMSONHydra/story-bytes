@@ -1,6 +1,10 @@
 # Story Bytes — Improvement Plan & Execution Guide
 
-> **Status:** Draft plan, not yet started. **Audience:** the implementing agent (Opus) and the maintainer.
+> **Status (2026-12):** completed (M1-M19 + Recap + Backfill), then audited and remediated: see
+> [`AUDIT_2026-12-26.md`](AUDIT_2026-12-26.md) and the
+> [remediation plan](superpowers/plans/2026-12-26-audit-remediation.md). The text below is the plan as written;
+> where it differs from the code, `CLAUDE.md` and `README.md` describe the current system.
+> **Audience:** the implementing agent (Opus) and the maintainer.
 > **How this was produced:** six subsystem maps + six pillar designs (each web-verified) + three adversarial
 > critics (conflict/completeness/sequencing). The full detail lives in
 > [`docs/improvement-plan/pillar-designs-and-maps.md`](improvement-plan/pillar-designs-and-maps.md) — this file is the

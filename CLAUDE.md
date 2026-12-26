@@ -8,63 +8,88 @@ Story Bytes is a full-stack RAG (Retrieval-Augmented Generation) application for
 
 ```
 story-bytes/
-├── backend/           # Express 5 + TypeScript API
+├── backend/            # Express 5 + TypeScript API
 │   ├── src/
-│   │   ├── controllers/   # HTTP request handlers (chat, chapters, stories, summary, assets, progress)
-│   │   ├── services/      # Business logic (rag, llm, db, search)
-│   │   ├── db/            # PostgreSQL connection pool
-│   │   ├── config/        # Environment validation (Zod) — loads .env from project root
-│   │   ├── __tests__/     # Vitest test suites
-│   │   ├── app.ts         # Express app factory
-│   │   ├── routes.ts      # API route definitions
-│   │   └── server.ts      # Entry point with graceful shutdown
-│   ├── eslint.config.mjs  # Flat ESLint config
-│   ├── vitest.config.mts   # Test runner config
-│   └── tsconfig.json      # Strict TS (ES2022)
-├── frontend/          # React 19 + Vite SPA
-│   ├── src/
-│   │   ├── pages/         # Route-level components (StoryList, Reader)
-│   │   ├── components/    # Reusable UI (ChatInterface, ComicViewer)
-│   │   ├── App.tsx        # Root with React Router
-│   │   └── main.tsx       # React entry point
-│   ├── eslint.config.js   # Flat ESLint config
-│   ├── tsconfig.json      # References tsconfig.app.json + tsconfig.node.json
-│   └── vite.config.ts     # Vite build config
-├── ingestion/         # Python data pipelines
-│   ├── epub/              # EPUB extraction (extract_epub.py)
-│   ├── comic/             # CBZ/CBR extraction (extract_comic.py, ocr.py)
-│   ├── load_to_db.py      # Loader CLI (--mode diff|replace|append, --append-to-story, --source-path)
-│   ├── loader/            # story identity, chapter sync, image store, resumable embedding
-│   ├── db.py              # Shared Postgres connect (port 5433 default)
-│   └── enrich_images.py   # Post-ingestion image enrichment with story context
-├── db/                # PostgreSQL schema + migrations (pgvector)
-│   ├── schema.sql         # Full schema (reference; mirrors the migrations)
-│   └── migrations/        # node-pg-migrate raw SQL, idempotent
-├── docker/            # Container entrypoint (migrates at boot), nginx, supervisor
-├── scripts/           # check_schema_drift.sh, upgrade_pg_volume.sh, seed_demo.sh, wsl_setup.sh
-├── run.sh             # Start both dev servers with hot reload
-├── package.json       # Root pnpm workspace orchestrator
+│   │   ├── controllers/    # HTTP handlers, one file per resource
+│   │   ├── middleware/     # auth, adminAuth, identity, storyAccess, originGuard (host + cross-site
+│   │   │                   # guards), rateLimits, errors, params (shared parsers), upload
+│   │   ├── services/       # Business logic (see "Services" below)
+│   │   ├── jobs/           # pg-boss queue, handlers/ (ingest, ingestContinue, embedChapter,
+│   │   │                   # enrichStory, backfill, theorySubmit), timeouts, cancellation, shutdown,
+│   │   │                   # startWithRetry
+│   │   ├── scripts/        # migrate, claimLocal, smokeModels, modelTrial (+ trial/)
+│   │   ├── db/, config/, types/
+│   │   ├── __tests__/      # Unit tests (database and Gemini mocked)
+│   │   ├── __integration__/ # Real-Postgres tests (throwaway database)
+│   │   ├── app.ts, routes.ts, server.ts
+│   ├── eslint.config.mjs
+│   ├── vitest.config.mts
+│   ├── vitest.integration.config.mts
+│   └── tsconfig.json       # Strict TS
+├── frontend/           # React 19 + Vite SPA
+│   └── src/
+│       ├── pages/          # StoryList, Reader, ChatPage, AdminPage (+ admin/), ChapterManager,
+│       │                   # RecapPage, CastPage, GraphPage
+│       ├── components/     # ChatInterface (+ chat/), ComicViewer, StoryGraph, EntityPanel,
+│       │                   # ProfilePicker, ReadingPosition, TheorySubmit, auth/
+│       ├── api/            # One module per resource; every request goes through client.ts
+│       └── hooks/
+├── ingestion/          # Python pipelines
+│   ├── epub/, comic/       # EPUB and CBZ/CBR extraction (+ OCR)
+│   ├── extract_text.py, extract_pdf.py, extractor_common.py, front_matter.py
+│   ├── load_to_db.py       # Loader CLI (--mode diff|replace|append, --append-to-story, --source-path)
+│   ├── loader/             # story identity, chapter sync, image store, resumable embedding
+│   ├── graph/              # extraction, foreshadow linking, appearance facts, series.py, evidence.py
+│   ├── external/           # fan-theory classification
+│   ├── gemini.py           # every ingestion Gemini call (retry, usage rows)
+│   ├── db.py, models.py, jsonl.py, enrich_images.py, backfill_embeddings.py
+│   └── tests/
+├── eval/               # Spoiler-leak and helpfulness harness (manual, live API; see eval/README.md)
+├── db/
+│   ├── schema.sql          # Full schema (reference; mirrors the migrations)
+│   └── migrations/         # node-pg-migrate raw SQL, idempotent
+├── docker/             # Container entrypoint (migrates at boot), nginx, supervisor
+├── scripts/            # check_schema_drift.sh, upgrade_pg_volume.sh, seed_demo.sh
+├── build.sh            # Docker images (or `--dev`: install + compile)
+├── run.sh              # Docker Compose stack (or `--dev`: both dev servers with hot reload)
 └── pnpm-workspace.yaml
 ```
+
+### Services (`backend/src/services/`)
+
+- **RAG:** `rag.ts`, `retrieval.ts` (all vector/keyword/image searches), `fusion.ts`, `contextBuilder.ts`,
+  `promptBuilder.ts`, `generator.ts`, `rewrite.ts`, `llm.ts`, `answerGuard.ts` (future-entity guard)
+- **Spoiler scope:** `spoilerScope.ts` (boundary + `listSeriesVolumes`), `progress.ts`
+- **Graph:** `graph.ts`, `seriesGraph.ts`, `seriesNodes.ts` (one node per character), `seriesLinks.ts`,
+  `seriesNarrative.ts`, `recap.ts`, `canon.ts`, `imageGen.ts`, `generatedStore.ts`
+- **Library and ingest:** `chapters.ts`, `chapterRemap.ts`, `chapterOrder.ts`, `chapterAppend.ts`,
+  `appendSubmit.ts`, `ingestSubmit.ts`, `ingestConfirm.ts`, `pendingUploads.ts`, `pythonRunner.ts`,
+  `storyBusy.ts`, `storyLock.ts`, `assetStore.ts`, `theories.ts`
+- **Accounts:** `accounts.ts`, `sessions.ts`, `passwords.ts`, `claimLocal.ts`, `libraryScope.ts`,
+  `requestContext.ts`, `users.ts`
+- **Operations:** `usage.ts`, `pricing.ts`, `tokens.ts`, `logger.ts`, `migrate.ts`, `paths.ts`
 
 ## Tech Stack
 
 - **Package manager:** pnpm 12 (monorepo workspaces; overrides/build allow-list live in `pnpm-workspace.yaml`)
-- **Backend:** Express 5, TypeScript 6.0 (capped by typescript-eslint), Node.js 26 (`.nvmrc`), Zod validation, pino logging, express-rate-limit, pg-boss (async jobs)
+- **Backend:** Express 5, TypeScript 6.0 (capped by typescript-eslint), Node.js 26 (`.nvmrc`), Zod validation,
+  pino logging, express-rate-limit, pg-boss (async jobs), argon2 password hashes
 - **Frontend:** React 19, TypeScript 6.0, Vite 8, React Router 7
 - **Database:** PostgreSQL 18+ on port 5433, with pgvector 0.8+ (HNSW cosine similarity); Docker/CI run
   `pgvector/pgvector:1.0.0-pg19` (the local dev cluster is upgraded separately)
 - **LLM:** Google Gemini via @google/genai 3.x SDK — `gemini-3.8-flash` (main), `gemini-3.5-flash-lite`
   (lite, minimal thinking), `gemini-nano-banana-3` (image generation). Graph extraction: `gemini-4-helium`,
-  chosen from `docs/model-trial-2026-12.md` (`GEMINI_GRAPH_MODEL`; unpriced in usage reports). Model IDs centralized in
-  `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
-  `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`
-  (results: `docs/model-trial-2026-12.md`).
+  chosen from `docs/model-trial-2026-12.md` (`GEMINI_GRAPH_MODEL`; unpriced in usage reports). Model IDs
+  centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
+  `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend, 589 tests) · Vitest + React Testing Library + jsdom (frontend, 112 tests)
-- **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)
+- **Testing:** Vitest 5 + Supertest (backend: 609 unit, 220 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 189) · pytest (ingestion and eval: 597)
+- **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
+  react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
-- **Ingestion:** Python 3.14+ (psycopg2, google-genai, ebooklib, BeautifulSoup4, rarfile, pytesseract, Pillow)
+- **Ingestion:** Python 3.14, uv 0.14 (psycopg2, google-genai, ebooklib, BeautifulSoup4, pdfplumber,
+  rarfile, pytesseract, Pillow)
 - **Image serving:** asset store `<DATA_DIR>/stories/<id>/` (portraits in `<DATA_DIR>/generated/`); JSZip for
   legacy EPUB archives (`stories.epub_path`)
 
@@ -73,29 +98,32 @@ story-bytes/
 ```bash
 # Install
 pnpm install
+uv sync --locked --project ingestion   # Python environment (pyproject.toml + uv.lock)
 
-# Development (both servers)
-./run.sh                   # Starts backend + frontend with hot reload
-
-# Development (individual)
+# Run
+./run.sh                   # Docker Compose stack on http://localhost
+./run.sh --dev             # Backend + frontend dev servers with hot reload
 pnpm dev:backend           # tsx watch (http://localhost:5001)
 pnpm dev:frontend          # Vite dev server (http://localhost:5173)
 
-# Build
+# Build and lint
 pnpm build                 # Build backend + frontend
-
-# Lint
 pnpm lint                  # Lint backend + frontend
+uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Run backend + frontend suites (pnpm -r): backend 589, frontend 112
+pnpm test                  # Unit suites (pnpm -r): backend 609, frontend 189
+TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
+  pnpm --filter backend test:integration        # 220 tests; creates and drops its own database
+TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 597 tests
+scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
 pnpm --filter backend <script>
 pnpm --filter frontend <script>
 
-# Python ingestion — run under the locked project env (M3). ingestion/pyproject.toml + uv.lock are
-# the source of truth; `uv sync --locked` (Docker) installs it. requirements*.txt are legacy shims.
+# Python ingestion — run under the locked project env
 uv run --project ingestion python ingestion/epub/extract_epub.py dataset/<folder> -o processed -v
 uv run --project ingestion python ingestion/comic/extract_comic.py <archive> -o processed -v --ocr
 uv run --project ingestion python ingestion/load_to_db.py processed/<file>.json --source-path <file> [--tag-images]
@@ -110,14 +138,19 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   be safe to replay over a `schema.sql` database: guard DDL, and run destructive statements or backfills
   only when the old shape is present. **Migrations are managed by
   `node-pg-migrate`** with timestamp-named raw-SQL files in `db/migrations/` (see `docs/IMPROVEMENT_PLAN.md` §2.1).
-  Legacy numbered migrations 001-007 are archived in `db/legacy-migrations/`. Run migrations:
+  Legacy numbered migrations 001-007 are in git history only. Run migrations (the server also runs them
+  at boot in Docker):
   `cd backend && DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres pnpm migrate:up`
 - Core content tables: `stories`, `chapters`, `chapter_blocks`, `chapter_sources`, `assets`, `chapter_embeddings`,
   `block_embeddings`, `asset_embeddings`, `annotations`, `external_knowledge`, `knowledge_embeddings`,
   `chapter_summaries`, `reading_progress`
 - Platform tables (M4–M6): `users` (profiles; FK on `reading_progress`/`annotations`), `ingest_jobs` +
   `job_events` (async ingestion; pg-boss owns its own `pgboss.*` schema), `llm_usage` (token accounting).
-  Latest migrations: `..._users`, `..._jobs`, `..._llm_usage`, `..._series_graph`.
+  Accounts: `accounts`, `sessions`, `image_generation_account_days`. Also `knowledge_documents`,
+  `theory_submissions`, `rag_traces`, `entity_appearance_facts`, `generated_images`, `image_generation_days`.
+- Migrations run `1700000000000` to `1700000000019` (`db/migrations/`): `..._legacy_front_matter` (012) is a
+  data-only backfill of `is_front_matter`; 013 series graph, 014 missing portraits, 015 job queue, 016 upload
+  confirmation, 017 reading position, 018 accounts, 019 foreign-key indexes.
 - Knowledge-graph + foreshadowing tables (Improvement Plan M14): `kg_entities`, `kg_entity_aliases`,
   `kg_entity_states`, `kg_relationships`, `kg_events`, `kg_event_participants`, `kg_plot_threads`,
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
@@ -139,22 +172,24 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 - Renumbering/deleting chapters must go through `services/chapterRemap.ts`: it moves or removes every
   chapter-numbered column and drops cached summaries/portraits. **Add any new chapter-numbered column there.**
 - Front-matter chapters (ToC, credits, etc.) are filtered from API responses
-- Ingest data: `uv run python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
+- Ingest data: `uv run --project ingestion python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
   (story identity = `sha256:` of that file; images go to `$DATA_DIR/stories/<story_id>/assets/` and
   `chapter_blocks.image_src` = `assets/<sha256>.<ext>`; asset `href` is unique per story; chapters carry
   `metadata.origin` = `file`|`append`, and a diff re-ingest never removes non-`file` chapters)
-- Extract knowledge graph: `uv run python ingestion/graph/extract_graph.py --story-id <uuid>`
-  then `uv run python ingestion/graph/link_foreshadow.py --story-id <uuid>`
+- Extract knowledge graph: `uv run --project ingestion python ingestion/graph/extract_graph.py --story-id <uuid>`
+  then `... ingestion/graph/link_foreshadow.py --story-id <uuid>`
 
 ## API Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/health` | Health check (includes DB status) |
-| GET | `/api/stories` | List all stories |
-| GET | `/api/stories/:id` | Get story by ID |
+| POST/GET | `/api/auth/signup`, `/login`, `/logout`, `/me`, `/config` | Accounts (the only API routes open without a session) |
+| GET | `/api/stories`, `/api/stories/:id` | List / get stories |
 | GET | `/api/stories/:storyId/chapters` | Get chapters (front-matter filtered) |
 | GET | `/api/chapters/:id` | Get chapter with content blocks |
+| GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management |
+| POST | `/api/stories/:id/chapters` (+ `/estimate`, `/reorder`) | Paste-append (**202** `{chapterId, order, blocks, jobId}`; embedding is queued, retries return the same chapter), cost estimate, reorder |
 | POST | `/api/chat` | RAG Q&A (modes: recall, foreshadowing, theory) |
 | POST | `/api/stories/:storyId/summarize` | Chapter-aware summarization |
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap; `?upToChapter=N&foreshadow=1` (opt-in spoiler-safe foreshadowing emphasis) |
@@ -162,21 +197,21 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/stories/:storyId/image?path=...` | Serve a story image (asset store, else legacy EPUB) |
 | GET | `/api/stories/:storyId/progress` | Reading position: `currentChapterOrder`, `furthestChapterOrder`, their titles, `updatedAt` (all null if none recorded); unknown story 404 |
 | PUT | `/api/stories/:storyId/progress` | `{chapterOrder}` moves current, only raises furthest; `{furthestChapterOrder}` sets furthest (may lower) |
-| GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |
-| GET/POST | `/api/users`, `/api/users/:id` | Profiles CRUD (M4); `x-user-id` header selects the active profile |
-| POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter), `title` |
+| GET | `/api/stories/:storyId/series-chapters`, `/api/series` | Cross-volume chapter list for the spoiler selector; series titles |
+| GET/POST/PUT/DELETE | `/api/users`, `/api/users/:id` | Reader profiles; the `x-user-id` header selects the active one |
+| POST | `/api/admin/ingest` | Async ingest → **202 {jobId}**. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter), `title` |
 | POST | `/api/admin/jobs/:jobId/confirm` | Answer for a break-less upload: `{as:'chapter', storyId, title?}` or `{as:'volume', seriesTitle?, volumeNumber?}` → 202 |
-| GET | `/api/jobs/:jobId` | Ingest job status + event stream (M5) |
-| GET | `/api/admin/jobs` | Recent ingest jobs (admin) · `POST /api/admin/jobs/:jobId/cancel` |
-| PATCH | `/api/admin/stories/:storyId` | Set `{seriesTitle?, volumeNumber?}` (admin). `volume_number` is the only series order; NULL is never a prior volume (`listSeriesVolumes` in `services/spoilerScope.ts`) |
-| GET | `/api/admin/usage` | LLM token usage + read-time cost (M6, admin) |
-| GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management (M13); paste-append `POST /api/stories/:id/chapters` (**202** `{chapterId, order, blocks, jobId}`; embedding is queued, retries return the same chapter) + `/estimate` |
-| GET/POST | `/api/stories/:id/cast`, `/entities/:id/image`, `/generated-images/:id` | Character cast + spoiler-safe image generation (M17) |
+| GET | `/api/jobs/:jobId` | Ingest job status + event stream |
+| GET/POST | `/api/admin/jobs`, `/api/admin/jobs/:jobId/cancel` | Recent ingest jobs; cancel |
+| GET/PATCH/DELETE | `/api/admin/stories`, `/api/admin/stories/:storyId` | Library admin; PATCH `{seriesTitle?, volumeNumber?}`. `volume_number` is the only series order; NULL is never a prior volume |
+| POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set (graph → foreshadow → appearance) |
+| GET | `/api/admin/usage`, `/api/admin/traces/:traceId` | LLM token usage + read-time cost; one RAG trace |
+| GET/POST | `/api/stories/:id/cast`, `/entities/:entityId/image`, `/api/generated-images/:id` | Character cast + spoiler-safe image generation |
 | GET | `/api/stories/:id/graph`, `/entities`, `/threads`, `/api/entities/:id?storyId=` | Series-wide graph to `?upToChapter=N` of the story being read |
-| GET/POST | `/api/stories/:id/theories`, `/api/theories/:id` | Fan-theory submit (async, spoiler-classified) + poll (M19) |
-| POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set — graph→foreshadow→appearance (M-Backfill) |
+| GET/POST | `/api/stories/:id/theories`, `/api/theories/:id` | Fan-theory submit (async, spoiler-classified) + poll |
 
-Admin routes (`/api/admin/*`) require `Authorization: Bearer $ADMIN_TOKEN` when `ADMIN_TOKEN` is set.
+Admin routes (`/api/admin/*`): in `local` mode they require `Authorization: Bearer $ADMIN_TOKEN` when it is
+set; in `accounts` mode they act on the caller's own library.
 
 ## Environment Variables
 
@@ -191,7 +226,10 @@ DB_NAME=postgres
 GEMINI_API_KEY=...
 ```
 
-Optional: `DATA_DIR` (asset store root, default `<project>/data`).
+Optional: `DATA_DIR` (asset store root, default `<project>/data`), `DATABASE_URL` (backend only),
+`PORT`, `AUTH_MODE`, `SIGNUP_ENABLED`, `COOKIE_SECURE`, `ALLOWED_HOSTS`, `TRUST_PROXY`,
+`IMAGE_GEN_ENABLED`, `IMAGE_GEN_DAILY_CAP`, `GEMINI_IMAGE_MODEL`, `RAG_SIM_FLOOR`, `RAG_CONTEXT_BUDGET`,
+and for Docker `BIND_ADDRESS`, `APP_UID`, `APP_GID`.
 
 Optional (M1): `ADMIN_TOKEN` (when set, `/api/admin/*` requires `Authorization: Bearer <token>`;
 unset ⇒ open with a boot warning), `HOST` (listen address, default `127.0.0.1`), `CORS_ORIGINS`

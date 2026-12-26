@@ -103,7 +103,7 @@ jobs:
         run: uv sync --locked --project ingestion
 
       - name: Python lint
-        run: uvx ruff@0.17.8 check ingestion eval db
+        run: uvx ruff@0.17.8 check ingestion eval
 
       - name: Python tests
         run: uv run --project ingestion python -m pytest ingestion/tests/ -v
