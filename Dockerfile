@@ -28,9 +28,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Pinned uv, on the system path so the unprivileged user can run it.
 COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /usr/local/bin/
 # The interpreter and environment are built once, here. At run time uv must not sync (the files are
-# read-only to the app user) and only needs a writable cache.
-ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python \
-    UV_CACHE_DIR=/tmp/uv-cache
+# read-only to the app user); its cache goes under the running user's home.
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python
 # Node 25+ no longer bundles corepack; pnpm's version comes from package.json#packageManager.
 RUN npm install -g corepack@0.37.0 && corepack enable
 WORKDIR /app
@@ -52,7 +51,7 @@ COPY db/ db/
 COPY ingestion/ ingestion/
 # Install the pinned, production-only ingestion env from the committed lockfile (M3, F6). Scripts run
 # via `uv run --project ingestion python ...` (see backend pythonRunner) against this synced env.
-RUN uv sync --locked --no-dev --project ingestion && rm -rf /tmp/uv-cache
+RUN uv sync --locked --no-dev --project ingestion && uv cache clean
 ENV UV_NO_SYNC=1 UV_NO_DEV=1
 
 # The backend runs as `app` (uid 1000 unless APP_UID says otherwise, see docker/start.sh). The node
