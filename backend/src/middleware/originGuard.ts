@@ -1,6 +1,7 @@
 /**
- * Request-origin guards. The API has no user authentication (and admin routes are open without
- * ADMIN_TOKEN), so a web page the owner merely visits must not be able to drive it.
+ * Request-origin guards. In local mode the API has no sign-in (and admin routes are open without
+ * ADMIN_TOKEN), and in accounts mode the browser sends the session cookie by itself; either way a web
+ * page the owner merely visits must not be able to drive it.
  *   - `hostGuard` refuses unknown Host headers, which defeats DNS rebinding.
  *   - `originGuard` refuses cross-site writes. CORS alone does not: a form post needs no preflight.
  *   - `costlyGetGuard` does the same for GETs that spend model tokens (an `<img src>` can fire one).

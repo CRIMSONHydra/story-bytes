@@ -11,12 +11,16 @@ import { ApiError, asyncHandler, fromZod } from '../middleware/errors';
 import { assertStoryAccess } from '../middleware/storyAccess';
 import { logger } from '../services/logger';
 
+/** Caps on model input; the frontend mirrors them. */
+const MAX_QUERY_CHARS = 4000;
+const MAX_HISTORY_CHARS = 8000;
+
 /**
  * Request body schema for chat endpoint.
  * Supports optional mode parameter for foreshadowing/theory queries.
  */
 const chatRequestSchema = z.object({
-  query: z.string().min(1),
+  query: z.string().min(1).max(MAX_QUERY_CHARS),
   // Required: there is no story-less chat, which would have no spoiler boundary.
   storyId: z.string().uuid(),
   currentChapter: z.number().int().min(0).optional(),
@@ -24,7 +28,7 @@ const chatRequestSchema = z.object({
   // Prior turns (M10) — used to rewrite follow-ups into a standalone query. Bounded to keep the
   // rewrite prompt small; only role + content are accepted.
   history: z
-    .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string() }))
+    .array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(MAX_HISTORY_CHARS) }))
     .max(20)
     .optional(),
 });

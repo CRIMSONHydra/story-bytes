@@ -44,7 +44,8 @@ describe('identity middleware', () => {
     mockExists.mockResolvedValueOnce(false);
     const res = await request(app()).get('/echo').set('x-user-id', KNOWN);
     expect(res.status).toBe(404);
-    expect(res.body.error.code).toBe('NOT_FOUND');
+    expect(res.body.error.code).toBe('UNKNOWN_PROFILE');
+    expect(res.body.error.message).toBe('Unknown user profile');
   });
 
   it('known x-user-id passes through with req.userId set', async () => {

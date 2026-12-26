@@ -12,10 +12,14 @@ import { z } from 'zod';
 import { resolveSpoilerScope, DEFAULT_USER_ID } from '../services/spoilerScope';
 import { buildRecap } from '../services/recap';
 import { asyncHandler, fromZod } from '../middleware/errors';
-import { parseUuidParam } from '../middleware/params';
+import { boundarySchema, parseUuidParam } from '../middleware/params';
 
 const querySchema = z.object({
-  upToChapter: z.coerce.number().int().min(0).optional(),
+  // Empty is "not chosen": the reader's furthest chapter is used, not chapter 0.
+  upToChapter: z.preprocess(
+    (value) => (typeof value === 'string' && !value.trim() ? undefined : value),
+    boundarySchema.optional(),
+  ),
   foreshadow: z.enum(['0', '1', 'true', 'false']).optional(),
 });
 

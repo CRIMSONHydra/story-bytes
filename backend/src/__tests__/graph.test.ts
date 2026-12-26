@@ -211,6 +211,20 @@ describe('series view — visibility and collapse', () => {
     expect((await linkGraph('Daddy issues', SCOPE)).entities).toEqual([]);
   });
 
+  it('linkGraph keeps the newest relationships when over the limit, and names both ends by id', async () => {
+    serve({
+      kg_entities: PAUL,
+      kg_relationships: [
+        edgeRow('old', 'v1', 'p1', 'z', { rel_type: 'met', since_chapter: 1 }),
+        edgeRow('new', 'v2', 'p2', 'z', { rel_type: 'married', since_chapter: 2 }),
+      ],
+    });
+    const linked = await linkGraph('What did Dad do?', SCOPE, 6, 1);
+    expect(linked.edges.map((e) => e.relType)).toEqual(['married']);
+    expect(linked.edges[0].sourceId).toBe(linked.entities[0].entityId);
+    expect(linked.edges[0].targetId).toBe('z');
+  });
+
   it('storyHasGraph looks across the visible volumes', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 1 } as never);
     expect(await storyHasGraph(SCOPE)).toBe(true);

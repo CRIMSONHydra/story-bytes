@@ -79,13 +79,28 @@ describe.skipIf(!hasDb)('retrieval (real Postgres)', () => {
       expect(semantic.map((b) => b.chapter_order).sort()).toEqual([1, 2]);
       expect(keyword).toEqual([]);
       expect(texts.map((t) => t.chapter_order)).toEqual([1, 2]);
-      await expect(retrieval.getImagesFromChapters([0], storyId, 5)).resolves.toEqual([]);
+      await expect(retrieval.getImagesFromChapters([{ storyId, chapterOrder: 0 }], { storyId, priorVolumeIds: [], maxChapterOrder: 5 })).resolves.toEqual([]);
     });
 
     it('lists a chapter whose title merely contains a front-matter word', async () => {
       const chapters = await db.getChaptersByStoryId(storyId);
       expect(chapters.map((c: { title: string }) => c.title)).toEqual(['The Discovery', 'Chapter 2']);
     });
+  });
+
+  it('looks up matched chapters in the volume they came from', async () => {
+    const first = await newStory('Vol one');
+    const second = await newStory('Vol two');
+    await insertChapter(pool, first, 3, { title: 'One three', text: 'a', imageSrc: 'one.jpg' });
+    await insertChapter(pool, second, 3, { title: 'Two three', text: 'b', imageSrc: 'two.jpg' });
+    const scope = { storyId: second, priorVolumeIds: [first], maxChapterOrder: 3 };
+
+    const found = await retrieval.getImagesFromChapters([{ storyId: first, chapterOrder: 3 }], scope);
+    expect(found.map((i) => [i.story_id, i.image_src])).toEqual([[first, 'one.jpg']]);
+    // The current volume stays gated by the boundary.
+    await expect(retrieval.getImagesFromChapters(
+      [{ storyId: second, chapterOrder: 3 }], { ...scope, maxChapterOrder: 2 },
+    )).resolves.toEqual([]);
   });
 
   describe('images', () => {

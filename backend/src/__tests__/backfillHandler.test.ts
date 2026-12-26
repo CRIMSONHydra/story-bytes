@@ -38,6 +38,21 @@ describe('runBackfillPipeline', () => {
     expect(events).toContain('completed');
   });
 
+  it('completes but says what failed when a step only partly worked', async () => {
+    vi.mocked(runPythonJson)
+      .mockResolvedValueOnce({ result: { event: 'result', failed: 2 }, events: [], stderrTail: '' })
+      .mockResolvedValueOnce({ result: { event: 'result' }, events: [], stderrTail: '' })
+      .mockResolvedValueOnce({ result: { event: 'result', failed: 1 }, events: [], stderrTail: '' });
+    await runBackfillPipeline('job-p', { storyId: 's1' });
+
+    expect(setIngestStatus).toHaveBeenCalledWith('job-p', 'completed', { storyId: 's1' });
+    const events = vi.mocked(recordJobEvent).mock.calls.map((c) => c[1]);
+    expect(events.filter((e) => e.event === 'partial').map((e) => e.stage)).toEqual(['graph', 'appearance']);
+    expect(events.at(-1)).toMatchObject({
+      event: 'completed', message: 'Backfill completed with 2 failed chapters, 1 failed character',
+    });
+  });
+
   it('marks the job failed and rethrows when a step fails', async () => {
     vi.mocked(runPythonJson).mockRejectedValueOnce(new Error('extract boom'));
     await expect(runBackfillPipeline('job-2', { storyId: 's1' })).rejects.toThrow('extract boom');

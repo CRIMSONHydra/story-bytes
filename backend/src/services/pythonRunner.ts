@@ -158,7 +158,11 @@ export const runPythonJson = (
       if (stdoutBuffer.trim()) handleLine(stdoutBuffer); // flush any tail without a trailing newline
       const fail = (what: string) => reject(new Error(`Python process ${what}: ${stderrTail.slice(-500)}`));
       if (stopReason) fail(stopReason);
-      else if (code !== 0) fail(`exited ${code}`);
+      // A script that says why it gave up is quoted as is; stderr is for the log.
+      else if (code !== 0 && result?.status === 'error' && typeof result.message === 'string') {
+        logger.warn({ code, stderr: stderrTail.slice(-500) }, 'Python process reported an error');
+        reject(new Error(result.message));
+      } else if (code !== 0) fail(`exited ${code}`);
       else if (!result) fail('exited 0 without a result event');
       else resolve({ result, events, stderrTail });
     });

@@ -373,6 +373,44 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
     });
   });
 
+  describe('flagging front matter', () => {
+    const flag = (isFrontMatter: boolean) =>
+      request(app).patch(`/api/chapters/${chapters[5]}`).send({ isFrontMatter }).expect(200);
+
+    it('drops everything extracted from the chapter', async () => {
+      await seedDerived();
+      await addLink(1, 5, 'touches');
+      await addLink(1, 3, 'untouched');
+      // A later chapter also establishes the entity, so it moves there instead of going.
+      await insertRow(pool, 'kg_evidence', 'evidence_id', {
+        story_id: storyId, subject_type: 'entity', subject_id: entity, chapter_order: 6,
+      });
+
+      await flag(true);
+
+      for (const table of ['kg_events', 'kg_thread_beats']) {
+        expect(await numbers(`SELECT COUNT(*)::int AS n FROM ${table}`)).toEqual([0]);
+      }
+      expect(await numbers('SELECT chapter_order AS n FROM kg_entity_states')).toEqual([2]);
+      expect(await numbers('SELECT chapter_order AS n FROM entity_appearance_facts')).toEqual([2]);
+      expect(await numbers('SELECT chapter_order AS n FROM kg_extraction_runs WHERE story_id = $1')).toEqual([2]);
+      expect(await numbers('SELECT chapter_order AS n FROM kg_evidence WHERE story_id = $1')).toEqual([6]);
+      expect(await numbers('SELECT first_chapter_order AS n FROM kg_entities WHERE entity_id = $1', [entity]))
+        .toEqual([6]);
+      expect(await rowsOf('SELECT setup_summary AS s FROM kg_foreshadow_links WHERE story_id = $1'))
+        .toEqual([{ s: 'untouched' }]);
+      expect(await numbers('SELECT COUNT(*)::int AS n FROM generated_images')).toEqual([0]);
+      expect(await count('chapter_summaries')).toBe(0);
+    });
+
+    it('leaves the graph alone when unflagging', async () => {
+      await pool.query('UPDATE chapters SET is_front_matter = true WHERE chapter_id = $1', [chapters[5]]);
+      await seedDerived();
+      await flag(false);
+      expect(await numbers('SELECT chapter_order AS n FROM kg_events')).toEqual([5]);
+    });
+  });
+
   describe('delete', () => {
     it('removes what the chapter contributed and keeps what later chapters re-established', async () => {
       await seedDerived();

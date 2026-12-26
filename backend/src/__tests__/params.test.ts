@@ -19,11 +19,11 @@ describe('parseUuidParam', () => {
 });
 
 describe('parseBoundary', () => {
-  it.each([['0', 0], ['12', 12], [3, 3]])('reads %j as %d', (value, expected) => {
+  it.each([['0', 0], ['12', 12]])('reads %j as %d', (value, expected) => {
     expect(parseBoundary(value)).toBe(expected);
   });
 
-  it.each([undefined, '-1', '1.5', 'ten', ['1', '2']])('rejects %j', (value) => {
+  it.each([undefined, '', ' ', '0x10', '1e3', '-1', '1.5', 'ten', '2147483648', ['1', '2'], 3])('rejects %j', (value) => {
     expect(() => parseBoundary(value)).toThrow('upToChapter (int >= 0) is required');
   });
 });

@@ -7,7 +7,9 @@ import { z } from 'zod';
 import { badRequest, invalidId } from './errors';
 
 const uuidSchema = z.string().uuid();
-const boundarySchema = z.coerce.number().int().min(0);
+/** Digits only: `z.coerce` reads '' and ' ' as 0 and '0x10' as 16. Capped at the int column. */
+export const boundarySchema = z.string().regex(/^\d+$/).transform(Number)
+  .pipe(z.number().int().max(2_147_483_647));
 
 /** A UUID route or query value, else 400 `INVALID_ID`. */
 export const parseUuidParam = (value: unknown, message = 'Invalid id'): string => {

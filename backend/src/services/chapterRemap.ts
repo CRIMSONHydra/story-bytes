@@ -219,8 +219,12 @@ const relockTail = async (client: PoolClient, storyId: string, order: number): P
   );
 };
 
-/** Clean up after the chapter numbered `order`. Call after its `chapters` row has been deleted. */
-export const deleteChapterDerived = async (
+/**
+ * Drop everything derived from the chapter numbered `order`: its graph rows, rendered portraits,
+ * summaries and the series links. For a chapter that stops being story content (deleted, or flagged
+ * as front matter).
+ */
+export const purgeChapterDerived = async (
   client: PoolClient,
   storyId: string,
   order: number,
@@ -229,8 +233,17 @@ export const deleteChapterDerived = async (
     // Every statement is story- and chapter-scoped, so both parameters are always bound.
     await client.query(statement, [storyId, order]);
   }
-  await relockTail(client, storyId, order);
-  await anchorAssets(client, storyId);
   await invalidateCaches(client, storyId);
   await clearSeriesLinks(client, storyId);
+};
+
+/** Clean up after the chapter numbered `order`. Call after its `chapters` row has been deleted. */
+export const deleteChapterDerived = async (
+  client: PoolClient,
+  storyId: string,
+  order: number,
+): Promise<void> => {
+  await purgeChapterDerived(client, storyId, order);
+  await relockTail(client, storyId, order);
+  await anchorAssets(client, storyId);
 };

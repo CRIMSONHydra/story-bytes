@@ -72,6 +72,26 @@ describe('POST /api/chat', () => {
     expect(response.body).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
   });
 
+  it.each([
+    ['a query over 4000 characters', { query: 'q'.repeat(4001) }],
+    ['a history turn over 8000 characters', { query: 'q', history: [{ role: 'user', content: 'h'.repeat(8001) }] }],
+  ])('rejects %s without calling the pipeline', async (_case, body) => {
+    vi.mocked(answerQuery).mockClear();
+    const response = await request(createApp()).post('/api/chat').send({ storyId: TEST_UUID, ...body });
+
+    expect(response.status).toBe(400);
+    expect(answerQuery).not.toHaveBeenCalled();
+  });
+
+  it('accepts a query and history turn at the limits', async () => {
+    vi.mocked(answerQuery).mockClear().mockResolvedValueOnce({
+      answer: 'a', sources: [], images: [], confidence: 'low', insufficientContext: true, traceId: TEST_UUID,
+    });
+    await request(createApp()).post('/api/chat').send({
+      storyId: TEST_UUID, query: 'q'.repeat(4000), history: [{ role: 'user', content: 'h'.repeat(8000) }],
+    }).expect(200);
+  });
+
   it.each([undefined, '', null])('rejects a missing storyId (%j) without calling the pipeline', async (storyId) => {
     vi.mocked(answerQuery).mockClear();
     const response = await request(createApp()).post('/api/chat').send({ query: 'Who?', storyId });

@@ -8,13 +8,16 @@
  */
 
 import { env } from '../config/env';
-import { asyncHandler, badRequest, notFound } from './errors';
+import { ApiError, asyncHandler, badRequest } from './errors';
 import { defaultProfileId, userExists } from '../services/users';
 import { DEFAULT_USER_ID } from '../services/spoilerScope';
 
 // Permissive UUID shape (any 8-4-4-4-12 hex), matching Postgres's `uuid` type — NOT Zod's strict
 // v4-only `.uuid()`, which rejects the seeded DEFAULT_USER_ID (version/variant nibbles are 0).
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Coded so the client can tell a stale profile from any other 404. */
+const unknownProfile = () => new ApiError(404, 'UNKNOWN_PROFILE', 'Unknown user profile');
 
 export const identity = asyncHandler(async (req, _res, next) => {
   const raw = req.headers['x-user-id'];
@@ -23,7 +26,7 @@ export const identity = asyncHandler(async (req, _res, next) => {
 
   if (!header) {
     const fallback = local ? DEFAULT_USER_ID : await defaultProfileId();
-    if (!fallback) throw notFound('Unknown user profile');
+    if (!fallback) throw unknownProfile();
     req.userId = fallback;
     next();
     return;
@@ -32,7 +35,7 @@ export const identity = asyncHandler(async (req, _res, next) => {
   if (!UUID_RE.test(header)) throw badRequest('Malformed x-user-id header (must be a UUID)');
 
   if (!(local && header === DEFAULT_USER_ID) && !(await userExists(header))) {
-    throw notFound('Unknown user profile');
+    throw unknownProfile();
   }
 
   req.userId = header;

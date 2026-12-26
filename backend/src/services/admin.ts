@@ -1,5 +1,11 @@
+import { rm } from 'fs/promises';
+import { join } from 'path';
+
 import { pool } from '../db/pool';
 import { ownedBy } from './libraryScope';
+import { logger } from './logger';
+import { getDataDir } from './paths';
+import { discardPending } from './pendingUploads';
 import { clearSeriesLinks, lockSeries } from './seriesLinks';
 import { assertStoriesIdle } from './storyBusy';
 import { SERIES_ORDER_SQL } from './spoilerScope';
@@ -40,9 +46,45 @@ export const getAdminStories = async (): Promise<AdminStory[]> => {
   return result.rows;
 };
 
+/** The row is gone either way, so a folder that will not delete is only logged. */
+const discard = (what: string, removal: Promise<void>) =>
+  removal.catch((err: unknown) => logger.warn({ err }, `Could not remove ${what} of a deleted story`));
+
+/**
+ * Delete a story with its files. Refused (STORY_BUSY) while a job is running for it. A confirmed
+ * upload that can only load into this story is cancelled with it.
+ */
 export const deleteStory = async (storyId: string): Promise<boolean> => {
-  const result = await pool.query('DELETE FROM stories WHERE story_id = $1', [storyId]);
-  return (result.rowCount ?? 0) > 0;
+  const deleted = await withStoryLock(storyId, async (client, exists) => {
+    if (!exists) return null;
+    await assertStoriesIdle(client, [storyId]);
+    await client.query(
+      `UPDATE ingest_jobs SET status = 'cancelled', error = 'story deleted', updated_at = NOW()
+       WHERE status = 'awaiting_confirmation'
+         AND (story_id = $1::uuid
+              OR ((suggestion->>'resumeOnly')::boolean AND suggestion->'target'->>'storyId' = $1::text))`,
+      [storyId],
+    );
+    // Before the delete: the foreign key then clears story_id.
+    const jobs = await client.query<{ job_id: string }>(
+      `SELECT job_id FROM ingest_jobs
+       WHERE story_id = $1::uuid
+          OR (status = 'cancelled' AND suggestion->'target'->>'storyId' = $1::text)`,
+      [storyId],
+    );
+    const { rows } = await client.query<{ story_id: string }>(
+      'DELETE FROM stories WHERE story_id = $1 RETURNING story_id', [storyId],
+    );
+    // The id as stored, which is how the folder is named.
+    return { id: rows[0].story_id, jobIds: jobs.rows.map((r) => r.job_id) };
+  });
+  if (!deleted) return false;
+
+  await Promise.all([
+    discard('images', rm(join(getDataDir(), 'stories', deleted.id), { recursive: true, force: true })),
+    ...deleted.jobIds.map((jobId) => discard('pending uploads', discardPending(jobId))),
+  ]);
+  return true;
 };
 
 export const getSeriesTitleForStory = async (storyId: string): Promise<string | null> => {

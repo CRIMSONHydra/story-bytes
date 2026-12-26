@@ -7,8 +7,9 @@
  */
 
 import { Request, Response } from 'express';
-import { pool } from '../db/pool';
-import { getSeriesGraph, searchEntities, getEntityDetail } from '../services/seriesGraph';
+import {
+  getSeriesGraph, searchEntities, getEntityDetail, getEntityStoryId,
+} from '../services/seriesGraph';
 import { getThreadsWithStatus } from '../services/seriesNarrative';
 import { chosenScope } from '../services/spoilerScope';
 import { asyncHandler, notFound } from '../middleware/errors';
@@ -38,10 +39,7 @@ const readingStory = async (entityId: string, storyId: unknown): Promise<string 
     await assertStoryAccess(chosen);
     return chosen;
   }
-  const result = await pool.query<{ story_id: string }>(
-    'SELECT story_id FROM kg_entities WHERE entity_id = $1', [entityId],
-  );
-  return result.rows[0]?.story_id ?? null;
+  return getEntityStoryId(entityId);
 };
 
 export const handleGetEntity = asyncHandler(async (req: Request, res: Response) => {
