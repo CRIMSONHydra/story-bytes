@@ -2,8 +2,7 @@
  * Ingest job API (M5): submit an upload (async, 202 + jobId) and poll its status/events.
  */
 
-import { API_BASE } from '../config';
-import { apiGet, ApiError } from './client';
+import { apiGet, apiPost } from './client';
 
 export interface JobEvent {
   event: string;
@@ -31,19 +30,12 @@ export interface IngestAccepted {
   deduplicated?: boolean;
 }
 
-/** Submit an ingest. Multipart, so it uses fetch directly (the JSON client can't encode FormData). */
-export const submitIngest = async (file: File, seriesTitle?: string): Promise<IngestAccepted> => {
+/** Submit an ingest (multipart). */
+export const submitIngest = (file: File, seriesTitle?: string): Promise<IngestAccepted> => {
   const form = new FormData();
   form.append('file', file);
   if (seriesTitle) form.append('seriesTitle', seriesTitle);
-
-  const res = await fetch(`${API_BASE}/api/admin/ingest`, { method: 'POST', body: form });
-  const body = await res.json().catch(() => undefined); // ingest always returns a JSON body (202/4xx)
-  if (!res.ok) {
-    const message = body?.error?.message ?? `Upload failed (${res.status})`;
-    throw new ApiError(res.status, body?.error?.code ?? 'HTTP_ERROR', message);
-  }
-  return body as IngestAccepted;
+  return apiPost<IngestAccepted>('/api/admin/ingest', form);
 };
 
 export const getJob = (jobId: string, signal?: AbortSignal): Promise<JobDetail> =>

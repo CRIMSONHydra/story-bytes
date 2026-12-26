@@ -6,29 +6,27 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { apiGet } from '../api/client';
+import { errorMessage } from '../api/errors';
+import { useProgress } from '../hooks/useProgress';
 import { listCast, generateEntityImage, generatedImageUrl, type CastMember } from '../api/cast';
 import './CastPage.css';
 
 export default function CastPage() {
   const { storyId } = useParams<{ storyId: string }>();
-  const [boundary, setBoundary] = useState<number | null>(null);
+  const { furthest, loading, error: progressError } = useProgress(storyId);
+  // null until something has been read: there is no boundary then, and nothing to ask for.
+  const boundary = furthest !== null && furthest >= 0 ? furthest : null;
   const [cast, setCast] = useState<CastMember[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Resolve the spoiler boundary from the reader's progress.
-  useEffect(() => {
-    if (!storyId) return;
-    apiGet<{ lastChapterOrder: number }>(`/api/stories/${storyId}/progress`)
-      .then((p) => setBoundary(p.lastChapterOrder ?? 0))
-      .catch(() => setBoundary(0));
-  }, [storyId]);
-
   const refresh = useCallback(() => {
     if (!storyId || boundary === null) return;
-    listCast(storyId, boundary).then((d) => setCast(d.cast)).catch(() => setError('Failed to load cast'));
+    listCast(storyId, boundary)
+      .then((d) => { setCast(d.cast); setLoaded(true); })
+      .catch((err: unknown) => setError(errorMessage(err, 'Failed to load cast')));
   }, [storyId, boundary]);
 
   useEffect(refresh, [refresh]);
@@ -40,8 +38,8 @@ export default function CastPage() {
       const res = await generateEntityImage(storyId, m.entityId, boundary);
       if (res.status === 'ready') refresh();
       else setBusy((b) => ({ ...b, [m.entityId]: res.reason ?? res.status }));
-    } catch {
-      setBusy((b) => ({ ...b, [m.entityId]: 'Failed' }));
+    } catch (err) {
+      setBusy((b) => ({ ...b, [m.entityId]: errorMessage(err, 'Failed') }));
     }
   };
 
@@ -50,7 +48,9 @@ export default function CastPage() {
       <p><Link to="/">&larr; Home</Link></p>
       <h2>Cast {boundary !== null && <span className="cast-boundary">(as of chapter {boundary})</span>}</h2>
       {error && <p role="alert">{error}</p>}
-      {cast.length === 0 && boundary !== null && <p>No characters revealed yet.</p>}
+      {progressError !== null && <p role="alert">Could not load your reading progress.</p>}
+      {!loading && progressError === null && boundary === null && <p>Start reading to see characters</p>}
+      {cast.length === 0 && loaded && <p>No characters revealed yet.</p>}
 
       <div className="cast-grid">
         {cast.map((m) => (

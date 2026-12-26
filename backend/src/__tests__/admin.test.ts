@@ -40,6 +40,7 @@ describe('Admin API', () => {
           authors: ['Author'],
           content_type: 'novel',
           series_title: null,
+          volume_number: null,
           created_at: '2024-01-01',
           chapter_count: 5,
           block_count: 20,

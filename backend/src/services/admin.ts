@@ -11,6 +11,7 @@ export interface AdminStory {
   authors: string[];
   content_type: string;
   series_title: string | null;
+  volume_number: number | null;
   created_at: string;
   chapter_count: number;
   block_count: number;
@@ -22,7 +23,7 @@ export const getAdminStories = async (): Promise<AdminStory[]> => {
   const own = ownedBy('s.account_id', 1);
   const result = await pool.query(`
     SELECT
-      s.story_id, s.title, s.authors, s.content_type, s.series_title, s.created_at,
+      s.story_id, s.title, s.authors, s.content_type, s.series_title, s.volume_number, s.created_at,
       (SELECT COUNT(*) FROM chapters WHERE story_id = s.story_id)::int AS chapter_count,
       (SELECT COUNT(*) FROM chapter_blocks cb
        JOIN chapters c ON cb.chapter_id = c.chapter_id

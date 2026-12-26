@@ -1,0 +1,85 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { fail, mockApi, position } from '../test/api';
+import Reader from './Reader';
+
+const chapters = [1, 2, 3].map((n) => ({ chapter_id: `c${n}`, chapter_order: n, title: `Title ${n}` }));
+const chapter = (n: number) => ({
+  ...chapters[n - 1], blocks: [{ block_id: `b${n}`, block_type: 'text', text_content: `Body ${n}` }],
+});
+
+const backend = (load: (n: number) => unknown = chapter) => mockApi([
+  [/series-chapters/, () => []],
+  [/progress/, (c) => (c.method === 'PUT' ? position((c.body as { chapterOrder: number }).chapterOrder) : position(null))],
+  [/stories\/s1\/chapters$/, () => chapters],
+  [/api\/chapters\/c\d/, (c) => load(Number(c.path.slice(-1)))],
+  [/stories\/s1$/, () => ({ story_id: 's1', title: 'Saga', content_type: 'novel' })],
+]);
+
+const open = (path: string) => render(
+  <MemoryRouter initialEntries={[path]}>
+    <Routes><Route path="/story/:storyId/chapter/:chapterId" element={<Reader />} /></Routes>
+  </MemoryRouter>,
+);
+
+describe('Reader', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('shows the chapter, saves the position, and links to Recap, Cast and Graph', async () => {
+    const calls = backend();
+    open('/story/s1/chapter/2');
+    expect(await screen.findByText('Body 2')).toBeInTheDocument();
+    await vi.waitFor(() => expect(calls.find((c) => c.method === 'PUT')?.body).toEqual({ chapterOrder: 2 }));
+    for (const [name, page] of [['Recap', 'recap'], ['Cast', 'cast'], ['Graph', 'graph']]) {
+      expect(screen.getByRole('link', { name })).toHaveAttribute('href', `/story/s1/${page}`);
+    }
+    await vi.waitFor(() =>
+      expect((screen.getByRole('combobox', { name: /spoiler limit/i }) as HTMLSelectElement).value).toBe('s1:2'));
+  });
+
+  it('keeps the latest chapter when an earlier request answers last', async () => {
+    let release = () => {};
+    const calls = backend((n) => (n === 1
+      ? new Promise((resolve) => { release = () => resolve(chapter(1)); })
+      : chapter(n)));
+    open('/story/s1/chapter/1');
+    await userEvent.click(await screen.findByRole('button', { name: /next/i }));
+    expect(await screen.findByText('Body 2')).toBeInTheDocument();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.getByText('Body 2')).toBeInTheDocument();
+    expect(screen.queryByText('Body 1')).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ chapterOrder: 2 }]);
+  });
+
+  it('scrolls to the cited block once loaded', async () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+    backend();
+    open('/story/s1/chapter/2#block-b2');
+    await screen.findByText('Body 2');
+    await vi.waitFor(() => expect(scroll.mock.instances.map((el) => (el as Element).id)).toContain('block-b2'));
+  });
+
+  it('scrolls to the top on a new chapter', async () => {
+    const scroll = vi.spyOn(window, 'scrollTo');
+    backend();
+    open('/story/s1/chapter/1');
+    await screen.findByText('Body 1');
+    scroll.mockClear();
+    await userEvent.click(screen.getByRole('button', { name: /next/i }));
+    await screen.findByText('Body 2');
+    expect(scroll).toHaveBeenCalledWith(0, 0);
+  });
+
+  it('shows an error when the chapter cannot be loaded', async () => {
+    backend(() => fail(500, 'INTERNAL'));
+    open('/story/s1/chapter/2');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load this chapter');
+  });
+});

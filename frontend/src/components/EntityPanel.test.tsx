@@ -16,7 +16,7 @@ const detail = {
 };
 
 const show = () => {
-  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(detail) });
+  const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify(detail)));
   vi.stubGlobal('fetch', fetchMock);
   render(
     <MemoryRouter>

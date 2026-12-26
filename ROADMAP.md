@@ -438,6 +438,10 @@ Phase 1 (Fix embeddings)
 - [x] Docker applies idempotent migrations at start (no init SQL, no seed data), runs the backend
   unprivileged, publishes on loopback; CI checks schema drift and pushes the smoked image
 - [x] Seed dump removed from the tree (`scripts/seed_demo.sh` instead)
+- [x] Frontend: one API client, chat history, spoiler limit defaulting to the furthest chapter read, working
+  citations, Reader/comic robustness, links to Recap/Cast/Graph from the Reader
+- [ ] Field to enter the admin token (set `localStorage['sb.adminToken']` by hand today)
+- [ ] Citations into comics do not jump to the cited page
 - [ ] Purge the seed dump from git history (maintainer step)
 
 ## Key Decisions

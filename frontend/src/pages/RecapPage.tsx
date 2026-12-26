@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 
+import { errorMessage } from '../api/errors';
 import { chapterLabel } from '../components/chapterLabel';
-import { API_BASE } from '../config';
+import { SafeMarkdown } from '../components/SafeMarkdown';
+import { useApi } from '../hooks/useApi';
+import { useProgress } from '../hooks/useProgress';
 import './Recap.css';
 
 interface RecentChapter {
@@ -59,69 +61,26 @@ export default function RecapPage() {
   const [searchParams] = useSearchParams();
   const upTo = searchParams.get('upTo');
 
-  const [story, setStory] = useState<StoryMeta | null>(null);
+  const { data: story } = useApi<StoryMeta>(storyId ? `/api/stories/${storyId}` : null);
+  const { current } = useProgress(storyId);
   const [foreshadow, setForeshadow] = useState(false);
-  // Results/errors are tagged with the request key they belong to. loading /
-  // error / recap are then derived during render from whether we have a
-  // response for the *current* request, so nothing has to setState
-  // synchronously inside the fetch effect (which would cascade renders).
-  const [result, setResult] = useState<{ key: string; recap: RecapResponse } | null>(null);
-  const [errState, setErrState] = useState<{ key: string; message: string } | null>(null);
 
-  const requestKey = `${storyId ?? ''}|${upTo ?? ''}|${foreshadow ? '1' : '0'}`;
+  // A boundary chosen in the URL; anything else leaves the server to use the reader's progress.
+  const chosen = upTo !== null && /^\d+$/.test(upTo) ? Number(upTo) : null;
+  const params = new URLSearchParams();
+  if (chosen !== null) params.set('upToChapter', String(chosen));
+  if (foreshadow) params.set('foreshadow', '1');
+  const qs = params.toString();
+  const { data: recap, error: failure, loading } = useApi<RecapResponse>(
+    storyId ? `/api/stories/${storyId}/recap${qs ? `?${qs}` : ''}` : null,
+  );
+  const error = failure === null ? null : errorMessage(failure, 'Could not load your recap. Please try again.');
 
-  // Fetch story metadata for the header title.
-  useEffect(() => {
-    if (!storyId) return;
-    const controller = new AbortController();
-    fetch(`${API_BASE}/api/stories/${storyId}`, { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error(`Story fetch failed: ${res.status}`); return res.json(); })
-      .then((data: StoryMeta) => setStory(data))
-      .catch(err => { if (err.name !== 'AbortError') console.error('Failed to load story:', err); });
-    return () => controller.abort();
-  }, [storyId]);
-
-  // Fetch the recap and return the AbortController cleanup. Used directly as the
-  // effect callback so nothing runs synchronously in an inline effect body; all
-  // state updates happen in the async continuations, tagged with the request
-  // key. AbortController cancels in-flight requests on unmount / re-fetch so
-  // stale responses never land. Re-created (re-running the effect) when
-  // storyId, upTo, or the foreshadowing toggle change.
-  const loadRecap = useCallback(() => {
-    if (!storyId) return;
-    const controller = new AbortController();
-    const key = `${storyId}|${upTo ?? ''}|${foreshadow ? '1' : '0'}`;
-
-    const params = new URLSearchParams();
-    if (upTo) params.set('upToChapter', upTo);
-    if (foreshadow) params.set('foreshadow', '1');
-    const qs = params.toString();
-    const url = `${API_BASE}/api/stories/${storyId}/recap${qs ? `?${qs}` : ''}`;
-
-    fetch(url, { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error(`Recap fetch failed: ${res.status}`); return res.json(); })
-      .then((data: RecapResponse) => setResult({ key, recap: data }))
-      .catch(err => {
-        if (err.name === 'AbortError') return;
-        console.error('Failed to load recap:', err);
-        setErrState({ key, message: 'Could not load your recap. Please try again.' });
-      });
-
-    return () => controller.abort();
-  }, [storyId, upTo, foreshadow]);
-
-  useEffect(loadRecap, [loadRecap]);
-
-  // Derive view state from whether we have a response for the current request.
-  const recap = result?.key === requestKey ? result.recap : null;
-  const error = errState?.key === requestKey ? errState.message : null;
-  const loading = !recap && !error;
-
-  const upToNum = upTo ? Number(upTo) : NaN;
-  const upToValid = Number.isFinite(upToNum);
-  const asOfChapter = recap?.upToChapter ?? (upToValid ? upToNum : undefined);
-  const continueChapter = recap?.upToChapter ?? (upToValid ? upToNum : 0);
-  const readerPath = `/story/${storyId}/chapter/${continueChapter || 0}`;
+  // -1: nothing has been read, so there is no boundary.
+  const unread = recap !== null && recap.upToChapter < 0;
+  const asOfChapter = unread ? undefined : recap?.upToChapter ?? chosen ?? undefined;
+  // Back to where the reader is, not to a boundary they peeked at.
+  const readerPath = `/story/${storyId}/chapter/${current !== null && current >= 0 ? current : 0}`;
 
   const storySoFar = recap?.storySoFar?.trim();
   const hasRecent = !!recap?.recentChapters?.length;
@@ -162,7 +121,9 @@ export default function RecapPage() {
         <p className="recap-status recap-error">{error}</p>
       )}
 
-      {!loading && !error && recap && (
+      {unread && <p className="recap-status">Start reading to see characters</p>}
+
+      {!loading && !error && recap && !unread && (
         <div className="recap-body">
           {!hasAnyContent && !graphMissing && (
             <p className="recap-status">Nothing to recap yet — start reading to build your catch-up.</p>
@@ -172,7 +133,7 @@ export default function RecapPage() {
             <section className="recap-section">
               <h3>Story so far</h3>
               <div className="recap-prose">
-                <ReactMarkdown>{storySoFar}</ReactMarkdown>
+                <SafeMarkdown>{storySoFar}</SafeMarkdown>
               </div>
             </section>
           )}

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import { API_BASE } from '../config';
-import { apiGet, apiPost } from '../api/client';
+import { apiDelete, apiGet, apiPost } from '../api/client';
+import { errorMessage } from '../api/errors';
+import { byVolume } from '../api/volumes';
 import { submitIngest, getJob, isTerminal, type JobEvent } from '../api/jobs';
 
 interface UsageRow {
@@ -28,6 +29,7 @@ interface AdminStory {
   authors: string[];
   content_type: string;
   series_title: string | null;
+  volume_number: number | null;
   created_at: string;
   chapter_count: number;
   block_count: number;
@@ -56,7 +58,7 @@ function groupBySeries(stories: AdminStory[]): SeriesGroup[] {
 
   return Array.from(groups.entries()).map(([seriesTitle, stories]) => ({
     seriesTitle,
-    stories: stories.sort((a, b) => a.title.localeCompare(b.title)),
+    stories: stories.sort(byVolume<AdminStory>((s) => s.title)),
     totalChapters: stories.reduce((s, st) => s + st.chapter_count, 0),
     totalBlocks: stories.reduce((s, st) => s + st.block_count, 0),
     totalEmbeddings: stories.reduce((s, st) => s + st.embedding_count, 0),
@@ -78,9 +80,8 @@ export default function AdminPage() {
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const loadStories = () => {
-    fetch(`${API_BASE}/api/admin/stories`)
-      .then(res => { if (!res.ok) throw new Error('Failed'); return res.json(); })
-      .then((data: AdminStory[]) => { setStories(data); setLoading(false); })
+    apiGet<AdminStory[]>('/api/admin/stories')
+      .then((data) => { setStories(data); setLoading(false); })
       .catch(() => setLoading(false));
   };
 
@@ -110,10 +111,10 @@ export default function AdminPage() {
   const handleDelete = async (storyId: string, title: string) => {
     if (!confirm(`Delete "${title}"? This removes all chapters, embeddings, and assets.`)) return;
     try {
-      const res = await fetch(`${API_BASE}/api/admin/stories/${storyId}`, { method: 'DELETE' });
-      if (res.ok) setStories(prev => prev.filter(s => s.story_id !== storyId));
-    } catch {
-      alert('Failed to delete story');
+      await apiDelete(`/api/admin/stories/${storyId}`);
+      setStories(prev => prev.filter(s => s.story_id !== storyId));
+    } catch (error) {
+      alert(errorMessage(error, 'Failed to delete story'));
     }
   };
 

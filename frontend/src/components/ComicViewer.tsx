@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { API_BASE } from '../config';
+import { isFormTarget } from './formTarget';
 
 interface Block {
   block_id: string;
@@ -16,17 +17,20 @@ interface ComicViewerProps {
 
 export default function ComicViewer({ blocks, storyId, onPageChange }: ComicViewerProps) {
   const imageBlocks = blocks.filter(b => b.block_type === 'image' && b.image_src);
-  const [currentPage, setCurrentPage] = useState(0);
+  const [page, setPage] = useState(0);
+  // The blocks can change to a shorter list under a later page.
+  const currentPage = Math.max(0, Math.min(page, imageBlocks.length - 1));
   const [fitMode, setFitMode] = useState<'width' | 'height'>('width');
 
   const goToPage = useCallback((page: number) => {
     const clamped = Math.max(0, Math.min(page, imageBlocks.length - 1));
-    setCurrentPage(clamped);
+    setPage(clamped);
     onPageChange?.(clamped);
   }, [imageBlocks.length, onPageChange]);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (isFormTarget(e.target)) return;
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault();
         goToPage(currentPage + 1);

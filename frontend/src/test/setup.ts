@@ -11,3 +11,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
 });
+
+// jsdom has no layout, so it implements neither of these.
+Element.prototype.scrollIntoView = () => {};
+window.scrollTo = () => {};

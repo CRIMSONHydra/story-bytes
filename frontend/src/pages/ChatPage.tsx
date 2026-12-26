@@ -1,112 +1,38 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+
+import type { Story } from '../api/types';
+import { byVolume } from '../api/volumes';
 import ChatInterface from '../components/ChatInterface';
+import { useApi } from '../hooks/useApi';
+import { useProgress } from '../hooks/useProgress';
 
-import { API_BASE } from '../config';
-
-interface SeriesInfo {
-  series_title: string;
-  story_count: number;
-  first_story_id: string;
-}
-
-interface SeriesVolume {
-  story_id: string;
-  story_title: string;
-  chapters: { chapter_order: number; title: string }[];
+/** Keyed by story, so each story has its own conversation. */
+function StoryChat({ storyId }: { storyId: string }) {
+  const { furthest, loading } = useProgress(storyId);
+  return <ChatInterface storyId={storyId} furthest={furthest} progressLoading={loading} />;
 }
 
 export default function ChatPage() {
-  const [seriesList, setSeriesList] = useState<SeriesInfo[]>([]);
-  const [selectedSeries, setSelectedSeries] = useState<string>('');
-  const [volumes, setVolumes] = useState<SeriesVolume[]>([]);
-  const [spoilerStoryId, setSpoilerStoryId] = useState<string | undefined>();
-  const [spoilerChapter, setSpoilerChapter] = useState<number | undefined>();
-
-  // Fetch available series
-  useEffect(() => {
-    fetch(`${API_BASE}/api/series`)
-      .then(res => { if (!res.ok) throw new Error('Failed'); return res.json(); })
-      .then((data: SeriesInfo[]) => { if (Array.isArray(data)) setSeriesList(data); })
-      .catch(() => {});
-  }, []);
-
-  // Fetch volumes+chapters when series changes
-  useEffect(() => {
-    if (!selectedSeries) return;
-    const series = seriesList.find(s => s.series_title === selectedSeries);
-    if (!series) return;
-
-    fetch(`${API_BASE}/api/stories/${series.first_story_id}/series-chapters`)
-      .then(res => { if (!res.ok) throw new Error('Failed'); return res.json(); })
-      .then((data: SeriesVolume[]) => {
-        if (!Array.isArray(data)) return;
-        setVolumes(data);
-        // Default spoiler to last chapter of last volume
-        const lastVol = data[data.length - 1];
-        if (lastVol?.chapters.length) {
-          const lastCh = lastVol.chapters[lastVol.chapters.length - 1];
-          setSpoilerStoryId(lastVol.story_id);
-          setSpoilerChapter(lastCh.chapter_order);
-        }
-      })
-      .catch(() => {});
-  }, [selectedSeries, seriesList]);
-
-  const handleSeriesChange = (series: string) => {
-    setSelectedSeries(series);
-    if (!series) {
-      setVolumes([]);
-      setSpoilerStoryId(undefined);
-      setSpoilerChapter(undefined);
-    }
-  };
-
-  const handleSpoilerChange = (value: string) => {
-    const [sid, ch] = value.split(':');
-    setSpoilerStoryId(sid);
-    setSpoilerChapter(Number(ch));
-  };
-
-  // Count total chapters across all volumes
-  const totalChapters = volumes.reduce((sum, v) => sum + v.chapters.length, 0);
+  const { data, error } = useApi<Story[]>('/api/stories');
+  const [storyId, setStoryId] = useState('');
+  const stories = [...(data ?? [])].sort((a, b) =>
+    (a.series_title ?? a.title).localeCompare(b.series_title ?? b.title) || byVolume<Story>((s) => s.title)(a, b));
 
   return (
     <div className="chat-page">
       <div className="chat-page-selectors">
-        <select
-          value={selectedSeries}
-          onChange={e => handleSeriesChange(e.target.value)}
-        >
-          <option value="">General chat (no story)</option>
-          {seriesList.map(s => (
-            <option key={s.series_title} value={s.series_title}>
-              {s.series_title} ({s.story_count} vol{s.story_count > 1 ? 's' : ''})
-            </option>
+        <select aria-label="Story" value={storyId} onChange={(e) => setStoryId(e.target.value)}>
+          <option value="" disabled>Choose a story</option>
+          {stories.map((s) => (
+            <option key={s.story_id} value={s.story_id}>{s.title}</option>
           ))}
         </select>
-        {volumes.length > 0 && (
-          <select
-            value={spoilerStoryId && spoilerChapter !== undefined ? `${spoilerStoryId}:${spoilerChapter}` : ''}
-            onChange={e => handleSpoilerChange(e.target.value)}
-          >
-            {volumes.map((vol, vi) => (
-              <optgroup key={vol.story_id} label={`Vol. ${vi + 1}: ${vol.story_title}`}>
-                {vol.chapters.map(ch => (
-                  <option key={`${vol.story_id}:${ch.chapter_order}`} value={`${vol.story_id}:${ch.chapter_order}`}>
-                    {ch.title}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        )}
       </div>
       <div className="chat-page-body">
-        <ChatInterface
-          storyId={spoilerStoryId}
-          currentChapter={spoilerChapter}
-          totalChapters={totalChapters}
-        />
+        {error !== null && <p role="alert">Could not load your stories.</p>}
+        {storyId
+          ? <StoryChat key={storyId} storyId={storyId} />
+          : <p className="chat-hint">Choose a story to chat about.</p>}
       </div>
     </div>
   );

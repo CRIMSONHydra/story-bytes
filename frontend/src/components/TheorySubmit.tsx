@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { errorMessage } from '../api/errors';
 import { submitTheory, getSubmission, isTerminal } from '../api/theories';
 import './TheorySubmit.css';
 
@@ -57,7 +58,8 @@ export function TheorySubmit({ storyId }: Props) {
       poll(res.submissionId);
     } catch (err) {
       setBusy(false);
-      setStatus(`Submission failed: ${err instanceof Error ? err.message : String(err)}`);
+      const reason = err instanceof Error ? err.message : String(err);
+      setStatus(errorMessage(err, `Submission failed: ${reason}`));
     }
   };
 

@@ -5,10 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getJob } from '../api/jobs';
 import AdminPage from './AdminPage';
 
-vi.mock('../api/client', () => ({
-  apiGet: vi.fn(() => Promise.reject(new Error('no usage'))),
-  apiPost: vi.fn(),
-}));
 vi.mock('../api/jobs', () => ({
   getJob: vi.fn(),
   submitIngest: vi.fn(),
@@ -19,7 +15,10 @@ const renderPage = () => render(<MemoryRouter><AdminPage /></MemoryRouter>);
 const fileInput = (container: HTMLElement) => container.querySelector('input[type="file"]') as HTMLInputElement;
 
 describe('AdminPage', () => {
-  const fetchMock = vi.fn(() => Promise.resolve(new Response('[]')));
+  const fetchMock = vi.fn((url: string) => Promise.resolve(url.endsWith('/usage')
+    ? new Response('', { status: 500 })
+    : new Response('[]')));
+  const storyLoads = () => fetchMock.mock.calls.filter(([url]) => url.endsWith('/api/admin/stories')).length;
 
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock);
@@ -34,7 +33,7 @@ describe('AdminPage', () => {
   it('loads stories and leaves upload enabled when no job is in flight', async () => {
     const { container } = renderPage();
     expect(fileInput(container)).toBeEnabled();
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(storyLoads()).toBe(1));
     expect(getJob).not.toHaveBeenCalled();
   });
 
@@ -51,7 +50,7 @@ describe('AdminPage', () => {
     localStorage.setItem('story-bytes.lastIngestJob', 'job-1');
     vi.mocked(getJob).mockResolvedValue({ job: { status: 'completed', error: null }, events: [] } as never);
     const { container } = renderPage();
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(storyLoads()).toBe(2));
     await vi.waitFor(() => expect(fileInput(container)).toBeEnabled());
     expect(localStorage.getItem('story-bytes.lastIngestJob')).toBeNull();
   });

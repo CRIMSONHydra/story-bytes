@@ -75,6 +75,7 @@ describe('GET /api/stories/:storyId/series-chapters', () => {
       {
         story_id: TEST_UUID,
         story_title: 'Volume 1',
+        volume_number: 1,
         chapters: [
           { chapter_order: 1, title: 'Chapter 1' },
           { chapter_order: 2, title: 'Chapter 2' },

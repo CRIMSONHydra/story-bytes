@@ -862,3 +862,17 @@ header {
     gap: 1rem;
   }
 }
+
+.reader-links {
+  display: flex;
+  gap: 1rem;
+  justify-content: flex-end;
+  margin-bottom: 0.5rem;
+}
+
+.chat-hint {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  font-size: 0.85rem;
+  opacity: 0.75;
+}

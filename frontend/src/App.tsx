@@ -24,8 +24,9 @@ function App() {
             <Link to="/">Home</Link>
             <Link to="/chat">Chat</Link>
             <Link to="/admin">Admin</Link>
-            {/* Switching profiles reloads so all scoped views (progress, chat) refetch as the new user. */}
-            <ProfilePicker onChange={() => window.location.reload()} />
+            {/* A full load of the home page: every scoped view refetches as the new profile, and no
+                page of the old one's (a chapter, a peeked recap) is carried over. */}
+            <ProfilePicker onChange={() => window.location.assign('/')} />
           </nav>
         </header>
         <main>

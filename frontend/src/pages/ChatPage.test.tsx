@@ -1,0 +1,54 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { mockApi, position } from '../test/api';
+import ChatPage from './ChatPage';
+
+const volume = (id: string, n: number) => ({
+  story_id: id, story_title: `Saga ${n}`, volume_number: n,
+  chapters: [{ chapter_order: 1, title: `V${n} One` }, { chapter_order: 2, title: `V${n} Two` }],
+});
+
+const show = (furthest: number | null) => {
+  mockApi([
+    [/progress/, () => position(furthest)],
+    [/series-chapters/, () => [volume('v2', 2), volume('v1', 1)]],
+    [/\/chapters$/, () => volume('v1', 1).chapters],
+    [/api\/stories$/, () => [{ story_id: 'v1', title: 'Saga 1', series_title: 'Saga', volume_number: 1 }]],
+  ]);
+  render(<MemoryRouter><ChatPage /></MemoryRouter>);
+};
+
+const choose = async () => {
+  await screen.findByRole('option', { name: 'Saga 1' });
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Story' }), 'v1');
+};
+
+describe('ChatPage', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('requires a story: no general chat', async () => {
+    show(2);
+    await screen.findByRole('option', { name: 'Saga 1' });
+    expect(screen.queryByText(/general chat/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  });
+
+  it("defaults to the chosen story's furthest chapter, volumes in order", async () => {
+    show(1);
+    await choose();
+    await screen.findByRole('option', { name: 'V2 Two' });
+    const limit = screen.getByRole('combobox', { name: /spoiler limit/i }) as HTMLSelectElement;
+    await vi.waitFor(() => expect(limit.value).toBe('v1:1'));
+    expect(screen.getAllByRole('group').map((g) => g.getAttribute('label'))).toEqual(['Vol. 1', 'Vol. 2']);
+  });
+
+  it('is disabled with a hint for an unread story', async () => {
+    show(null);
+    await choose();
+    expect(await screen.findByText('Open the story and read at least one chapter first')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toBeDisabled();
+  });
+});
