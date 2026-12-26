@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../db/pool', () => ({ pool: { query: vi.fn() }, checkDatabase: vi.fn(), closePool: vi.fn() }));
 
 import { createApp } from '../app';
-import { adminAuth } from '../middleware/adminAuth';
+import { ownerAuth } from '../middleware/adminAuth';
 import { errorHandler } from '../middleware/errors';
 import { chatLimiter, llmLimiter } from '../middleware/rateLimits';
 import router from '../routes';
@@ -172,8 +172,8 @@ describe('LLM limiter', () => {
     expect(chain(method, path)).toContain(llmLimiter);
   });
 
-  it('runs after adminAuth on append, so rejected callers cannot spend the budget', () => {
-    expect(chain('post', '/stories/:storyId/chapters').slice(0, 2)).toEqual([adminAuth, llmLimiter]);
+  it('runs after ownerAuth on append, so rejected callers cannot spend the budget', () => {
+    expect(chain('post', '/stories/:storyId/chapters').slice(0, 2)).toEqual([ownerAuth, llmLimiter]);
   });
 
   it('leaves chat on its own limiter and theory reads unlimited', () => {

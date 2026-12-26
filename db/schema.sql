@@ -674,3 +674,12 @@ BEGIN
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_llm_usage_account ON llm_usage (account_id);
+
+-- Portrait generations started per account per day (accounts mode; local mode keeps the one global
+-- count in image_generation_days).
+CREATE TABLE IF NOT EXISTS image_generation_account_days (
+    account_id UUID NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    day        DATE NOT NULL,
+    used       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, day)
+);

@@ -11,6 +11,7 @@ import { timingSafeEqual } from 'crypto';
 import type { Request, RequestHandler } from 'express';
 
 import { env } from '../config/env';
+import { requireAccount } from './auth';
 import { forbidden, unauthorized } from './errors';
 
 const safeEqual = (a: string, b: string): boolean => {
@@ -40,4 +41,14 @@ export const adminAuth: RequestHandler = (req, _res, next) => {
     return;
   }
   next();
+};
+
+/**
+ * A route that changes or costs something inside one library (upload, chapter edits, own jobs). In
+ * accounts mode any signed-in account may use it: middleware/storyAccess and the list filters confine
+ * it to its own. In local mode it is an admin route, as before.
+ */
+export const ownerAuth: RequestHandler = (req, res, next) => {
+  if (env.authMode === 'accounts') requireAccount(req, res, next);
+  else adminAuth(req, res, next);
 };

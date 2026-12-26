@@ -4,8 +4,9 @@
  * Ids that arrive in a query or body go through `assertStoryAccess`.
  */
 
-import type { Router } from 'express';
+import type { Request, Router } from 'express';
 
+import { env } from '../config/env';
 import { pool } from '../db/pool';
 import { isScoping } from '../services/libraryScope';
 import { currentAccountId } from '../services/requestContext';
@@ -19,6 +20,8 @@ interface Owned {
   sql: string;
   /** Job ids are text. */
   anyId?: boolean;
+  /** An administrator may act on another account's. Only for actions that reveal nothing. */
+  adminToo?: boolean;
 }
 
 const inStory = (label: string, from: string, id: string): Owned => ({
@@ -37,7 +40,14 @@ export const OWNED_PARAMS: Record<string, Owned> = {
     'generated_images g JOIN kg_entities t ON t.entity_id = g.entity_id', 'g.image_id'),
   submissionId: inStory('Submission', 'theory_submissions t', 't.submission_id'),
   jobId: { label: 'Job', sql: 'SELECT 1 FROM ingest_jobs WHERE job_id = $1 AND account_id = $2', anyId: true },
+  cancelJobId: {
+    label: 'Job', sql: 'SELECT 1 FROM ingest_jobs WHERE job_id = $1 AND account_id = $2', anyId: true,
+    adminToo: true,
+  },
 };
+
+const actsAsAdmin = (req: Request, owned: Owned): boolean =>
+  Boolean(owned.adminToo) && env.authMode === 'accounts' && req.account?.isAdmin === true;
 
 const assertOwned = async (owned: Owned, id: string): Promise<void> => {
   if (!isScoping()) return;
@@ -52,8 +62,9 @@ export const assertStoryAccess = (storyId: string): Promise<void> => assertOwned
 /** Guard every owned parameter of the router's routes, including routes added later. */
 export const registerStoryAccess = (router: Router): void => {
   for (const [name, owned] of Object.entries(OWNED_PARAMS)) {
-    router.param(name, (_req, _res, next, value: string) => {
-      assertOwned(owned, value).then(() => next(), next);
+    router.param(name, (req, _res, next, value: string) => {
+      if (actsAsAdmin(req, owned)) next();
+      else assertOwned(owned, value).then(() => next(), next);
     });
   }
 };

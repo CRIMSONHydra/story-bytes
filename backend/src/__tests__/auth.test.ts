@@ -22,7 +22,7 @@ vi.mock('../services/sessions', () => ({
 import { createApp } from '../app';
 import { env } from '../config/env';
 import { pool } from '../db/pool';
-import { adminAuth } from '../middleware/adminAuth';
+import { adminAuth, ownerAuth } from '../middleware/adminAuth';
 import { errorHandler } from '../middleware/errors';
 import { createRateLimiter, loginKey, rateLimitKey } from '../middleware/rateLimits';
 import { checkCredentials, createAccount } from '../services/accounts';
@@ -203,6 +203,28 @@ describe('admin routes by AUTH_MODE', () => {
       const res = await request(app(false)).get('/admin').set('Authorization', 'Bearer secret');
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('FORBIDDEN');
+    } finally {
+      env.adminToken = undefined;
+    }
+  });
+
+  it('lets any account through an owner route, and applies the token in local mode', async () => {
+    const owner = express();
+    owner.get('/x', (req, _res, next) => {
+      if (req.query.signedIn) req.account = ACCOUNT;
+      next();
+    }, ownerAuth, (_req, res) => res.sendStatus(200));
+    owner.use(errorHandler);
+
+    accountsMode();
+    expect((await request(owner).get('/x?signedIn=1')).status).toBe(200);
+    expect((await request(owner).get('/x')).status).toBe(401);
+
+    env.authMode = 'local';
+    env.adminToken = 'secret';
+    try {
+      expect((await request(owner).get('/x?signedIn=1')).status).toBe(401);
+      expect((await request(owner).get('/x').set('Authorization', 'Bearer secret')).status).toBe(200);
     } finally {
       env.adminToken = undefined;
     }

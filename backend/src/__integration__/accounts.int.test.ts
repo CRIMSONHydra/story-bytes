@@ -13,10 +13,17 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { A_CANARY, seedLibrary, type Library } from './accountsFixtures';
+import { insertRow } from './inserts';
 import { setupIntegrationDb, teardownIntegrationDb } from './setup';
 
+// Read by config/models at import, which the static fixture imports reach.
+vi.hoisted(() => {
+  process.env.IMAGE_GEN_DAILY_CAP = '1';
+});
 vi.mock('../services/llm', () => import('./llmMock.js'));
-vi.mock('../services/generator', () => ({ generateImage: vi.fn() }));
+vi.mock('../services/generator', () => ({
+  generateImage: vi.fn(async () => ({ data: Buffer.from('89504e470d0a1a0a', 'hex'), mimeType: 'image/png' })),
+}));
 vi.mock('../jobs/queue', () => ({
   enqueueIngest: vi.fn(), enqueueIngestContinue: vi.fn(), enqueueTheory: vi.fn(), enqueueBackfill: vi.fn(),
   enqueueEmbedChapter: vi.fn(), cancelQueuedJob: vi.fn(),
@@ -103,8 +110,9 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
         accountId: a.accountId, email: 'a@example.test', isAdmin: true, authMode: 'accounts',
       });
       expect((await as(b).get('/auth/me')).body.isAdmin).toBe(false);
-      expect((await as(b).get('/admin/stories')).status).toBe(403);
-      expect((await as(b).get('/admin/usage')).status).toBe(403);
+      expect((await as(b).get('/admin/traces/00000000-0000-4000-8000-000000000000')).status).toBe(403);
+      expect((await as(b).get('/admin/usage?groupBy=account')).status).toBe(403);
+      expect((await as(b).get('/admin/jobs?scope=all')).status).toBe(403);
     });
 
     it('logs in with the right password only, storing just a hash of the token', async () => {
@@ -201,16 +209,10 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
         ['update story', () => u().patch(`/admin/stories/${s}`, { seriesTitle: 'mine now' })],
         ['delete story', () => u().delete(`/admin/stories/${s}`)],
         ['backfill', () => u().post(`/admin/stories/${s}/backfill`)],
-        ['trace', () => u().get(`/admin/traces/${l.traceId}`)],
         ['ingest into story', () => u().post('/admin/ingest')
           .field('targetStoryId', s).attach('file', Buffer.from('a new chapter'), 'next.txt')],
       ];
     };
-
-    beforeAll(async () => {
-      // Admin, so that the admin routes are refused by ownership and not by role.
-      await pool.query('UPDATE accounts SET is_admin = TRUE WHERE account_id = $1', [b.accountId]);
-    });
 
     it('answers 404 everywhere and changes nothing', async () => {
       const before = await snapshotOfA();
@@ -222,12 +224,18 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
       expect(await snapshotOfA()).toBe(before);
     });
 
+    it('keeps traces to administrators, who see only their own', async () => {
+      expect((await as(b).get(`/admin/traces/${libraryA.traceId}`)).status).toBe(403);
+      expect((await as(a).get(`/admin/traces/${libraryB.traceId}`)).status).toBe(404);
+      expect((await as(a).get(`/admin/traces/${libraryA.traceId}`)).status).toBe(200);
+    });
+
     it('reaches its own equivalents, so the 404s are about ownership', async () => {
       for (const path of [
         `/stories/${libraryB.story.storyId}`, `/chapters/${libraryB.chapterId}`,
         `/theories/${libraryB.submissionId}`, `/generated-images/${libraryB.imageId}`,
         `/assets/${libraryB.assetId}/image`, `/users/${libraryB.profileId}`, `/jobs/${libraryB.jobId}`,
-        `/admin/traces/${libraryB.traceId}`, `/entities/${libraryB.story.visibleEntityId}?upToChapter=3`,
+        `/entities/${libraryB.story.visibleEntityId}?upToChapter=3`,
       ]) {
         expect((await as(b).get(path)).status, path).toBe(200);
       }
@@ -324,6 +332,106 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
       const candidates = await runAsAccount(b.accountId, () => suggestUploadTarget('The Same Saga ch 9.txt'));
       expect(candidates.length).toBeGreaterThan(0);
       for (const c of candidates) expect(libraryB.story.seriesIds).toContain(c.storyId);
+    });
+  });
+
+  describe('an ordinary account manages its own library', () => {
+    let c: Session;
+    let storyId: string;
+
+    beforeAll(async () => {
+      c = await signup('c@example.test');
+      storyId = await insertRow(pool, 'stories', 'story_id', {
+        title: 'C Book', series_title: SERIES, volume_number: 1, account_id: c.accountId,
+      });
+    });
+
+    it('uploads, sees its own suggestion, confirms and cancels', async () => {
+      const sent = await as(c).post('/admin/ingest').attach('file', Buffer.from('loose pages of C'), 'loose.txt');
+      expect(sent.status).toBe(202);
+      const { jobId } = sent.body;
+      await pool.query(
+        `UPDATE ingest_jobs SET status = 'awaiting_confirmation', extracted_json = 'x.json', awaiting_since = NOW(),
+                suggestion = $2, error = 'Python process exited 1: /srv/secret' WHERE job_id = $1`,
+        [jobId, JSON.stringify({ as: 'chapter', targetStoryId: storyId, title: 'Two', candidates: [] })],
+      );
+      const job = await as(c).get(`/jobs/${jobId}`);
+      expect(job.body.job.suggestion).toMatchObject({ targetStoryId: storyId });
+      expect(job.text).not.toContain('/srv/secret');
+      const list = await as(c).get('/admin/jobs');
+      expect(list.body.jobs.map((j: { jobId: string }) => j.jobId)).toEqual([jobId]);
+      expect(list.text).not.toContain('/srv/secret');
+      expect((await as(c).post(`/admin/jobs/${jobId}/confirm`, { as: 'volume' })).status).toBe(202);
+      expect((await as(c).post(`/admin/jobs/${jobId}/cancel`)).status).toBe(200);
+    });
+
+    it('edits chapters and series, backfills and deletes', async () => {
+      const appended = await as(c).post(`/stories/${storyId}/chapters`, { title: 'One', text: 'Some prose of my own.' });
+      expect(appended.status).toBe(202);
+      await pool.query(`UPDATE ingest_jobs SET status = 'completed' WHERE story_id = $1`, [storyId]);
+      const { chapterId } = appended.body;
+      expect((await as(c).patch(`/chapters/${chapterId}`, { title: 'Renamed' })).status).toBe(200);
+      expect((await as(c).post(`/stories/${storyId}/chapters/reorder`, { order: [chapterId] })).status).toBe(200);
+      expect((await as(c).delete(`/chapters/${chapterId}`)).status).toBe(200);
+      expect((await as(c).patch(`/admin/stories/${storyId}`, { volumeNumber: 3 })).status).toBe(200);
+      expect((await as(c).get('/admin/stories')).body).toHaveLength(1);
+      expect((await as(c).post(`/admin/stories/${storyId}/backfill`)).status).toBe(202);
+      await pool.query(`UPDATE ingest_jobs SET status = 'completed' WHERE story_id = $1`, [storyId]);
+      expect((await as(c).delete(`/admin/stories/${storyId}`)).status).toBe(204);
+    });
+
+    it('sees its own usage only', async () => {
+      await pool.query('DELETE FROM llm_usage');
+      await pool.query(
+        `INSERT INTO llm_usage (context, model, input_tokens, account_id)
+         VALUES ('mine', 'm', 1, $1), ('theirs', 'm', 2, $2), ('system', 'm', 4, NULL)`,
+        [c.accountId, a.accountId],
+      );
+      const own = await as(c).get('/admin/usage');
+      expect(own.status).toBe(200);
+      expect(own.body.rows.map((r: { context: string }) => r.context)).toEqual(['mine']);
+      expect((await as(a).get('/admin/usage')).body.totalCalls).toBe(3);
+    });
+  });
+
+  describe('administrators across accounts', () => {
+    it('list and cancel every job without seeing what is in it', async () => {
+      const jobId = 'stuck-job-of-b';
+      await pool.query(
+        `INSERT INTO ingest_jobs (job_id, filename, series_title, status, account_id, error)
+         VALUES ($1, 'B SECRET TITLE.epub', 'B SECRET SERIES', 'awaiting_confirmation', $2, 'B SECRET ERROR')`,
+        [jobId, b.accountId],
+      );
+      const all = await as(a).get('/admin/jobs?scope=all');
+      expect(all.status).toBe(200);
+      expect(all.body.jobs).toContainEqual({
+        jobId, accountId: b.accountId, status: 'awaiting_confirmation', queue: 'ingest',
+        createdAt: expect.any(String), updatedAt: expect.any(String),
+      });
+      expect(all.text).not.toContain('SECRET');
+      expect((await as(a).get('/admin/jobs')).text).not.toContain(jobId);
+      expect((await as(a).get(`/jobs/${jobId}`)).status).toBe(404);
+
+      const cancelled = await as(a).post(`/admin/jobs/${jobId}/cancel`);
+      expect(cancelled.body).toEqual({ jobId, status: 'cancelled' });
+    });
+
+    it('cannot read or change another account\'s story', async () => {
+      const s = libraryB.story.storyId;
+      expect((await as(a).get(`/stories/${s}`)).status).toBe(404);
+      expect((await as(a).delete(`/admin/stories/${s}`)).status).toBe(404);
+    });
+  });
+
+  describe('daily image cap', () => {
+    const portrait = (session: Session, library: Library) => as(session).post(
+      `/stories/${library.story.storyId}/entities/${library.story.visibleEntityId}/image?upToChapter=3&force=1`,
+    );
+
+    it('is counted per account', async () => {
+      expect((await portrait(a, libraryA)).body.status).toBe('ready');
+      expect((await portrait(a, libraryA)).body).toEqual({ status: 'blocked', reason: 'Daily image cap reached' });
+      expect((await portrait(b, libraryB)).body.status).toBe('ready');
     });
   });
 

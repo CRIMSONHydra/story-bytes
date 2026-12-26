@@ -130,8 +130,17 @@ By default (`AUTH_MODE=local`) there is no login: one library, several reading p
   SameSite=Lax, `Secure` in production, and lasts 30 days from last use.
 - Each account's library is private: stories, series, progress, profiles, jobs, images and traces.
   Another account's id answers 404, and uploading the same file makes your own copy.
-- `/api/admin/*` needs an admin account: the first one to sign up. `ADMIN_TOKEN` is not used.
-- Rate limits are per account, and `GET /api/admin/usage?groupBy=account` reports token usage per account.
+- Every account manages its own library: upload, confirm and cancel its jobs, edit and delete its
+  chapters and stories, backfill, generate portraits. The paths are unchanged (several are still under
+  `/api/admin/`). `ADMIN_TOKEN` is not used.
+- The first account to sign up is the administrator. Only it can see every account's usage
+  (`GET /api/admin/usage`; others get their own from the same path), list every account's jobs
+  (`GET /api/admin/jobs?scope=all`: ids, state and owner, nothing about the upload), cancel any job,
+  and read RAG traces of its own stories. It cannot read or change another account's library.
+- Rate limits and the daily portrait cap (`IMAGE_GEN_DAILY_CAP`) are per account, and the
+  administrator's `GET /api/admin/usage?groupBy=account` reports token usage per account.
+- While signup is enabled, signing up with a registered email answers 409, so anyone can learn whether
+  an email has an account. Leave `SIGNUP_ENABLED` off except while creating accounts.
 - There is no login page yet, so this mode is API-only for now.
 
 Apply the migrations first (`pnpm --filter backend migrate:up`); a Docker volume that already has data
@@ -139,18 +148,17 @@ does not re-run `db/schema.sql`. Books loaded from the command line go to the lo
 `load_to_db.py --account-id <uuid>` says otherwise.
 
 **Your existing library** belongs to the built-in local account, which cannot be logged into, so it is
-not visible after switching. To hand it to your own account (after signing up; one way, back up first):
+not visible after switching. Sign up, then hand it to your account (back up first; there is no command
+to move it back):
 
-```sql
-BEGIN;
-UPDATE stories     SET account_id = a.account_id FROM accounts a
- WHERE a.email = 'you@example.com' AND stories.account_id = '00000000-0000-0000-0000-0000000000a1';
-UPDATE users       SET account_id = a.account_id FROM accounts a
- WHERE a.email = 'you@example.com' AND users.account_id = '00000000-0000-0000-0000-0000000000a1';
-UPDATE ingest_jobs SET account_id = a.account_id FROM accounts a
- WHERE a.email = 'you@example.com' AND ingest_jobs.account_id = '00000000-0000-0000-0000-0000000000a1';
-COMMIT;
+```bash
+pnpm --filter backend accounts:claim-local -- --email you@example.com
+# in the Docker image:  node backend/dist/scripts/claimLocal.js --email you@example.com
 ```
+
+It moves stories, profiles (with their reading progress), jobs and usage in one transaction. It refuses
+an unknown email, a library with a job still running, or a file the account already has, and running it
+again does nothing.
 
 Moving back to `local` mode shows only the local account's library, never another account's.
 

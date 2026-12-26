@@ -55,6 +55,15 @@ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS idx_llm_usage_account ON llm_usage (account_id);
 
+-- Portrait generations started per account per day (accounts mode; local mode keeps the one global
+-- count in image_generation_days).
+CREATE TABLE IF NOT EXISTS image_generation_account_days (
+    account_id UUID NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    day        DATE NOT NULL,
+    used       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, day)
+);
+
 -- Down Migration
 -- Fails if two libraries hold the same file, which the old unique key cannot express.
 ALTER TABLE llm_usage DROP COLUMN IF EXISTS account_id;
@@ -63,5 +72,6 @@ ALTER TABLE stories ADD CONSTRAINT stories_external_id_key UNIQUE (external_id);
 ALTER TABLE ingest_jobs DROP COLUMN IF EXISTS account_id;
 ALTER TABLE stories DROP COLUMN IF EXISTS account_id;
 ALTER TABLE users DROP COLUMN IF EXISTS account_id;
+DROP TABLE IF EXISTS image_generation_account_days;
 DROP TABLE IF EXISTS sessions;
 DROP TABLE IF EXISTS accounts;

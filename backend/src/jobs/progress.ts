@@ -214,6 +214,23 @@ export const listIngestJobs = async (limit = 50): Promise<IngestJob[]> => {
   return rows.map(mapJob);
 };
 
+export type JobSummary = Pick<IngestJob, 'jobId' | 'status' | 'queue' | 'createdAt' | 'updatedAt'> & {
+  accountId: string;
+};
+
+/** Every account's jobs for an operator: nothing that says what was uploaded. */
+export const listAllJobSummaries = async (limit = 100): Promise<JobSummary[]> => {
+  const { rows } = await pool.query<{
+    job_id: string; account_id: string; status: JobStatus; queue: string; created_at: Date; updated_at: Date;
+  }>(
+    `SELECT job_id, account_id, status, queue, created_at, updated_at
+     FROM ingest_jobs ORDER BY created_at DESC LIMIT $1`, [limit]);
+  return rows.map((r) => ({
+    jobId: r.job_id, accountId: r.account_id, status: r.status, queue: r.queue,
+    createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
+  }));
+};
+
 /**
  * Dedup on identical file bytes within the caller's library: the latest such job is reused if it is waiting for confirmation, if
  * it is still in flight (and showed life within the hour), or completed with a story that exists. A completed job whose story still has

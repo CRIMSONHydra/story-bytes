@@ -48,9 +48,9 @@ export interface UsageSummary {
   totalCalls: number;
 }
 
-const BY_MODEL = `SELECT model, context, COUNT(*) AS calls,
+const byModel = (where: string): string => `SELECT model, context, COUNT(*) AS calls,
         SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens
- FROM llm_usage GROUP BY model, context ORDER BY model, context`;
+ FROM llm_usage ${where} GROUP BY model, context ORDER BY model, context`;
 
 const BY_ACCOUNT = `SELECT u.account_id, a.email, u.model, u.context, COUNT(*) AS calls,
         SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens
@@ -58,13 +58,20 @@ const BY_ACCOUNT = `SELECT u.account_id, a.email, u.model, u.context, COUNT(*) A
  GROUP BY u.account_id, a.email, u.model, u.context
  ORDER BY a.email NULLS LAST, u.model, u.context`;
 
-/** Aggregate usage by (model, context), optionally per account, pricing each group at read time. */
-export const getUsageSummary = async (groupBy?: 'account'): Promise<UsageSummary> => {
+/**
+ * Aggregate usage by (model, context), pricing each group at read time: of everyone, per account
+ * (`groupBy`), or of one account only (`accountId`).
+ */
+export const getUsageSummary = async (
+  { groupBy, accountId }: { groupBy?: 'account'; accountId?: string } = {},
+): Promise<UsageSummary> => {
+  const [sql, params] = accountId ? [byModel('WHERE account_id = $1'), [accountId]]
+    : [groupBy === 'account' ? BY_ACCOUNT : byModel(''), []];
   const { rows } = await pool.query<{
     model: string; context: string; calls: string;
     input_tokens: string; output_tokens: string;
     account_id?: string | null; email?: string | null;
-  }>(groupBy === 'account' ? BY_ACCOUNT : BY_MODEL);
+  }>(sql, params);
 
   const summary: UsageRow[] = rows.map((r) => {
     const inputTokens = Number(r.input_tokens);

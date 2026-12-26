@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.mts",
     "test:watch": "vitest watch",
+    "accounts:claim-local": "tsx src/scripts/claimLocal.ts",
     "smoke:models": "tsx src/scripts/smokeModels.ts",
     "trial:models": "tsx src/scripts/modelTrial.ts",
     "migrate": "node-pg-migrate -m ../db/migrations -j sql --migrations-table schema_migrations",
