@@ -9,8 +9,8 @@ import { logger } from './logger';
 import { rewriteQuery, type ChatTurn, type QueryIntent } from './rewrite';
 import { reciprocalRankFusion, applyFloor } from './fusion';
 import { buildStoryContext } from './contextBuilder';
-import { saveRagTrace, getStoriesInSeries } from './db';
-import { summarizeStory } from './summaryService';
+import { saveRagTrace } from './db';
+import { summarizeSeriesSoFar } from './summaryService';
 import {
   findSimilarBlocks,
   findSimilarExternalKnowledge,
@@ -244,25 +244,6 @@ const guardAnswer = async (
 };
 
 /**
- * Summary intent: every earlier volume of the series in full, then the current one up to the
- * boundary. A story outside any series has no series rows and is summarized on its own.
- */
-const summarizeSoFar = async (storyId: string, boundary: number): Promise<string> => {
-  const series = await getStoriesInSeries(storyId);
-  const currentIdx = series.findIndex((s) => s.story_id === storyId);
-  if (currentIdx < 0) return summarizeStory(storyId, boundary);
-
-  const parts: string[] = [];
-  for (let i = 0; i <= currentIdx; i++) {
-    const vol = series[i];
-    // Prior volumes are fully read; summarizeStory clamps this to their last chapter.
-    const upTo = i < currentIdx ? Number.MAX_SAFE_INTEGER : boundary;
-    parts.push(`## ${vol.title}\n\n${await summarizeStory(vol.story_id, upTo)}`);
-  }
-  return parts.join('\n\n---\n\n');
-};
-
-/**
  * Answers a user's question about a story using RAG with hybrid search
  * and image-aware responses.
  */
@@ -277,8 +258,7 @@ export const answerQuery = async (
   const traceId = randomUUID();
   try {
     // Resolve the spoiler boundary server-side (default-deny: an omitted currentChapter falls back to
-    // reading_progress, then -1 — never "everything"). priorVolumeIds come from resolveSpoilerScope,
-    // ordered by volume_number (not the old lexicographic title sort).
+    // reading_progress, then -1 — never "everything"), along with the prior volumes of the series.
     const scope = await resolveSpoilerScope(storyId, currentChapter, userId);
     const boundary = scope.maxChapterOrder;
     const priorVolumeIds = scope.priorVolumeIds.length > 0 ? scope.priorVolumeIds : undefined;
@@ -294,7 +274,7 @@ export const answerQuery = async (
     // Handle summary queries using the summarization pipeline
     if (plan.intent === 'summary') {
       return {
-        answer: await summarizeSoFar(storyId, boundary),
+        answer: await summarizeSeriesSoFar(storyId, boundary),
         sources: [],
         images: [],
         confidence: 'high',

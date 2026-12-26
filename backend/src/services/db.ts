@@ -4,25 +4,10 @@
  */
 
 import { pool } from '../db/pool';
+import { listSeriesVolumes } from './spoilerScope';
 
 export const getAllStories = async () => {
   const result = await pool.query('SELECT * FROM stories ORDER BY created_at DESC');
-  return result.rows;
-};
-
-/**
- * Get all stories in the same series, ordered by title (for cross-volume search).
- * Returns story_ids that share the same series_title.
- */
-export const getStoriesInSeries = async (storyId: string): Promise<{ story_id: string; title: string }[]> => {
-  const result = await pool.query(
-    `SELECT s2.story_id, s2.title
-     FROM stories s1
-     JOIN stories s2 ON s2.series_title = s1.series_title
-     WHERE s1.story_id = $1
-     ORDER BY s2.title ASC`,
-    [storyId]
-  );
   return result.rows;
 };
 
@@ -60,14 +45,14 @@ export const getChapterById = async (chapterId: string) => {
  * Get all volumes in a series with their filtered chapter lists (for spoiler selector).
  */
 export const getSeriesChapters = async (storyId: string) => {
-  const seriesStories = await getStoriesInSeries(storyId);
+  const volumes = await listSeriesVolumes(storyId);
   const result = [];
 
-  for (const story of seriesStories) {
-    const chapters = await getChaptersByStoryId(story.story_id);
+  for (const volume of volumes) {
+    const chapters = await getChaptersByStoryId(volume.storyId);
     result.push({
-      story_id: story.story_id,
-      story_title: story.title,
+      story_id: volume.storyId,
+      story_title: volume.title,
       chapters: chapters.map((c: { chapter_order: number; title: string }) => ({
         chapter_order: c.chapter_order,
         title: c.title,

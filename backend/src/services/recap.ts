@@ -9,7 +9,7 @@
  */
 
 import { pool } from '../db/pool';
-import { summarizeStory } from './summaryService';
+import { summarizeSeriesSoFar } from './summaryService';
 import { logger } from './logger';
 import {
   storyHasGraph,
@@ -70,7 +70,7 @@ export const buildRecap = async (
 
   const [storySoFar, recentChapters, hasGraph] = await Promise.all([
     // Deliberate degrade: the rest of the recap is still useful without the generated summary.
-    summarizeStory(storyId, maxChapterOrder).catch((err: unknown) => {
+    summarizeSeriesSoFar(storyId, maxChapterOrder).catch((err: unknown) => {
       logger.error({ err }, 'Recap summary failed (non-fatal)');
       return '';
     }),

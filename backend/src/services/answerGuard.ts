@@ -12,7 +12,7 @@
 import { pool } from '../db/pool';
 import { generateJson } from './llm';
 import { logger } from './logger';
-import { getPriorVolumeIds } from './spoilerScope';
+import { listSeriesVolumes, priorVolumesOf } from './spoilerScope';
 
 export const GUARD_SYSTEM =
   'You are a spoiler-safety guard. Decide whether a passage reveals or lets a reader infer any of ' +
@@ -70,25 +70,37 @@ interface EntityNames {
   all: string[];
   /** The ones the reader has already met. */
   visible: string[];
-  /** Aliases first used past the boundary: an identity reveal, even for a known entity. */
+  /** Names first used past the boundary: an identity reveal, even for a known entity. */
   future: string[];
 }
 
-/** Group name rows per entity. Everything in a prior volume has been read. */
-const groupEntityNames = (rows: EntityNameRow[], storyId: string, boundary: number): Map<string, EntityNames> => {
+/**
+ * Group name rows per entity. Everything in a prior volume has been read; in the current volume, what
+ * lies within the boundary; nothing of any other volume (later or unnumbered).
+ */
+const groupEntityNames = (
+  rows: EntityNameRow[],
+  storyId: string,
+  priorVolumeIds: ReadonlySet<string>,
+  boundary: number,
+): Map<string, EntityNames> => {
   const entities = new Map<string, EntityNames>();
   for (const r of rows) {
-    const read = r.story_id !== storyId;
+    const read = priorVolumeIds.has(r.story_id);
+    const current = r.story_id === storyId;
+    const reached = (order: number | null): boolean =>
+      read || (current && order !== null && order <= boundary);
     let names = entities.get(r.entity_id);
     if (!names) {
-      const canonicalVisible = read || r.first_chapter_order <= boundary;
-      names = { all: [r.canonical_name], visible: canonicalVisible ? [r.canonical_name] : [], future: [] };
+      const canonical = r.canonical_name;
+      names = reached(r.first_chapter_order)
+        ? { all: [canonical], visible: [canonical], future: [] }
+        : { all: [canonical], visible: [], future: [canonical] };
       entities.set(r.entity_id, names);
     }
     if (r.alias === null) continue;
     names.all.push(r.alias);
-    if (read || (r.alias_order !== null && r.alias_order <= boundary)) names.visible.push(r.alias);
-    else names.future.push(r.alias);
+    (reached(r.alias_order) ? names.visible : names.future).push(r.alias);
   }
   return entities;
 };
@@ -105,9 +117,10 @@ const mentions = (text: string, name: string): boolean => {
 
 /**
  * True if `answer` names something the reader has not met: any name of an entity with neither its
- * canonical name nor an alias visible at `boundary`, or a later alias of a visible entity (the
- * masked man's real name). A name that some visible entity also uses is not a leak (entities are
- * stored per volume, so a returning character has a row in each). Errors count as a leak.
+ * canonical name nor an alias visible at `boundary` (including every entity of a later or unnumbered
+ * volume), or a later name of a visible entity (the masked man's real name). A name that some visible
+ * entity also uses is not a leak (entities are stored per volume, so a returning character has a row
+ * in each). Errors count as a leak.
  */
 export const checkFutureEntityMentions = async (
   answer: string,
@@ -115,16 +128,18 @@ export const checkFutureEntityMentions = async (
   boundary: number,
 ): Promise<boolean> => {
   try {
-    const priorVolumeIds = await getPriorVolumeIds(storyId);
+    const volumes = await listSeriesVolumes(storyId);
+    const priorVolumeIds = new Set(priorVolumesOf(volumes, storyId).map((v) => v.storyId));
+    const otherVolumeIds = volumes.map((v) => v.storyId).filter((id) => id !== storyId);
     const { rows } = await pool.query<EntityNameRow>(
       `SELECT e.entity_id, e.story_id, e.canonical_name, e.first_chapter_order,
               a.alias, a.first_chapter_order AS alias_order
        FROM kg_entities e
        LEFT JOIN kg_entity_aliases a ON a.entity_id = e.entity_id
        WHERE e.story_id = ANY($1::uuid[])`,
-      [[storyId, ...priorVolumeIds]],
+      [[storyId, ...otherVolumeIds]],
     );
-    const entities = [...groupEntityNames(rows, storyId, boundary)];
+    const entities = [...groupEntityNames(rows, storyId, priorVolumeIds, boundary)];
     const known = new Set(entities.flatMap(([, names]) => names.visible.map(normalize)));
     for (const [entityId, names] of entities) {
       const unmet = names.visible.length > 0 ? names.future : names.all;

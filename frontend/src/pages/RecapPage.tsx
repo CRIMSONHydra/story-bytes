@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 
 import { API_BASE } from '../config';
@@ -168,7 +169,9 @@ export default function RecapPage() {
           {storySoFar && (
             <section className="recap-section">
               <h3>Story so far</h3>
-              <p className="recap-prose">{storySoFar}</p>
+              <div className="recap-prose">
+                <ReactMarkdown>{storySoFar}</ReactMarkdown>
+              </div>
             </section>
           )}
 

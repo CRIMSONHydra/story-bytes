@@ -3,16 +3,26 @@ import { z } from 'zod';
 import { randomUUID, createHash } from 'crypto';
 import { unlink, copyFile, mkdir, rm, readFile } from 'fs/promises';
 import { resolve, basename } from 'path';
-import { getAdminStories, deleteStory, getDistinctSeries } from '../services/admin';
+import { getAdminStories, deleteStory, getDistinctSeries, updateStorySeries } from '../services/admin';
 import { getRagTrace } from '../services/db';
 import { getProjectRoot } from './assets';
-import { asyncHandler, badRequest, invalidId, notFound } from '../middleware/errors';
+import { asyncHandler, badRequest, fromZod, invalidId, notFound } from '../middleware/errors';
 import { enqueueIngest, enqueueBackfill } from '../jobs/queue';
 import { createIngestJob, findReusableJobBySha } from '../jobs/progress';
 import { getStoryById } from '../services/db';
 import { ALLOWED_EXTENSIONS } from '../middleware/upload';
 
 const uuidSchema = z.string().uuid();
+
+/** Largest value of the Postgres int column. */
+const MAX_VOLUME_NUMBER = 2_147_483_647;
+
+const storySeriesSchema = z
+  .strictObject({
+    seriesTitle: z.string().trim().min(1).nullable().optional(),
+    volumeNumber: z.number().int().min(1).max(MAX_VOLUME_NUMBER).nullable().optional(),
+  })
+  .refine((body) => Object.keys(body).length > 0, 'Provide seriesTitle and/or volumeNumber');
 
 /** M9: inspect a RAG trace by id (debugging / eval). */
 export const handleGetTrace = asyncHandler(async (req: Request, res: Response) => {
@@ -50,6 +60,18 @@ export const handleAdminDeleteStory = asyncHandler(async (req: Request, res: Res
   const deleted = await deleteStory(parsed.data);
   if (!deleted) throw notFound('Story not found');
   res.status(204).send();
+});
+
+/** Set a story's series and volume number, which decide what counts as already read. */
+export const handleAdminUpdateStory = asyncHandler(async (req: Request, res: Response) => {
+  const storyId = uuidSchema.safeParse(req.params.storyId);
+  if (!storyId.success) throw invalidId('Invalid story ID');
+  const body = storySeriesSchema.safeParse(req.body);
+  if (!body.success) throw fromZod(body.error);
+
+  const story = await updateStorySeries(storyId.data, body.data);
+  if (!story) throw notFound('Story not found');
+  res.json(story);
 });
 
 const ALLOWED_EXT = ALLOWED_EXTENSIONS; // single source of truth (middleware/upload.ts)

@@ -417,6 +417,8 @@ Phase 1 (Fix embeddings)
   search errors, HNSW iterative scan (migration 1700000000012 backfills the flag; run `pnpm migrate:up`)
 - [x] Spoiler hardening: chat requires a story, story-so-far summaries, fail-closed future-entity and
   payoff guards, guarded foreshadow links only, boundaries clamped with a `-1` default
+- [x] One volume-ordering rule: `volume_number` only, NULL never prior; recap and chat summaries cover prior
+  volumes; later/unnumbered volumes' entities are guarded; admin can set series and volume number
 - [ ] Serve images from the asset store (`DATA_DIR`)
 
 ## Key Decisions

@@ -155,6 +155,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below |
 | GET | `/api/jobs/:jobId` | Ingest job status + event stream (M5) |
 | GET | `/api/admin/jobs` | Recent ingest jobs (admin) · `POST /api/admin/jobs/:jobId/cancel` |
+| PATCH | `/api/admin/stories/:storyId` | Set `{seriesTitle?, volumeNumber?}` (admin). `volume_number` is the only series order; NULL is never a prior volume (`listSeriesVolumes` in `services/spoilerScope.ts`) |
 | GET | `/api/admin/usage` | LLM token usage + read-time cost (M6, admin) |
 | GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management (M13); paste-append `POST /api/stories/:id/chapters` + `/estimate` |
 | GET/POST | `/api/stories/:id/cast`, `/entities/:id/image`, `/generated-images/:id` | Character cast + spoiler-safe image generation (M17) |

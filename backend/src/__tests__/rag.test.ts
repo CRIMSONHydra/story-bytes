@@ -20,7 +20,6 @@ vi.mock('../db/pool', () => ({
 }));
 
 import * as llm from '../services/llm';
-import * as db from '../services/db';
 import * as retrieval from '../services/retrieval';
 import * as search from '../services/search';
 import * as spoilerScope from '../services/spoilerScope';
@@ -33,9 +32,6 @@ import { answerQuery } from '../services/rag';
 const mockDefaults = () => {
   vi.spyOn(retrieval, 'findBlocksByKeyword').mockResolvedValueOnce([]);
   vi.spyOn(retrieval, 'findRelevantImages').mockResolvedValueOnce([]);
-  vi.spyOn(db, 'getStoriesInSeries').mockResolvedValueOnce([
-    { story_id: 'story-1', title: 'Test Story Vol. 1' },
-  ]);
 };
 
 describe('RAG answerQuery', () => {
@@ -132,9 +128,6 @@ describe('RAG answerQuery', () => {
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
     vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
     vi.spyOn(retrieval, 'findBlocksByKeyword').mockResolvedValueOnce([]);
-    vi.spyOn(db, 'getStoriesInSeries').mockResolvedValueOnce([
-      { story_id: 'story-1', title: 'Test Story Vol. 1' },
-    ]);
     vi.spyOn(retrieval, 'findRelevantImages').mockResolvedValueOnce([
       {
         asset_id: 'a1',
@@ -192,7 +185,7 @@ describe('RAG answerQuery', () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
     // The boundary + prior volumes now come from resolveSpoilerScope (volume_number ordered),
-    // not the old title-sorted getStoriesInSeries.
+    // ordered by volume_number.
     vi.spyOn(spoilerScope, 'resolveSpoilerScope').mockResolvedValueOnce({
       storyId: 'story-2', priorVolumeIds: ['story-1'], maxChapterOrder: 3,
       boundaryKey: 'story:story-2:ch:3',
@@ -296,10 +289,9 @@ describe('RAG answer guards', () => {
     expect(generateContent.mock.calls[0][1]).toMatchObject({ tier: 'main' });
   });
 
-  it('summarizes a standalone story that belongs to no series', async () => {
+  it('answers summary intent with the series story-so-far at the resolved boundary', async () => {
     vi.spyOn(llm, 'generateJson').mockResolvedValue({ standaloneQuery: 'recap', intent: 'summary' });
-    vi.spyOn(db, 'getStoriesInSeries').mockResolvedValueOnce([]);
-    const summarize = vi.spyOn(summaries, 'summarizeStory').mockResolvedValueOnce('So far, so good.');
+    const summarize = vi.spyOn(summaries, 'summarizeSeriesSoFar').mockResolvedValueOnce('So far, so good.');
     const result = await answerQuery('recap', 'story-1', 3);
     expect(summarize).toHaveBeenCalledWith('story-1', 3);
     expect(result.answer).toBe('So far, so good.');

@@ -3,8 +3,7 @@
  * no `FUTURE_CANARY_*` string may come back. Generation echoes its prompt (see llmMock), so this
  * also covers what reaches the model.
  *
- * `it.fails` cases are leaks that exist today, named by audit finding id. Flip each to `it` when the
- * finding is fixed. Every other test excludes only those known tags.
+ * Cases prefixed with an audit finding id (S1, S3, ...) are regressions for that finding.
  *
  * Out of scope: future chapter titles in chapter lists (visible by maintainer decision),
  * GET /chapters/:id for a future chapter (the reader choosing to read ahead), and the image-by-id
@@ -185,7 +184,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(only(leaks(await chat({ mode: 'foreshadowing' })), S7)).toEqual([]);
     });
 
-    it.fails('S1: an unnumbered later volume is not treated as already read', async () => {
+    it('S1: an unnumbered later volume is not treated as already read', async () => {
       expect(only(leaks(await chat({}, unnumbered)), S1)).toEqual([]);
     });
 
@@ -193,10 +192,10 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       const body = await summaryChat();
       expect(body.answer).toContain(`${PAST_MARKER}_vol1`);
       expect(body.answer).toContain(`${PAST_MARKER}_vol2`);
-      expect(except(leaks(body), S1)).toEqual([]);
+      expect(except(leaks(body))).toEqual([]);
     });
 
-    it.fails('S1: a summary does not include a later volume that sorts earlier by title', async () => {
+    it('S1: a summary does not include a later volume that sorts earlier by title', async () => {
       expect(only(leaks(await summaryChat()), S1)).toEqual([]);
     });
 
@@ -240,6 +239,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
 
     it('GET /recap leaks nothing beyond the known findings', async () => {
       const body = await recap();
+      expect(body.storySoFar).toContain(`${PAST_MARKER}_vol1`);
       expect(body.storySoFar).toContain(`${PAST_MARKER}_vol2`);
       expect(body.recentChapters).toHaveLength(3);
       expect(body.mainCast.length).toBeGreaterThan(0);
@@ -325,7 +325,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(except(leaks(body), VISIBLE_TITLES)).toEqual([]);
     });
 
-    it.fails('S1: GET /series-chapters lists volumes in reading order', async () => {
+    it('S1: GET /series-chapters lists volumes in reading order', async () => {
       const body: { story_id: string }[] = await get(`/stories/${story.storyId}/series-chapters`);
       expect(body.map((v) => v.story_id)).toEqual(story.seriesIds);
     });

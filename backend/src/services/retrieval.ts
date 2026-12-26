@@ -143,7 +143,8 @@ export const findSimilarExternalKnowledge = async (
 /**
  * Images nearest to the query. An asset is eligible only when it has an anchoring chapter: within the
  * boundary for the current volume, any for prior volumes. Blocks are joined within the asset's own
- * story, because content-hash hrefs repeat across stories.
+ * story, because content-hash hrefs repeat across stories; for the same reason one href is returned
+ * once, from its nearest asset (the current volume's on a tie).
  */
 export const findRelevantImages = async (
   embedding: number[],
@@ -154,8 +155,10 @@ export const findRelevantImages = async (
     `SELECT asset_id, href, visual_description, enriched_metadata, chapter_order,
             1 - distance AS similarity
      FROM (
+       SELECT DISTINCT ON (COALESCE(href, asset_id::text)) *
+       FROM (
        SELECT DISTINCT ON (a.asset_id)
-              a.asset_id, a.href, a.visual_description, a.enriched_metadata,
+              a.asset_id, a.story_id, a.href, a.visual_description, a.enriched_metadata,
               COALESCE(c.chapter_order, a.first_chapter_order) AS chapter_order,
               ae.vector <=> $1 AS distance
        FROM asset_embeddings ae
@@ -168,7 +171,9 @@ export const findRelevantImages = async (
          AND a.first_chapter_order IS NOT NULL
          AND ((a.story_id = $2 AND a.first_chapter_order <= $3) OR a.story_id = ANY($6::uuid[]))
        ORDER BY a.asset_id, c.chapter_order
-     ) eligible
+       ) eligible
+       ORDER BY COALESCE(href, asset_id::text), distance, (story_id <> $2)
+     ) by_href
      ORDER BY distance
      LIMIT $4`,
     [toVector(embedding), scope.storyId, scope.maxChapterOrder, limit, EMBEDDING_MODEL_TAG, scope.priorVolumeIds],

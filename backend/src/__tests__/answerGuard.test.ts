@@ -80,10 +80,15 @@ const row = (
 describe('answerGuard.checkFutureEntityMentions', () => {
   afterEach(() => query.mockReset());
 
-  const world = (rows: Row[], prior: string[] = []) => {
-    query.mockImplementation(async (sql) => ({
-      rows: sql.includes('kg_entities') ? rows : prior.map((story_id) => ({ story_id })),
-    }));
+  /** `story-2` is the current volume (number 2); `prior` are numbered 1, `later` 3, `unnumbered` NULL. */
+  const world = (rows: Row[], prior: string[] = [], later: string[] = [], unnumbered: string[] = []) => {
+    const volume = (volume_number: number | null) => (story_id: string) => ({
+      story_id, title: story_id, volume_number,
+    });
+    const volumes = [
+      ...prior.map(volume(1)), volume(2)('story-2'), ...later.map(volume(3)), ...unnumbered.map(volume(null)),
+    ];
+    query.mockImplementation(async (sql) => ({ rows: sql.includes('kg_entities') ? rows : volumes }));
   };
   const check = (answer: string, boundary = 3) => checkFutureEntityMentions(answer, 'story-2', boundary);
 
@@ -158,6 +163,27 @@ describe('answerGuard.checkFutureEntityMentions', () => {
     world([row('e1', 'Sylphie', 40, null, null, 'story-1')], ['story-1']);
     expect(await check('Sylphie waved.')).toBe(false);
     expect(query.mock.calls.at(-1)?.[1]).toEqual([['story-2', 'story-1']]);
+  });
+
+  it.each([
+    ['a later volume', ['story-3'], []],
+    ['an unnumbered sibling', [], ['story-3']],
+  ])('flags entities of %s, at any chapter', async (_case, later, unnumbered) => {
+    world([row('e1', 'Sylphie', 0, 'Fitz', 0, 'story-3')], [], later, unnumbered);
+    expect(await check('Sylphie waved.', 999)).toBe(true);
+    expect(await check('Fitz waved.', 999)).toBe(true);
+    expect(query.mock.calls.at(-1)?.[1]).toEqual([['story-2', 'story-3']]);
+  });
+
+  it('passes a later-volume name the reader has already met', async () => {
+    world([row('e1', 'Aldric', 1), row('e2', 'Aldric', 0, null, null, 'story-3')], [], ['story-3']);
+    expect(await check('Aldric waved.')).toBe(false);
+  });
+
+  it('flags the canonical name of an unrevealed entity even when an alias is visible', async () => {
+    world([row('e1', 'Aldric', 9, 'Masked Knight', 2)]);
+    expect(await check('The Masked Knight is Aldric.')).toBe(true);
+    expect(await check('The Masked Knight is Aldric.', 9)).toBe(false);
   });
 
   it('escapes regex metacharacters in names', async () => {

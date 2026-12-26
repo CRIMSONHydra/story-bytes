@@ -7,7 +7,7 @@ import { getModel } from './llm';
 import { getChapterTexts, getCachedSummary, saveSummary } from './db';
 import { buildSummaryPrompt, SUMMARY_CACHE_KEY } from './promptBuilder';
 import { checkFutureEntityMentions } from './answerGuard';
-import { clampToStory } from './spoilerScope';
+import { clampToStory, listSeriesVolumes, priorVolumesOf } from './spoilerScope';
 
 const MAX_CHUNK_CHARS = 30000;
 
@@ -73,4 +73,23 @@ export const summarizeStory = async (storyId: string, upToChapter: number): Prom
 
   await saveSummary(storyId, boundary, summary, SUMMARY_CACHE_KEY);
   return summary;
+};
+
+/**
+ * The story so far: every prior volume of the series in full, then this one up to the boundary. With
+ * no prior volume (first, unnumbered or standalone) it is this story's summary alone.
+ */
+export const summarizeSeriesSoFar = async (storyId: string, boundary: number): Promise<string> => {
+  const volumes = await listSeriesVolumes(storyId);
+  const prior = priorVolumesOf(volumes, storyId);
+  if (prior.length === 0) return summarizeStory(storyId, boundary);
+
+  const current = volumes.filter((v) => v.storyId === storyId);
+  const parts: string[] = [];
+  for (const volume of [...prior, ...current]) {
+    // Prior volumes are fully read; summarizeStory clamps this to their last chapter.
+    const upTo = volume.storyId === storyId ? boundary : Number.MAX_SAFE_INTEGER;
+    parts.push(`## ${volume.title}\n\n${await summarizeStory(volume.storyId, upTo)}`);
+  }
+  return parts.join('\n\n---\n\n');
 };

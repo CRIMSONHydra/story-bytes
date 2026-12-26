@@ -176,6 +176,11 @@ stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `d
 `append` only adds missing chapter orders. `--append-to-story <uuid>` adds a one-chapter file to the end
 of a story, and `--volume-number` / `--series-title` set series grouping.
 
+**Series order** is `volume_number` alone. Only volumes with a lower number than the one being read count as
+already read; a volume without a number sees nothing before it and is never counted as earlier. Fix a
+story's series or number with `PATCH /api/admin/stories/:storyId`
+(`{"seriesTitle": "...", "volumeNumber": 2}`; either field may be omitted, `null` clears it).
+
 ## API Endpoints
 
 | Method | Path | Description |
@@ -199,6 +204,7 @@ of a story, and `--volume-number` / `--series-title` set series grouping.
 | POST | `/api/admin/ingest` | **Async** upload → `202 {jobId}` (M5) |
 | GET | `/api/jobs/:jobId` | Ingest job status + progress events (M5) |
 | GET | `/api/admin/stories` · `/api/admin/jobs` · `/api/admin/usage` | Admin: stories · jobs · LLM cost |
+| PATCH | `/api/admin/stories/:storyId` | Admin: set series title / volume number |
 | DELETE | `/api/admin/stories/:storyId` | Admin: delete story |
 
 `/api/admin/*` requires `Authorization: Bearer $ADMIN_TOKEN` when `ADMIN_TOKEN` is set. All errors use a

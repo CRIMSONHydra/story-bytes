@@ -9,7 +9,7 @@ import * as db from '../services/db';
 import * as guard from '../services/answerGuard';
 import * as scope from '../services/spoilerScope';
 import { SUMMARY_CACHE_KEY } from '../services/promptBuilder';
-import { summarizeStory } from '../services/summaryService';
+import { summarizeSeriesSoFar, summarizeStory } from '../services/summaryService';
 import { MAIN_MODEL } from '../config/models';
 
 const chapter = (order: number, text = 'Aria walked.') => ({
@@ -87,5 +87,33 @@ describe('summarizeStory', () => {
     vi.mocked(db.getChapterTexts).mockResolvedValue([]);
     expect(await summarizeStory('s', -1)).toBe('No chapters found for this story.');
     expect(generateContent).not.toHaveBeenCalled();
+  });
+});
+
+describe('summarizeSeriesSoFar', () => {
+  const volume = (storyId: string, volumeNumber: number | null) => ({ storyId, title: `T-${storyId}`, volumeNumber });
+
+  beforeEach(() => {
+    vi.spyOn(scope, 'clampToStory').mockImplementation(async (_id, n) => Math.min(n, 12));
+    vi.spyOn(db, 'getCachedSummary').mockImplementation(async (id, upTo) => `${id}@${upTo}`);
+    vi.spyOn(guard, 'checkFutureEntityMentions').mockResolvedValue(false);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const series = (...volumes: ReturnType<typeof volume>[]) =>
+    vi.spyOn(scope, 'listSeriesVolumes').mockResolvedValue(volumes);
+
+  it('covers prior volumes in full, then the current one to the boundary', async () => {
+    series(volume('v1', 1), volume('v2', 2), volume('v10', 10), volume('extra', null));
+    expect(await summarizeSeriesSoFar('v2', 3)).toBe('## T-v1\n\nv1@12\n\n---\n\n## T-v2\n\nv2@3');
+  });
+
+  it.each([
+    ['outside any series', []],
+    ['first in its series', [volume('s', 1), volume('v2', 2)]],
+    ['unnumbered', [volume('v1', 1), volume('s', null)]],
+  ])('summarizes only the story itself when it is %s', async (_case, volumes) => {
+    series(...volumes);
+    expect(await summarizeSeriesSoFar('s', 3)).toBe('s@3');
   });
 });

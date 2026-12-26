@@ -34,8 +34,9 @@ describe.skipIf(!hasDb)('future-entity guard (real Postgres)', () => {
     expect(await check(`Then ${canary('entity_name')} arrived.`, 5)).toBe(false);
   });
 
-  it('ignores entities that belong to a later volume only', async () => {
-    expect(await check(canary('later_volume_entity'))).toBe(false);
+  it('flags entities that belong to a later volume only', async () => {
+    expect(await check(canary('later_volume_entity'))).toBe(true);
+    expect(await check(canary('later_volume_entity'), 6)).toBe(true);
   });
 
   it('resolves -1 without progress and clamps to the last chapter', async () => {
