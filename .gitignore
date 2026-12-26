@@ -49,5 +49,6 @@ eval/reports/*.json
 # M17: generated character images (served from disk, private)
 generated/
 
-# Database dumps written by scripts/upgrade_pg_volume.sh
+# Database dumps written by scripts/upgrade_pg_volume.sh. Seed dumps hold book text: never commit one.
 /backups/
+**/*.dump

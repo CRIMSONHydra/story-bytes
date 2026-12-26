@@ -21,7 +21,6 @@ vi.mock('../db/pool', () => ({
 
 import * as llm from '../services/llm';
 import * as retrieval from '../services/retrieval';
-import * as search from '../services/search';
 import * as spoilerScope from '../services/spoilerScope';
 import * as guard from '../services/answerGuard';
 import * as graph from '../services/graph';
@@ -96,7 +95,7 @@ describe('RAG answerQuery', () => {
     );
   });
 
-  it('theory mode uses classified external knowledge and does NOT live-web-search (spoiler-safe interim)', async () => {
+  it('theory mode uses classified external knowledge', async () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
     vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
@@ -105,7 +104,6 @@ describe('RAG answerQuery', () => {
       { knowledge_id: 'k1', content: 'A fan-submitted theory (classified safe).',
         source_url: 'https://reddit.com/r/test', knowledge_type: 'theory', similarity: 0.8 },
     ]);
-    const webSearch = vi.spyOn(search, 'searchWeb');
     vi.spyOn(llm, 'getModel').mockReturnValueOnce({
       generateContent: async () => ({
         response: { text: () => 'According to the available theories...' },
@@ -114,9 +112,8 @@ describe('RAG answerQuery', () => {
 
     const result = await answerQuery('What are the theories about the mana disaster?', 'story-1', 5, 'theory');
 
-    // Classified external knowledge IS consulted; raw live web search is NOT invoked (leak vector removed).
+    // Classified external knowledge is consulted.
     expect(knownFacts).toHaveBeenCalled();
-    expect(webSearch).not.toHaveBeenCalled();
     expect(result.answer).toContain('theories');
   });
 

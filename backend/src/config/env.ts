@@ -26,8 +26,6 @@ const envSchema = z.object({
   TRUST_PROXY: z.string().optional(),
   LOG_LEVEL: z.string().optional(),
   DATABASE_URL: z.string().optional(),
-  GOOGLE_SEARCH_API_KEY: z.string().optional(),
-  GOOGLE_CX: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
   ADMIN_TOKEN: z.string().optional(),
   // `accounts` adds login and private per-account libraries; `local` is the no-login single user.
@@ -41,10 +39,6 @@ const envSchema = z.object({
   DB_HOST: z.string().optional(),
   DB_PORT: z.coerce.number().optional(),
   DB_NAME: z.string().optional(),
-  AWS_BUCKET: z.string().optional(),
-  AWS_REGION: z.string().optional(),
-  AWS_ACCESS_KEY_ID: z.string().optional(),
-  AWS_SECRET_ACCESS_KEY: z.string().optional(),
 });
 
 // Validate environment variables
@@ -109,17 +103,12 @@ export const env = {
   allowedHosts,
   trustProxy: parseTrustProxy(data.TRUST_PROXY?.trim() || '1'),
   databaseUrl: databaseUrl,
-  googleSearchApiKey: data.GOOGLE_SEARCH_API_KEY,
-  googleCx: data.GOOGLE_CX,
   geminiApiKey: data.GEMINI_API_KEY,
   adminToken: data.ADMIN_TOKEN,
   authMode: data.AUTH_MODE,
   signupEnabled: data.SIGNUP_ENABLED === 'true',
   cookieSecure: data.COOKIE_SECURE ? data.COOKIE_SECURE === 'true' : data.NODE_ENV === 'production',
   dataDir: data.DATA_DIR,
-  awsBucket: data.AWS_BUCKET,
-  awsRegion: data.AWS_REGION,
-  s3Enabled: Boolean(data.AWS_BUCKET && data.AWS_REGION),
 };
 
 export type Env = typeof env;
