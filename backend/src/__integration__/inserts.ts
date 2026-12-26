@@ -81,6 +81,7 @@ export const insertAsset = async (
   href: string,
   label: string,
   firstChapterOrder: number | null,
+  seed: number = QUERY_SEED,
 ): Promise<void> => {
   const assetId = await insertRow(pool, 'assets', 'asset_id', {
     story_id: storyId,
@@ -89,7 +90,7 @@ export const insertAsset = async (
     enriched_metadata: JSON.stringify({ characters: [`${label}_character`] }),
     first_chapter_order: firstChapterOrder,
   });
-  await insertEmbedding(pool, 'asset_embeddings', 'asset_id', assetId, QUERY_SEED);
+  await insertEmbedding(pool, 'asset_embeddings', 'asset_id', assetId, seed);
 };
 
 export const insertKnowledge = async (

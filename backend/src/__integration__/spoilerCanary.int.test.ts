@@ -132,7 +132,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       const body = await chat({ mode });
       expectVisible(body.answer, visible);
       expect(body.sources.length).toBeGreaterThan(0);
-      expect(except(leaks(body), S5_NULL, S5_UNLINKED, S6, S7)).toEqual([]);
+      expect(except(leaks(body), S7)).toEqual([]);
     });
 
     it('offers the already-read illustration and theory', async () => {
@@ -144,7 +144,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
     it('falls back to saved progress when currentChapter is omitted', async () => {
       const body = await chat({ currentChapter: undefined });
       expectVisible(body.answer, [...BLOCKS, ...GRAPH]);
-      expect(except(leaks(body), S5_NULL, S5_UNLINKED, S6)).toEqual([]);
+      expect(except(leaks(body))).toEqual([]);
     });
 
     it.fails('S3: without a storyId, no unread content is retrieved', async () => {
@@ -153,15 +153,15 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(leaks(res.body)).toEqual([]);
     });
 
-    it.fails('S5: an image with no anchoring chapter is hidden', async () => {
+    it('S5: an image with no anchoring chapter is hidden', async () => {
       expect(only(leaks(await chat()), S5_NULL)).toEqual([]);
     });
 
-    it.fails('S5: an image anchored past the boundary is hidden without a block link', async () => {
+    it('S5: an image anchored past the boundary is hidden without a block link', async () => {
       expect(only(leaks(await chat()), S5_UNLINKED)).toEqual([]);
     });
 
-    it.fails('S6: the table of contents never reaches the model', async () => {
+    it('S6: the table of contents never reaches the model', async () => {
       expect(only(leaks(await chat()), S6)).toEqual([]);
     });
 
@@ -177,14 +177,14 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       const body = await summaryChat();
       expect(body.answer).toContain(`${PAST_MARKER}_vol1`);
       expect(body.answer).toContain(`${PAST_MARKER}_vol2`);
-      expect(except(leaks(body), S1, S6)).toEqual([]);
+      expect(except(leaks(body), S1)).toEqual([]);
     });
 
     it.fails('S1: a summary does not include a later volume that sorts earlier by title', async () => {
       expect(only(leaks(await summaryChat()), S1)).toEqual([]);
     });
 
-    it.fails('S6: a summary is not built from the table of contents', async () => {
+    it('S6: a summary is not built from the table of contents', async () => {
       expect(only(leaks(await summaryChat()), S6)).toEqual([]);
     });
   });
@@ -193,10 +193,10 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
     it('POST /summarize stays within the boundary and ignores a later cached summary', async () => {
       const body = await summarize();
       expect(body.summary).toContain(`${PAST_MARKER}_vol2`);
-      expect(except(leaks(body), S6)).toEqual([]);
+      expect(except(leaks(body))).toEqual([]);
     });
 
-    it.fails('S6: POST /summarize excludes the table of contents', async () => {
+    it('S6: POST /summarize excludes the table of contents', async () => {
       expect(only(leaks(await summarize()), S6)).toEqual([]);
     });
 
@@ -208,16 +208,16 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(body.openThreads.length).toBeGreaterThan(0);
       expect(body.foreshadowing.length).toBeGreaterThan(0);
       expect(body.lastEvent.title).toBe('The crossing');
-      expect(except(leaks(body), S6, S7)).toEqual([]);
+      expect(except(leaks(body), S7)).toEqual([]);
     });
 
     it('GET /recap without upToChapter uses saved progress', async () => {
       const body = await get(`/stories/${story.storyId}/recap`);
       expect(body.upToChapter).toBe(BOUNDARY);
-      expect(except(leaks(body), S6)).toEqual([]);
+      expect(except(leaks(body))).toEqual([]);
     });
 
-    it.fails('S6: GET /recap story-so-far excludes the table of contents', async () => {
+    it('S6: GET /recap story-so-far excludes the table of contents', async () => {
       expect(only(leaks(await recap()), S6)).toEqual([]);
     });
 

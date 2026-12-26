@@ -10,24 +10,20 @@ import { rewriteQuery, type ChatTurn, type QueryIntent } from './rewrite';
 import { reciprocalRankFusion, applyFloor } from './fusion';
 import { buildStoryContext } from './contextBuilder';
 import { MAIN_MODEL } from '../config/models';
+import { getChapterTexts, getCachedSummary, saveSummary, saveRagTrace, getStoriesInSeries } from './db';
 import {
   findSimilarBlocks,
   findSimilarExternalKnowledge,
   findRelevantImages,
   findBlocksByKeyword,
-  getChapterTexts,
-  getCachedSummary,
-  saveSummary,
-  getStoriesInSeries,
   getImagesFromChapters,
-} from './db';
+} from './retrieval';
 import {
   getForeshadowLinks, getLivePayoffSummaries, linkEntities, getEgoNetwork, getOpenThreads,
   type GraphEntity, type NamedEdge,
 } from './graph';
 import { checkPayoffLeak } from './answerGuard';
 import { resolveSpoilerScope, DEFAULT_USER_ID } from './spoilerScope';
-import { saveRagTrace } from './db';
 import { randomUUID } from 'crypto';
 
 interface ParsedAnswer {
@@ -312,7 +308,8 @@ export const answerQuery = async (
     // Step 3: Image retrieval — from asset embeddings + from matched chapters
     const matchedChapterOrders = [...new Set(mergedBlocks.map(b => b.chapter_order))];
     const [relevantImages, chapterImages] = await Promise.all([
-      findRelevantImages(embedding, storyId, boundary),
+      // Images need a resolved scope; an unscoped question gets none.
+      scope ? findRelevantImages(embedding, scope) : Promise.resolve([]),
       storyId ? getImagesFromChapters(matchedChapterOrders, storyId, boundary) : Promise.resolve([]),
     ]);
 

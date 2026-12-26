@@ -413,6 +413,8 @@ Phase 1 (Fix embeddings)
 
 - [x] Loader: hash-based story identity, volume numbers, diff-by-default re-ingest, append-to-story,
   story-scoped image store, resumable embedding (migration 1700000000011)
+- [x] Retrieval: OR keyword search, similarity-ranked images, `is_front_matter` flag everywhere, surfaced
+  search errors, HNSW iterative scan (migration 1700000000012 backfills the flag; run `pnpm migrate:up`)
 - [ ] Serve images from the asset store (`DATA_DIR`)
 
 ## Key Decisions

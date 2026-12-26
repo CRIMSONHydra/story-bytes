@@ -3,21 +3,23 @@
  * max_chapter_order ≤ boundary are eligible; NULL (unclassified) chunks are never returned.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../db/pool', () => ({ pool: { query: vi.fn().mockResolvedValue({ rows: [] }) }, checkDatabase: vi.fn(), closePool: vi.fn() }));
+const clientQuery = vi.hoisted(() => vi.fn());
+vi.mock('../db/pool', () => ({
+  pool: { connect: vi.fn(async () => ({ query: clientQuery, release: vi.fn() })) },
+  checkDatabase: vi.fn(),
+  closePool: vi.fn(),
+}));
 
-import { pool } from '../db/pool';
-import { findSimilarExternalKnowledge } from '../services/db';
-
-const mockQuery = vi.mocked(pool.query);
+import { findSimilarExternalKnowledge } from '../services/retrieval';
 
 describe('findSimilarExternalKnowledge', () => {
-  afterEach(() => vi.restoreAllMocks());
+  beforeEach(() => clientQuery.mockReset().mockResolvedValue({ rows: [] }));
 
   it('filters by NOT NULL max_chapter_order <= boundary (default-deny) and passes the boundary', async () => {
     await findSimilarExternalKnowledge([0.1, 0.2], 'story-1', 7);
-    const [sql, params] = mockQuery.mock.calls[0];
+    const [sql, params] = clientQuery.mock.calls.find(([text]) => String(text).includes('<=>'))!;
     expect(String(sql)).toContain('ek.max_chapter_order IS NOT NULL');
     expect(String(sql)).toContain('ek.max_chapter_order <= $3');
     // The model tag is parameterized ($5), never string-interpolated into the SQL.
@@ -25,8 +27,8 @@ describe('findSimilarExternalKnowledge', () => {
     expect(params).toEqual(['[0.1,0.2]', 'story-1', 7, 3, expect.any(String)]);
   });
 
-  it('returns [] (not a throw) when the DB errors', async () => {
-    mockQuery.mockRejectedValueOnce(new Error('db down'));
-    expect(await findSimilarExternalKnowledge([0.1], 'story-1', 5)).toEqual([]);
+  it('throws when the DB errors', async () => {
+    clientQuery.mockRejectedValueOnce(new Error('db down'));
+    await expect(findSimilarExternalKnowledge([0.1], 'story-1', 5)).rejects.toThrow('db down');
   });
 });

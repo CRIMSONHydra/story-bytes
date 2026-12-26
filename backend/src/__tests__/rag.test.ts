@@ -20,14 +20,15 @@ vi.mock('../db/pool', () => ({
 
 import * as llm from '../services/llm';
 import * as db from '../services/db';
+import * as retrieval from '../services/retrieval';
 import * as search from '../services/search';
 import * as spoilerScope from '../services/spoilerScope';
 import { answerQuery } from '../services/rag';
 
 // Shared mock setup for hybrid search + series lookup
 const mockDefaults = () => {
-  vi.spyOn(db, 'findBlocksByKeyword').mockResolvedValueOnce([]);
-  vi.spyOn(db, 'findRelevantImages').mockResolvedValueOnce([]);
+  vi.spyOn(retrieval, 'findBlocksByKeyword').mockResolvedValueOnce([]);
+  vi.spyOn(retrieval, 'findRelevantImages').mockResolvedValueOnce([]);
   vi.spyOn(db, 'getStoriesInSeries').mockResolvedValueOnce([
     { story_id: 'story-1', title: 'Test Story Vol. 1' },
   ]);
@@ -47,7 +48,7 @@ describe('RAG answerQuery', () => {
   it('generates embedding and searches for similar blocks', async () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
-    vi.spyOn(db, 'findSimilarBlocks').mockResolvedValueOnce([
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([
       {
         block_id: 'b1',
         text_content: 'Rudeus began his new life.',
@@ -66,7 +67,7 @@ describe('RAG answerQuery', () => {
     const result = await answerQuery('Who is Rudeus?', 'story-1', 3);
 
     expect(llm.generateEmbedding).toHaveBeenCalledWith('Who is Rudeus?', 'query');
-    expect(db.findSimilarBlocks).toHaveBeenCalled();
+    expect(retrieval.findSimilarBlocks).toHaveBeenCalled();
     expect(result.answer).toBe('Rudeus is the main character.');
     expect(result.sources).toHaveLength(1);
     expect(result.sources[0].blockId).toBe('b1');
@@ -76,7 +77,7 @@ describe('RAG answerQuery', () => {
   it('respects spoiler boundary by passing currentChapter to search', async () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
-    vi.spyOn(db, 'findSimilarBlocks').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
     mockDefaults();
     vi.spyOn(llm, 'getModel').mockReturnValueOnce({
       generateContent: async () => ({
@@ -87,7 +88,7 @@ describe('RAG answerQuery', () => {
     await answerQuery('What happens in chapter 10?', 'story-1', 5);
 
     // Verify findSimilarBlocks was called with storyId and currentChapter
-    expect(db.findSimilarBlocks).toHaveBeenCalledWith(
+    expect(retrieval.findSimilarBlocks).toHaveBeenCalledWith(
       fakeEmbedding, 'story-1', 5, 5, undefined
     );
   });
@@ -95,9 +96,9 @@ describe('RAG answerQuery', () => {
   it('theory mode uses classified external knowledge and does NOT live-web-search (spoiler-safe interim)', async () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
-    vi.spyOn(db, 'findSimilarBlocks').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
     mockDefaults();
-    const knownFacts = vi.spyOn(db, 'findSimilarExternalKnowledge').mockResolvedValueOnce([
+    const knownFacts = vi.spyOn(retrieval, 'findSimilarExternalKnowledge').mockResolvedValueOnce([
       { knowledge_id: 'k1', content: 'A fan-submitted theory (classified safe).',
         source_url: 'https://reddit.com/r/test', knowledge_type: 'theory', similarity: 0.8 },
     ]);
@@ -125,12 +126,12 @@ describe('RAG answerQuery', () => {
   it('returns images when available from Phase 3', async () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
-    vi.spyOn(db, 'findSimilarBlocks').mockResolvedValueOnce([]);
-    vi.spyOn(db, 'findBlocksByKeyword').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findBlocksByKeyword').mockResolvedValueOnce([]);
     vi.spyOn(db, 'getStoriesInSeries').mockResolvedValueOnce([
       { story_id: 'story-1', title: 'Test Story Vol. 1' },
     ]);
-    vi.spyOn(db, 'findRelevantImages').mockResolvedValueOnce([
+    vi.spyOn(retrieval, 'findRelevantImages').mockResolvedValueOnce([
       {
         asset_id: 'a1',
         href: 'images/scene.jpg',
@@ -160,7 +161,7 @@ describe('RAG answerQuery', () => {
       standaloneQuery: 'What does the letter hint at?', subQueries: [], entityMentions: [], intent: 'foreshadowing',
     });
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
-    vi.spyOn(db, 'findSimilarBlocks').mockResolvedValueOnce([
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([
       {
         block_id: 'b2',
         text_content: 'The strange letter hinted at something.',
@@ -192,9 +193,9 @@ describe('RAG answerQuery', () => {
       storyId: 'story-2', priorVolumeIds: ['story-1'], maxChapterOrder: 3,
       boundaryKey: 'story:story-2:ch:3',
     });
-    vi.spyOn(db, 'findSimilarBlocks').mockResolvedValueOnce([]);
-    vi.spyOn(db, 'findBlocksByKeyword').mockResolvedValueOnce([]);
-    vi.spyOn(db, 'findRelevantImages').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findBlocksByKeyword').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findRelevantImages').mockResolvedValueOnce([]);
     vi.spyOn(llm, 'getModel').mockReturnValueOnce({
       generateContent: async () => ({
         response: { text: () => 'Answer with cross-volume context.' },
@@ -203,7 +204,7 @@ describe('RAG answerQuery', () => {
 
     await answerQuery('Who is Rudeus?', 'story-2', 3);
 
-    expect(db.findSimilarBlocks).toHaveBeenCalledWith(
+    expect(retrieval.findSimilarBlocks).toHaveBeenCalledWith(
       fakeEmbedding, 'story-2', 3, 5, ['story-1']
     );
   });
@@ -212,7 +213,7 @@ describe('RAG answerQuery', () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
     // No requestedChapter and mocked reading_progress is empty -> resolveSpoilerScope yields 0.
-    vi.spyOn(db, 'findSimilarBlocks').mockResolvedValueOnce([]);
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
     mockDefaults();
     vi.spyOn(llm, 'getModel').mockReturnValueOnce({
       generateContent: async () => ({ response: { text: () => 'Not enough information.' } }),
@@ -221,6 +222,20 @@ describe('RAG answerQuery', () => {
     await answerQuery('What happens next?', 'story-1');  // currentChapter omitted
 
     // Boundary resolves to 0 (default-deny), not undefined/"everything".
-    expect(db.findSimilarBlocks).toHaveBeenCalledWith(fakeEmbedding, 'story-1', 0, 5, undefined);
+    expect(retrieval.findSimilarBlocks).toHaveBeenCalledWith(fakeEmbedding, 'story-1', 0, 5, undefined);
   });
+});
+
+describe('RAG retrieval failures', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(['findSimilarBlocks', 'findBlocksByKeyword', 'findRelevantImages'] as const)(
+    'propagates a %s failure instead of answering without it',
+    async (name) => {
+      vi.spyOn(llm, 'generateJson').mockResolvedValue(null);
+      vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce([0.1]);
+      vi.spyOn(retrieval, name).mockRejectedValueOnce(new Error('db down'));
+      await expect(answerQuery('Who is Aria?', 'story-1', 3)).rejects.toThrow('db down');
+    },
+  );
 });

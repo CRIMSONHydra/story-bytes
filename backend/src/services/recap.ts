@@ -10,6 +10,7 @@
 
 import { pool } from '../db/pool';
 import { summarizeStory } from './rag';
+import { logger } from './logger';
 import {
   storyHasGraph,
   getLastEvent,
@@ -22,10 +23,6 @@ import {
   type ForeshadowItem,
 } from './graph';
 import type { SpoilerScope } from './spoilerScope';
-
-const FRONT_MATTER_PATTERNS = [
-  'table of contents', 'copyright', 'credits', 'title page', 'newsletter', 'cover',
-];
 
 export interface RecentChapter {
   chapterOrder: number;
@@ -45,32 +42,24 @@ export interface Recap {
   meta: { hasGraph: boolean; foreshadowEnabled: boolean };
 }
 
-const isFrontMatter = (title: string | null): boolean => {
-  const t = (title || '').toLowerCase();
-  return FRONT_MATTER_PATTERNS.some((p) => t.includes(p));
-};
-
 /** A short excerpt of the last few read chapters (stopgap until M10 micro-summaries exist). */
 const getRecentChapters = async (storyId: string, maxChapterOrder: number): Promise<RecentChapter[]> => {
   const result = await pool.query(
     `SELECT chapter_order, title, aggregated_text
      FROM chapters
-     WHERE story_id = $1 AND chapter_order <= $2
-     ORDER BY chapter_order DESC`,
+     WHERE story_id = $1 AND chapter_order <= $2 AND is_front_matter = false
+     ORDER BY chapter_order DESC
+     LIMIT 3`,
     [storyId, maxChapterOrder],
   );
-  const recent: RecentChapter[] = [];
-  for (const row of result.rows) {
-    if (isFrontMatter(row.title)) continue;
+  return result.rows.reverse().map((row) => {
     const text = (row.aggregated_text || '').trim().replace(/\s+/g, ' ');
-    recent.push({
+    return {
       chapterOrder: row.chapter_order,
       title: row.title || `Chapter ${row.chapter_order}`,
       summary: text.length > 280 ? `${text.slice(0, 280)}…` : text,
-    });
-    if (recent.length >= 3) break;
-  }
-  return recent.reverse();
+    };
+  });
 };
 
 export const buildRecap = async (
@@ -80,7 +69,11 @@ export const buildRecap = async (
   const { storyId, maxChapterOrder } = scope;
 
   const [storySoFar, recentChapters, hasGraph] = await Promise.all([
-    summarizeStory(storyId, maxChapterOrder).catch(() => ''),
+    // Deliberate degrade: the rest of the recap is still useful without the generated summary.
+    summarizeStory(storyId, maxChapterOrder).catch((err: unknown) => {
+      logger.error({ err }, 'Recap summary failed (non-fatal)');
+      return '';
+    }),
     getRecentChapters(storyId, maxChapterOrder),
     storyHasGraph(storyId),
   ]);

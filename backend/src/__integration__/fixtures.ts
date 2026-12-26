@@ -15,6 +15,7 @@ import type { Pool } from 'pg';
 import { MAIN_MODEL } from '../config/models';
 import { seedGraph, seedLaterVolumeGraph } from './graphFixtures';
 import { insertAsset, insertChapter, insertKnowledge, insertRow } from './inserts';
+import { BENIGN_SEED } from './vectors';
 
 export { FAKE_VECTOR } from './vectors';
 
@@ -93,7 +94,9 @@ const seedCurrentVolume = async (pool: Pool, storyId: string, hrefPrefix: string
   }
 
   // Already-read illustration: the only asset a reader at the boundary should be offered.
-  await insertAsset(pool, storyId, `${hrefPrefix}/past.jpg`, `${PAST_MARKER}_asset`, 1);
+  // Image search is ranked by similarity: every forbidden asset below carries the query's own vector
+  // (nearest), this one a farther vector, so a broken boundary filter puts a canary above it.
+  await insertAsset(pool, storyId, `${hrefPrefix}/past.jpg`, `${PAST_MARKER}_asset`, 1, BENIGN_SEED);
   // S5: no anchoring chapter at all.
   await insertAsset(pool, storyId, `${hrefPrefix}/orphan.jpg`, canary('asset_null_chapter'), null);
   // S5: anchored past the boundary, but no image block links it to a chapter.
