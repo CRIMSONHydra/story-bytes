@@ -43,3 +43,20 @@ def test_long_list_of_chapter_titles_is_not_front_matter():
 
 def test_empty_text():
     assert is_front_matter(None, "") is False
+
+
+@pytest.mark.parametrize("title", [
+    "Color Inserts", "Color Insert", "Colour Insert", "Colour Inserts", "Insert Illustration",
+    "Insert Illustrations", "Illustrations", "Frontispiece",
+])
+def test_illustration_inserts_are_front_matter(title):
+    # They sit at the front but depict later scenes, so they are spoiler-bearing.
+    assert is_front_matter(title, "") is True
+
+
+@pytest.mark.parametrize("title", [
+    "The Illustrator's Daughter", "The Insert", "Insert", "Color", "Illustrations of Grief",
+    "A Frontispiece for Murder",
+])
+def test_story_titles_near_insert_names_are_not_front_matter(title):
+    assert is_front_matter(title, LONG_PROSE) is False

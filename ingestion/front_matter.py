@@ -7,6 +7,9 @@ _TITLES = frozenset({
     "table of contents", "contents", "copyright", "copyrights", "credits", "cover",
     "title", "about the author", "about the authors", "newsletter", "dedication",
     "acknowledgments", "acknowledgements",
+    # Illustration inserts sit at the front but depict later scenes.
+    "color insert", "color inserts", "colour insert", "colour inserts",
+    "insert illustration", "insert illustrations", "illustrations", "frontispiece",
 })
 # "Title" alone is a legitimate chapter name, so it only counts as "Title Page".
 _NEEDS_PAGE_SUFFIX = frozenset({"title"})
