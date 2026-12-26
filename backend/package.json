@@ -10,6 +10,7 @@
     "lint": "eslint \"src/**/*.{ts,tsx}\"",
     "lint:fix": "eslint \"src/**/*.{ts,tsx}\" --fix",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.mts",
     "test:watch": "vitest watch",
     "migrate": "node-pg-migrate -m ../db/migrations -j sql --migrations-table schema_migrations",
     "migrate:up": "node-pg-migrate up -m ../db/migrations -j sql --migrations-table schema_migrations",
