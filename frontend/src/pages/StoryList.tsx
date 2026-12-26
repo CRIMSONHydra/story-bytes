@@ -43,7 +43,7 @@ function groupBySeries(stories: Story[]): SeriesGroup[] {
   const groups = new Map<string, Story[]>();
 
   for (const story of stories) {
-    const key = extractSeriesTitle(story.title);
+    const key = story.series_title ?? extractSeriesTitle(story.title);
     const list = groups.get(key) || [];
     list.push(story);
     groups.set(key, list);
@@ -167,7 +167,7 @@ export default function StoryList() {
 
               {isExpanded && (
                 <div className="volume-list">
-                  {group.stories.map((story, i) => {
+                  {group.stories.map((story) => {
                     const prog = progress[story.story_id];
                     return (
                       <div key={story.story_id} className="volume-item">
@@ -175,7 +175,8 @@ export default function StoryList() {
                           to={`/story/${story.story_id}/chapter/${prog?.chapterOrder ?? 0}`}
                           className="volume-item-main"
                         >
-                          <span className="volume-number">Vol. {story.volume_number ?? i + 1}</span>
+                          {/* An unnumbered volume goes by its title alone. */}
+                          {story.volume_number !== null && <span className="volume-number">Vol. {story.volume_number}</span>}
                           <span className="volume-title">{story.title}</span>
                           {prog && <span className="progress-tag">{prog.chapterTitle}</span>}
                         </Link>

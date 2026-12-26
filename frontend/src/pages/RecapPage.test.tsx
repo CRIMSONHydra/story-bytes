@@ -45,7 +45,7 @@ describe('RecapPage', () => {
 
   it('shows an empty state, never chapter -1 or 0, when nothing has been read', async () => {
     renderRecap(() => recap('', -1));
-    expect(await screen.findByText('Start reading to see characters')).toBeInTheDocument();
+    expect(await screen.findByText('Start reading to get a recap.')).toBeInTheDocument();
     expect(screen.queryByText(/as of chapter/)).not.toBeInTheDocument();
   });
 

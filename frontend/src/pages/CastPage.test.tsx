@@ -42,6 +42,12 @@ describe('CastPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load cast');
   });
 
+  it('says what to do when the admin token is missing', async () => {
+    mockApi([[/progress/, () => position(3)], [/cast/, () => fail(401, 'UNAUTHORIZED')]]);
+    renderPage();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save the admin token on the Admin page.');
+  });
+
   it('opens a portrait as a modal, closes on Escape and gives focus back', async () => {
     mockApi([
       [/progress/, () => position(3)],

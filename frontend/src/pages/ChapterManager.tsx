@@ -10,7 +10,8 @@ import {
   listChapters, updateChapter, deleteChapter, reorderChapters, appendChapter, estimateAppend,
   type AdminChapter, type AppendEstimate,
 } from '../api/chapters';
-import { errorMessage } from '../api/errors';
+import { ownerErrorMessage } from '../api/errors';
+import { useAuth } from '../hooks/useAuth';
 import AppendStatus from './AppendStatus';
 import './ChapterManager.css';
 
@@ -23,6 +24,7 @@ interface Appended {
 
 export default function ChapterManager() {
   const { storyId } = useParams<{ storyId: string }>();
+  const { authMode } = useAuth();
   const [chapters, setChapters] = useState<AdminChapter[]>([]);
   const [status, setStatus] = useState('');
   const [pasteTitle, setPasteTitle] = useState('');
@@ -30,13 +32,13 @@ export default function ChapterManager() {
   const [estimate, setEstimate] = useState<AppendEstimate | null>(null);
   const [busy, setBusy] = useState(false);
   const [appended, setAppended] = useState<Appended | null>(null);
-  const fail = (fallback: string) => (error: unknown) => setStatus(errorMessage(error, fallback));
+  const fail = (fallback: string) => (error: unknown) => setStatus(ownerErrorMessage(error, fallback, authMode));
 
   const refresh = useCallback(() => {
     if (!storyId) return;
     listChapters(storyId).then((d) => setChapters(d.chapters))
-      .catch((error: unknown) => setStatus(errorMessage(error, 'Failed to load chapters')));
-  }, [storyId]);
+      .catch((error: unknown) => setStatus(ownerErrorMessage(error, 'Failed to load chapters', authMode)));
+  }, [storyId, authMode]);
 
   useEffect(refresh, [refresh]);
 

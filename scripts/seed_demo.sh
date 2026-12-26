@@ -7,6 +7,9 @@
 #                                              use http://localhost:5001 with ./run.sh --dev)
 #   GUTENBERG_ID  book number (default 1342, Pride and Prejudice)
 #   ADMIN_TOKEN   environment or .env; needed only when the server has one
+#
+# ADMIN_TOKEN is for local mode (AUTH_MODE=local). A server in accounts mode needs a signed-in session
+# instead: set SESSION_COOKIE to the name=value cookie from your browser after signing in.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -27,11 +30,14 @@ if [[ ! -s "$file" ]]; then
   mv "$file.part" "$file"
 fi
 
-# The token goes to curl as a config file on stdin, so it does not appear in the process list.
-auth_config() { [[ -z "$TOKEN" ]] || printf 'header = "Authorization: Bearer %s"\n' "$TOKEN"; }
+# Headers go to curl on stdin, so secrets stay out of the process list and need no quoting.
+auth_headers() {
+  [[ -z "$TOKEN" ]] || printf 'Authorization: Bearer %s\n' "$TOKEN"
+  [[ -z "${SESSION_COOKIE:-}" ]] || printf 'Cookie: %s\n' "$SESSION_COOKIE"
+}
 
 echo "Uploading to $BASE_URL..."
-response="$(auth_config | curl -sS --fail-with-body -K - -F "file=@$file" "$BASE_URL/api/admin/ingest")" \
+response="$(auth_headers | curl -sS --fail-with-body -H @- -F "file=@$file" "$BASE_URL/api/admin/ingest")" \
   || { echo "Upload failed: $response" >&2; exit 1; }
 echo "$response"
 echo "Queued. Follow it on the Admin page, or: curl $BASE_URL/api/jobs/<jobId>"

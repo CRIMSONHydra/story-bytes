@@ -34,7 +34,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -h 127.0.0.1"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
@@ -169,6 +169,17 @@ jobs:
             sleep 2
           done
           echo "job queue never started"; exit 1
+
+      - name: Assert the backend runs as the unprivileged user
+        run: |
+          docker compose exec -T app bash -c '
+            for proc in /proc/[0-9]*; do
+              case "$(tr "\0" " " < "$proc/cmdline" 2>/dev/null)" in
+                "node /app/backend/dist/server.js"*) user="$(stat -c %U "$proc")" ;;
+              esac
+            done
+            echo "backend user: ${user:-not found}"
+            test "${user:-}" = app'
 
       - name: Assert the ingestion environment works as the app user
         run: |

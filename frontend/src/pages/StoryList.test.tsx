@@ -7,7 +7,7 @@ import { fail, mockApi, position } from '../test/api';
 import StoryList from './StoryList';
 
 const story = (id: string, title: string, volume_number: number | null = null) => ({
-  story_id: id, title, authors: ['A'], language: 'en', content_type: 'novel', volume_number,
+  story_id: id, title, authors: ['A'], language: 'en', content_type: 'novel', volume_number, series_title: null as string | null,
 });
 
 const show = (stories: unknown[], progress: (id: string) => unknown) => {
@@ -46,6 +46,17 @@ describe('StoryList', () => {
     expect(screen.getAllByRole('link', { name: /Saga Vol/ }).map((l) => l.getAttribute('href'))).toEqual([
       '/story/a/chapter/0', '/story/b/chapter/0', '/story/x/chapter/0',
     ]);
+  });
+
+  it('groups by the series title when there is one, and labels only numbered volumes', async () => {
+    show([
+      { ...story('a', 'The Fall', 1), series_title: 'Saga' },
+      { ...story('b', 'The Rise'), series_title: 'Saga' },
+    ], () => position(null));
+    await userEvent.click(await screen.findByRole('button', { name: 'Saga' }));
+    expect(screen.getByText('Vol. 1')).toBeInTheDocument();
+    expect(screen.getAllByText(/^Vol\./)).toHaveLength(1);
+    expect(screen.getByRole('link', { name: 'The Rise' })).toBeInTheDocument();
   });
 
   it('shows an error when the stories cannot be loaded', async () => {

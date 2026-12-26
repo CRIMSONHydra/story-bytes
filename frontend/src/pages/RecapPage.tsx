@@ -147,7 +147,7 @@ export default function RecapPage() {
         <p className="recap-status recap-error">{error}</p>
       )}
 
-      {unread && <p className="recap-status">Start reading to see characters</p>}
+      {unread && <p className="recap-status">Start reading to get a recap.</p>}
 
       {!loading && !error && recap && !unread && (
         <div className="recap-body">

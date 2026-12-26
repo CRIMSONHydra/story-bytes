@@ -15,7 +15,7 @@ const toValue = (storyId: string, chapter: number) => `${storyId}:${chapter}`;
 export function SpoilerSelector({ storyId, currentChapter, value, onChange }: SpoilerSelectorProps) {
   const { chapters } = useChapters(storyId);
   const volumes = useSeriesVolumes(storyId);
-  const groups = volumes.length > 1 ? volumes : [{ story_id: storyId, volume_number: null, chapters }];
+  const groups = volumes.length > 1 ? volumes : [{ story_id: storyId, story_title: '', volume_number: null, chapters }];
   const selected = value ? toValue(value.storyId, value.chapter) : '';
   const listed = groups.some((g) => g.chapters.some((c) => toValue(g.story_id, c.chapter_order) === selected));
 
@@ -40,8 +40,13 @@ export function SpoilerSelector({ storyId, currentChapter, value, onChange }: Sp
         {/* Keeps the shown choice truthful while the list loads, or if the chapter is not in it. */}
         {value && !listed && <option value={selected}>Ch. {value.chapter}</option>}
         {volumes.length > 1
-          ? groups.map((group, i) => (
-            <optgroup key={group.story_id} label={`Vol. ${group.volume_number ?? i + 1}`}>{options(group)}</optgroup>
+          ? groups.map((group) => (
+            <optgroup
+              key={group.story_id}
+              label={group.volume_number === null ? group.story_title : `Vol. ${group.volume_number}`}
+            >
+              {options(group)}
+            </optgroup>
           ))
           : options(groups[0])}
       </select>

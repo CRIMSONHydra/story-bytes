@@ -4,6 +4,9 @@ import { errorMessage } from '../../api/errors';
 import type { Boundary, ChatMode, ChatReply, Message } from './types';
 
 const HISTORY_TURNS = 10;
+// The server's caps (controllers/chat.ts): a longer answer is cut when sent back as history.
+export const MAX_QUERY_CHARS = 4000;
+const MAX_HISTORY_CHARS = 8000;
 
 const GREETING: Message = {
   role: 'ai',
@@ -14,7 +17,7 @@ const GREETING: Message = {
 const toHistory = (messages: Message[]) => messages
   .filter((m) => !m.local)
   .slice(-HISTORY_TURNS)
-  .map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content }));
+  .map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content.slice(0, MAX_HISTORY_CHARS) }));
 
 export function useChat() {
   const [messages, setMessages] = useState<Message[]>([GREETING]);

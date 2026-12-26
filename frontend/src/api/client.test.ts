@@ -126,7 +126,7 @@ describe('apiRequest admin token, uploads and stale profiles', () => {
 
   it('forgets a profile the server does not know and retries once without it', async () => {
     setCurrentUserId(STALE);
-    const unknown = JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Unknown user profile' } });
+    const unknown = JSON.stringify({ error: { code: 'UNKNOWN_PROFILE', message: 'Unknown user profile' } });
     const fn = vi.fn()
       .mockResolvedValueOnce(new Response(unknown, { status: 404 }))
       .mockResolvedValueOnce(new Response('{"ok":true}'));
@@ -139,7 +139,7 @@ describe('apiRequest admin token, uploads and stale profiles', () => {
 
   it('retries only once', async () => {
     setCurrentUserId(STALE);
-    const fn = mockFetch(404, { error: { code: 'NOT_FOUND', message: 'Unknown user profile' } });
+    const fn = mockFetch(404, { error: { code: 'UNKNOWN_PROFILE', message: 'Unknown user profile' } });
     await expect(apiGet('/api/stories')).rejects.toMatchObject({ status: 404 });
     expect(fn).toHaveBeenCalledTimes(2);
   });
