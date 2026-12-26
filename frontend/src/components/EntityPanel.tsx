@@ -62,7 +62,7 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
 
       {loading && <p className="graph-status">Loading entity...</p>}
 
-      {error && <p className={`graph-status ${error.notFound ? '' : 'graph-error'}`}>{error.message}</p>}
+      {error && <p role="alert" className={`graph-status ${error.notFound ? '' : 'graph-error'}`}>{error.message}</p>}
 
       {detail && (
         <div className="entity-panel-body">

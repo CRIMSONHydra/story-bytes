@@ -5,7 +5,7 @@
 }
 
 .cast-boundary {
-  color: var(--text-muted, #888);
+  color: var(--text-muted);
   font-size: 0.9rem;
   font-weight: 400;
 }
@@ -29,8 +29,7 @@
   aspect-ratio: 1 / 1;
   object-fit: cover;
   border-radius: 10px;
-  border: 1px solid var(--border, #333);
-  cursor: zoom-in;
+  border: 1px solid var(--border);
 }
 
 .cast-placeholder {
@@ -39,14 +38,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px dashed var(--border, #555);
+  border: 1px dashed var(--border);
   border-radius: 10px;
-  background: var(--surface, #1c1c22);
+  background: var(--surface);
 }
 
 .cast-placeholder button {
   padding: 0.4rem 0.7rem;
-  border: 1px solid var(--border, #444);
+  border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;
   color: inherit;
@@ -65,19 +64,7 @@
   text-align: center;
 }
 
-.cast-lightbox {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.85);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  cursor: zoom-out;
-}
-
-.cast-lightbox img {
-  max-width: 90vw;
-  max-height: 90vh;
-  border-radius: 12px;
+.cast-portrait-button {
+  width: 100%;
+  cursor: zoom-in;
 }

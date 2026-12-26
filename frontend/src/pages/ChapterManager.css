@@ -7,8 +7,8 @@
 .cm-status {
   padding: 0.5rem 0.75rem;
   border-radius: 6px;
-  background: var(--surface, #1e1e24);
-  border: 1px solid var(--border, #444);
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 
 .cm-list {
@@ -22,20 +22,20 @@
   align-items: center;
   gap: 0.75rem;
   padding: 0.5rem 0.6rem;
-  border: 1px solid var(--border, #333);
+  border: 1px solid var(--border);
   border-radius: 6px;
   margin-bottom: 0.35rem;
 }
 
 .cm-row.cm-front {
-  opacity: 0.7;
+  opacity: 0.85;
   font-style: italic;
 }
 
 .cm-order {
   min-width: 2rem;
   text-align: right;
-  color: var(--text-muted, #888);
+  color: var(--text-muted);
 }
 
 .cm-title {
@@ -44,7 +44,7 @@
 }
 
 .cm-blocks {
-  color: var(--text-muted, #888);
+  color: var(--text-muted);
   font-size: 0.85rem;
 }
 
@@ -57,7 +57,7 @@
 .cm-actions button,
 .cm-append-actions button {
   padding: 0.25rem 0.55rem;
-  border: 1px solid var(--border, #444);
+  border: 1px solid var(--border);
   border-radius: 5px;
   background: transparent;
   color: inherit;
@@ -71,11 +71,11 @@
 }
 
 .cm-del {
-  color: var(--error, #ff6b6b);
+  color: var(--error);
 }
 
 .cm-append {
-  border-top: 1px solid var(--border, #333);
+  border-top: 1px solid var(--border);
   padding-top: 1rem;
 }
 
@@ -85,9 +85,9 @@
   width: 100%;
   margin-bottom: 0.5rem;
   padding: 0.5rem;
-  border: 1px solid var(--border, #444);
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--surface, #1e1e24);
+  background: var(--surface);
   color: inherit;
   font: inherit;
 }
@@ -100,6 +100,6 @@
 }
 
 .cm-estimate {
-  color: var(--text-muted, #999);
+  color: var(--text-muted);
   font-size: 0.85rem;
 }

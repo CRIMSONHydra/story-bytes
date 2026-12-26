@@ -6,16 +6,16 @@
 }
 
 .profile-picker__label {
-  color: var(--text-muted, #888);
+  color: var(--text-muted);
   font-weight: 500;
 }
 
 .profile-picker__select,
 .profile-picker__input {
   padding: 0.3rem 0.5rem;
-  border: 1px solid var(--border, #444);
+  border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--surface, #1e1e24);
+  background: var(--surface);
   color: inherit;
   font: inherit;
 }
@@ -29,7 +29,7 @@
 .profile-picker__add,
 .profile-picker__new button {
   padding: 0.3rem 0.6rem;
-  border: 1px solid var(--border, #444);
+  border: 1px solid var(--border);
   border-radius: 6px;
   background: transparent;
   color: inherit;
@@ -38,9 +38,9 @@
 
 .profile-picker__add:hover,
 .profile-picker__new button:hover {
-  background: var(--surface-hover, #2a2a33);
+  background: var(--surface-hover);
 }
 
 .profile-picker__error {
-  color: var(--error, #ff6b6b);
+  color: var(--error);
 }

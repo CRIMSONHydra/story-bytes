@@ -70,7 +70,10 @@ export default function ChatInterface({ storyId, furthest, progressLoading, prog
       <ChatMessages messages={messages} sending={sending} storyId={boundary?.storyId ?? storyId} />
 
       {/* Theory mode: let the reader contribute a fan theory (classified spoiler-safe, M19). */}
-      {mode === 'theory' && <TheorySubmit key={boundary?.storyId ?? storyId} storyId={boundary?.storyId ?? storyId} />}
+      {/* Hidden, not unmounted, in the other modes: a draft and its progress survive the switch. */}
+      <div hidden={mode !== 'theory'}>
+        <TheorySubmit key={boundary?.storyId ?? storyId} storyId={boundary?.storyId ?? storyId} />
+      </div>
 
       {!boundary && !progressLoading && (
         <p className="chat-hint">
@@ -81,6 +84,7 @@ export default function ChatInterface({ storyId, furthest, progressLoading, prog
       <form onSubmit={submit} className="chat-input">
         <input
           type="text"
+          aria-label="Your question"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder={MODES.find((m) => m.mode === mode)?.placeholder}

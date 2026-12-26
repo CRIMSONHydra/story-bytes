@@ -11,7 +11,7 @@
   align-items: flex-end;
   gap: 1rem;
   flex-wrap: wrap;
-  border-bottom: 1px solid #444;
+  border-bottom: 1px solid var(--border);
   padding-bottom: 1rem;
   margin-bottom: 1.5rem;
 }
@@ -27,7 +27,7 @@
 }
 
 .recap-as-of {
-  color: #aaa;
+  color: var(--text-muted);
   font-size: 0.9rem;
 }
 
@@ -43,42 +43,42 @@
   align-items: center;
   gap: 0.4rem;
   font-size: 0.85rem;
-  color: #ccc;
+  color: var(--text-soft);
   cursor: pointer;
   user-select: none;
 }
 
 .recap-toggle input {
   cursor: pointer;
-  accent-color: #646cff;
+  accent-color: var(--accent);
 }
 
 .recap-continue {
-  color: #a5a9ff;
+  color: var(--accent-text);
   text-decoration: none;
   font-size: 0.9rem;
   padding: 0.35em 0.8em;
   border-radius: 6px;
-  background: #646cff22;
+  background: var(--accent-tint);
   transition: background 0.15s;
   white-space: nowrap;
 }
 
 .recap-continue:hover {
-  background: #646cff44;
+  background: var(--accent-tint-hover);
 }
 
 .recap-status {
-  color: #aaa;
+  color: var(--text-muted);
   padding: 1.5rem 0;
 }
 
 .recap-error {
-  color: #e8a09a;
+  color: var(--error);
 }
 
 .recap-note {
-  color: #888;
+  color: var(--text-muted);
   font-size: 0.9rem;
   font-style: italic;
   padding: 0.5rem 0;
@@ -93,13 +93,13 @@
 .recap-section h3 {
   margin: 0 0 0.8rem;
   font-size: 1.1rem;
-  color: #e6e6e6;
+  color: var(--text);
 }
 
 .recap-prose {
   margin: 0;
   line-height: 1.7;
-  color: #d6d6d6;
+  color: var(--text-soft);
 }
 
 .recap-prose > :first-child {
@@ -127,8 +127,8 @@
 
 .recap-recent-item,
 .recap-last-event {
-  background: #2a2a2a;
-  border: 1px solid #444;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 1rem 1.2rem;
 }
@@ -142,8 +142,8 @@
 
 .recap-chapter-tag {
   display: inline-block;
-  background: #646cff33;
-  color: #a5a9ff;
+  background: var(--accent-tint-strong);
+  color: var(--accent-text);
   padding: 0.15em 0.6em;
   border-radius: 4px;
   font-size: 0.75em;
@@ -153,13 +153,13 @@
 
 .recap-recent-title {
   font-weight: 600;
-  color: #eee;
+  color: var(--text);
 }
 
 .recap-recent-summary {
   margin: 0;
   line-height: 1.6;
-  color: #c8c8c8;
+  color: var(--text-soft);
   font-size: 0.95rem;
 }
 
@@ -171,8 +171,8 @@
 }
 
 .recap-cast-card {
-  background: #2a2a2a;
-  border: 1px solid #444;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 0.9rem 1rem;
 }
@@ -187,13 +187,13 @@
 
 .recap-cast-name {
   font-weight: 600;
-  color: #eee;
+  color: var(--text);
 }
 
 .recap-cast-type {
   display: inline-block;
-  background: #444;
-  color: #bbb;
+  background: var(--border);
+  color: var(--text-muted);
   padding: 0.15em 0.5em;
   border-radius: 4px;
   font-size: 0.7em;
@@ -204,7 +204,7 @@
 
 .recap-cast-state {
   margin: 0;
-  color: #bcbcbc;
+  color: var(--text-soft);
   font-size: 0.9rem;
   line-height: 1.5;
 }
@@ -223,20 +223,20 @@
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
-  background: #2a2a2a;
-  border-left: 3px solid #646cff66;
+  background: var(--surface);
+  border-left: 3px solid var(--accent-tint-line);
   border-radius: 0 8px 8px 0;
   padding: 0.7rem 1rem;
 }
 
 .recap-thread-name {
   font-weight: 600;
-  color: #ddd;
+  color: var(--text);
   font-size: 0.95rem;
 }
 
 .recap-thread-beat {
-  color: #b6b6b6;
+  color: var(--text-soft);
   font-size: 0.9rem;
   line-height: 1.5;
 }
@@ -271,7 +271,7 @@
 
 .recap-foreshadow-setup {
   margin: 0 0 0.4rem;
-  color: #cdcdcd;
+  color: var(--text-soft);
   font-size: 0.92rem;
   line-height: 1.55;
 }

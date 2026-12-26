@@ -30,7 +30,7 @@ const view = (furthest: number | null, currentChapter?: number) => (
 );
 
 const limit = () => screen.getByRole('combobox', { name: /spoiler limit/i }) as HTMLSelectElement;
-const box = () => screen.getByRole('textbox');
+const box = () => screen.getByRole('textbox', { name: 'Your question' });
 const ask = async (question: string) => {
   await userEvent.type(box(), question);
   await userEvent.click(screen.getByRole('button', { name: 'Send' }));
@@ -131,5 +131,35 @@ describe('ChatInterface', () => {
     await ask('why?');
     expect(await screen.findByText(/Look/)).toBeInTheDocument();
     expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('keeps a half-written theory across a change of mode', async () => {
+    backend();
+    render(view(4));
+    await userEvent.click(screen.getByRole('button', { name: 'Theory' }));
+    await userEvent.type(screen.getByRole('textbox', { name: 'Fan theory text' }), 'Aria lies');
+    await userEvent.click(screen.getByRole('button', { name: 'Recall' }));
+    expect(screen.queryByRole('textbox', { name: 'Fan theory text' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Theory' }));
+    expect(screen.getByRole('textbox', { name: 'Fan theory text' })).toHaveValue('Aria lies');
+  });
+
+  it('announces the conversation as a polite log', () => {
+    backend();
+    render(view(4));
+    expect(screen.getByRole('log')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('enlarges a source image in a modal that Escape closes', async () => {
+    backend(() => ({ answer: 'Look.', sources: [], images: [{ assetId: 'a1', description: 'A map', href: 'm.png' }] }));
+    render(view(4));
+    await ask('map?');
+    const thumb = await screen.findByRole('button', { name: 'Enlarge image: A map' });
+    await userEvent.click(thumb);
+    expect(screen.getByRole('dialog', { name: 'A map' })).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(thumb).toHaveFocus();
   });
 });

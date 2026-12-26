@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { API_BASE } from '../../config';
+import Lightbox from '../Lightbox';
 import { SafeMarkdown } from '../SafeMarkdown';
 import type { ChatImage, ChatSource, Confidence, Message, SourceType } from './types';
 
@@ -51,6 +52,7 @@ function Sources({ sources, storyId }: { sources: ChatSource[]; storyId: string 
 
 function Images({ images, storyId }: { images: ChatImage[]; storyId: string }) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const close = () => setExpanded(null);
 
   return (
     <div className="chat-images">
@@ -61,12 +63,12 @@ function Images({ images, storyId }: { images: ChatImage[]; storyId: string }) {
           : `${API_BASE}/api/stories/${img.storyId ?? storyId}/image?path=${encodeURIComponent(img.href)}`;
         return (
           <div key={key} className="chat-image-thumb">
-            <img src={src} alt={img.description} onClick={() => setExpanded(expanded === key ? null : key)} />
+            <button type="button" className="image-button" aria-label={`Enlarge image: ${img.description}`}
+              onClick={() => setExpanded(key)}>
+              <img src={src} alt={img.description} />
+            </button>
             {expanded === key && (
-              <div className="image-expanded" onClick={() => setExpanded(null)}>
-                <img src={src} alt={img.description} />
-                <p>{img.description}</p>
-              </div>
+              <Lightbox src={src} label={img.description} caption={img.description} onClose={close} />
             )}
           </div>
         );
@@ -104,7 +106,7 @@ export function ChatMessages({ messages, sending, storyId }: ChatMessagesProps) 
   }, [messages]);
 
   return (
-    <div className="chat-messages">
+    <div className="chat-messages" role="log" aria-live="polite" aria-label="Conversation">
       {messages.map((msg, idx) => (
         <div key={idx} className={`message ${msg.role}`}>
           <div className="bubble">

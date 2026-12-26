@@ -66,4 +66,11 @@ describe('ComicViewer robustness', () => {
     await userEvent.keyboard('{ArrowRight}');
     expect(screen.getByText('Page 2 / 2')).toBeInTheDocument();
   });
+
+  it('turns the page from the keyboard-reachable page itself', async () => {
+    render(<ComicViewer blocks={imageBlocks} storyId="s1" />);
+    screen.getByRole('button', { name: /turn the page/i }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(screen.getByText('Page 2 / 2')).toBeInTheDocument();
+  });
 });

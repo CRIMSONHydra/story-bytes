@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { mockApi, position } from '../test/api';
+import { fail, mockApi, position } from '../test/api';
 import StoryList from './StoryList';
 
 const story = (id: string, title: string, volume_number: number | null = null) => ({
@@ -42,9 +42,27 @@ describe('StoryList', () => {
     show([
       story('x', 'Saga Vol. 1 Extra'), story('b', 'Saga Vol. 10', 10), story('a', 'Saga Vol. 2', 2),
     ], () => position(null));
-    await userEvent.click(await screen.findByRole('heading', { name: 'Saga' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Saga' }));
     expect(screen.getAllByRole('link', { name: /Saga Vol/ }).map((l) => l.getAttribute('href'))).toEqual([
       '/story/a/chapter/0', '/story/b/chapter/0', '/story/x/chapter/0',
     ]);
+  });
+
+  it('shows an error when the stories cannot be loaded', async () => {
+    mockApi([[/api\/stories$/, () => fail(500, 'INTERNAL')]]);
+    render(<MemoryRouter><StoryList /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load your stories.');
+  });
+
+  it('opens and closes a series from the keyboard', async () => {
+    show([story('a', 'Saga Vol. 1', 1), story('b', 'Saga Vol. 2', 2)], () => position(null));
+    const toggle = await screen.findByRole('button', { name: /Saga/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    toggle.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('link', { name: /Saga Vol. 2/ })).toBeInTheDocument();
+    await userEvent.keyboard(' ');
+    expect(screen.queryByRole('link', { name: /Saga Vol. 2/ })).not.toBeInTheDocument();
   });
 });

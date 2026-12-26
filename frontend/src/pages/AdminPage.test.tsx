@@ -202,4 +202,85 @@ describe('AdminPage', () => {
     expect(await screen.findByRole('heading', { name: /your llm usage/i })).toBeInTheDocument();
     expect(fileInput()).toBeEnabled();
   });
+
+  const fillForm = async () => {
+    await userEvent.upload(fileInput(), new File(['y'], 'next.txt'));
+    await userEvent.type(screen.getByLabelText('Series title'), 'Next');
+  };
+  const storyFetches = (calls: Call[]) => calls.filter((c) => c.path.endsWith('/admin/stories')).length;
+
+  it('clears the form once the upload is accepted, not when some job completes', async () => {
+    let done = false;
+    backend([
+      [/GET .*\/admin\/jobs$/, () => ({ jobs: [waiting()] })],
+      [/POST .*\/ingest/, () => reply(202, { jobId: 'j1', status: 'queued' })],
+      [/confirm$/, () => { done = true; return reply(202, {}); }],
+      [/jobs\/j1$/, () => job('awaiting_confirmation', { suggestion: waiting().suggestion })],
+      [/jobs\/j9$/, () => job(done ? 'completed' : 'awaiting_confirmation', { jobId: 'j9' })],
+    ]);
+    renderPage();
+    await screen.findByRole('option', { name: 'Saga' });
+    await fillForm();
+    await click(/upload &/i);
+    await vi.waitFor(() => expect(screen.getByLabelText('Series title')).toHaveValue(''));
+    expect(fileInput().files).toHaveLength(0);
+    // The upload stops at a question, so the form is free for the next one.
+    await vi.waitFor(() => expect(fileInput()).toBeEnabled());
+
+    await fillForm();
+    expect(fileInput().files).toHaveLength(1);
+    await click(/decide later/i);
+    await userEvent.click(screen.getByRole('button', { name: /interlude\.txt/i }));
+    await click(/add as chapter/i);
+    await vi.waitFor(() => expect(localStorage.getItem(JOB_KEY)).toBeNull());
+    expect(screen.getByLabelText('Series title')).toHaveValue('Next');
+    expect(fileInput().files).toHaveLength(1);
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: /upload &/i })).toBeEnabled());
+  });
+
+  it('keeps the form when the upload is refused', async () => {
+    backend([[/POST .*\/ingest/, () => fail(500, 'INTERNAL')]]);
+    renderPage();
+    await fillForm();
+    await click(/upload &/i);
+    expect(await screen.findByText(/INTERNAL|went wrong|failed/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Series title')).toHaveValue('Next');
+  });
+
+  it('refreshes the stories when a confirmed upload finishes while another is followed', async () => {
+    localStorage.setItem(JOB_KEY, 'j1');
+    let finished = false;
+    const calls = backend([
+      [/GET .*\/admin\/jobs$/, () => ({ jobs: finished ? [] : [waiting()] })],
+      [/confirm$/, () => reply(202, {})],
+      [/jobs\/j1$/, () => job('active')],
+      [/jobs\/j9$/, () => { finished = true; return job('completed', { jobId: 'j9' }); }],
+    ]);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /interlude\.txt/i }));
+    const before = storyFetches(calls);
+    await click(/add as chapter/i);
+    await vi.waitFor(() => expect(storyFetches(calls)).toBe(before + 1));
+    expect(localStorage.getItem(JOB_KEY)).toBe('j1');
+  });
+
+  it('puts the token hint beside the token field for an upload with no suggestion', async () => {
+    localStorage.setItem(JOB_KEY, 'j1');
+    backend([
+      [/GET .*\/admin\/jobs$/, () => fail(401, 'UNAUTHORIZED')],
+      [/jobs\/j1$/, () => job('awaiting_confirmation')],
+    ]);
+    renderPage();
+    await screen.findByRole('region', { name: 'Confirm upload' });
+    await vi.waitFor(() => expect(screen.getByLabelText('Admin token')).toHaveAccessibleDescription(/upload is waiting/i));
+    await click(/decide later/i);
+    expect(screen.getByLabelText('Admin token')).toHaveAccessibleDescription(/upload is waiting/i);
+  });
+
+  it('gives no token hint when the suggestion arrived', async () => {
+    backend([[/GET .*\/admin\/jobs$/, () => ({ jobs: [waiting()] })]]);
+    renderPage();
+    await screen.findByRole('button', { name: /interlude\.txt/i });
+    expect(screen.getByLabelText('Admin token')).not.toHaveAccessibleDescription();
+  });
 });

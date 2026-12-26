@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import Lightbox from '../components/Lightbox';
 import { errorMessage } from '../api/errors';
 import { useProgress } from '../hooks/useProgress';
 import { listCast, generateEntityImage, generatedImageUrl, type CastMember } from '../api/cast';
@@ -19,7 +20,7 @@ export default function CastPage() {
   const [cast, setCast] = useState<CastMember[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState<Record<string, string>>({});
-  const [lightbox, setLightbox] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{ src: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
@@ -56,12 +57,14 @@ export default function CastPage() {
         {cast.map((m) => (
           <div key={m.entityId} className="cast-card">
             {m.hasImage && m.imageId ? (
-              <img
-                className="cast-portrait"
-                src={generatedImageUrl(m.imageId)}
-                alt={`Portrait of ${m.name}`}
-                onClick={() => m.imageId && setLightbox(generatedImageUrl(m.imageId))}
-              />
+              <button
+                type="button"
+                className="image-button cast-portrait-button"
+                aria-label={`Enlarge portrait of ${m.name}`}
+                onClick={() => m.imageId && setLightbox({ src: generatedImageUrl(m.imageId), name: m.name })}
+              >
+                <img className="cast-portrait" src={generatedImageUrl(m.imageId)} alt={`Portrait of ${m.name}`} />
+              </button>
             ) : (
               <div className="cast-placeholder">
                 <button type="button" onClick={() => generate(m)} disabled={busy[m.entityId] === 'Generating…'}>
@@ -75,9 +78,7 @@ export default function CastPage() {
       </div>
 
       {lightbox && (
-        <div className="cast-lightbox" role="dialog" aria-label="Enlarged portrait" onClick={() => setLightbox(null)}>
-          <img src={lightbox} alt="Enlarged portrait" />
-        </div>
+        <Lightbox src={lightbox.src} label={`Portrait of ${lightbox.name}`} onClose={() => setLightbox(null)} />
       )}
     </div>
   );

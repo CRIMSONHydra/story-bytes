@@ -67,4 +67,29 @@ describe('ChapterManager append', () => {
       'This story is busy with a background job — try again when it finishes.')).toBeInTheDocument();
     expect(screen.getByLabelText('New chapter text')).toHaveValue('Body');
   });
+
+  it('says when the chapters cannot be loaded', async () => {
+    mockApi([[/chapters\/manage/, () => fail(403, 'FORBIDDEN', 'Not yours')]]);
+    render(
+      <MemoryRouter initialEntries={['/story/s1/manage']}>
+        <Routes><Route path="/story/:storyId/manage" element={<ChapterManager />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('status')).toHaveTextContent('Failed to load chapters');
+  });
+
+  it('renames a chapter', async () => {
+    const calls = mockApi([
+      [/chapters\/manage/, () => ({ chapters: [{ chapterId: 'c', order: 1, title: 'Old', blockCount: 2, isFrontMatter: false }] })],
+      [/PATCH/, () => ({})],
+    ]);
+    vi.stubGlobal('prompt', () => 'New');
+    render(
+      <MemoryRouter initialEntries={['/story/s1/manage']}>
+        <Routes><Route path="/story/:storyId/manage" element={<ChapterManager />} /></Routes>
+      </MemoryRouter>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Rename' }));
+    await vi.waitFor(() => expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ title: 'New' }));
+  });
 });

@@ -46,8 +46,9 @@ export default function ConfirmUploadDialog({ job, stories, onDone, onLater }: C
     ?? (NUMBERED_TITLE.test(suggested) && storyId !== suggestion?.targetStoryId ? '' : suggested);
   const titleOf = (id: string) => options.find((s) => s.storyId === id)?.title ?? 'the story';
   const candidate = candidates.find((c) => c.storyId === storyId);
-  // Numbered as the server numbers its default title: the chapter at order 0 is "Chapter 1".
-  const chapter = candidate ? `chapter ${(candidate.lastChapterOrder ?? -1) + 2}` : 'the next chapter';
+  // Numbered as the server numbers its default title (appendedChapter.ts): the order it will get, plus
+  // one. A story with no chapters gets order 1, so its first is "Chapter 2".
+  const chapter = candidate ? `chapter ${(candidate.lastChapterOrder ?? 0) + 2}` : 'the next chapter';
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);

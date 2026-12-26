@@ -141,12 +141,19 @@ export default function StoryList() {
           // For multi-volume series
           return (
             <div key={group.seriesTitle} className="card series-card">
-              <div
-                className="series-header"
-                onClick={() => setExpandedSeries(isExpanded ? null : group.seriesTitle)}
-              >
+              {/* The heading holds the button, so it stays a heading and the whole card header is its target. */}
+              <div className="series-header">
                 <div className="card-header">
-                  <h3>{group.seriesTitle}</h3>
+                  <h3>
+                    <button
+                      type="button"
+                      className="series-toggle"
+                      aria-expanded={isExpanded}
+                      onClick={() => setExpandedSeries(isExpanded ? null : group.seriesTitle)}
+                    >
+                      {group.seriesTitle}
+                    </button>
+                  </h3>
                   <span className={`type-tag type-${group.contentType}`}>
                     {group.contentType}
                   </span>

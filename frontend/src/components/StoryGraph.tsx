@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
-import { DataSet, Network } from 'vis-network/standalone';
-import type { Data, Edge as VisEdge, IdType, Node as VisNode, Options } from 'vis-network/standalone';
+// The peer builds share one copy of each dependency with the app; the standalone build inlines its own.
+import { DataSet } from 'vis-data/peer';
+import { Network } from 'vis-network/peer';
+import type { Data, Edge as VisEdge, IdType, Node as VisNode, Options } from 'vis-network/peer';
 
 import { chapterLabel } from './chapterLabel';
 import { entityColor } from './entityGraph';
@@ -69,8 +71,8 @@ function toVisEdge(edge: GraphEdge): VisEdge {
 
 /**
  * Thin, typed wrapper around vis-network. The Network instance is created once
- * and reused; only the backing DataSets are rebuilt when entities/edges change,
- * which lets vis animate incremental updates rather than tearing down the canvas.
+ * and reused; the backing DataSets are updated when entities/edges change, so a
+ * node that stays keeps its place on the canvas.
  */
 export default function StoryGraph({ entities, edges, onSelectEntity, focusEntityId }: StoryGraphProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -110,14 +112,16 @@ export default function StoryGraph({ entities, edges, onSelectEntity, focusEntit
     };
   }, []);
 
-  // Rebuild the DataSets whenever the graph data changes.
+  // Update the DataSets in place whenever the graph data changes.
   useEffect(() => {
     const nodes = nodesRef.current;
     const edgeSet = edgesRef.current;
     if (!nodes || !edgeSet) return;
-    nodes.clear();
+    const kept = new Set<IdType>(entities.map((e) => e.entityId));
+    nodes.remove(nodes.getIds().filter((id) => !kept.has(id)));
+    nodes.update(entities.map(toVisNode));
+    // Edges have no position to keep, and an update would not reset an ended edge's styling.
     edgeSet.clear();
-    nodes.add(entities.map(toVisNode));
     edgeSet.add(edges.map(toVisEdge));
   }, [entities, edges]);
 

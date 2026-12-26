@@ -65,12 +65,15 @@ export default function ComicViewer({ blocks, storyId, onPageChange }: ComicView
           Next &rarr;
         </button>
       </div>
-      <div className="comic-page-container" onClick={() => goToPage(currentPage + 1)}>
-        <img
-          src={`${API_BASE}/api/stories/${storyId}/image?path=${encodeURIComponent(current.image_src || '')}`}
-          alt={`Page ${currentPage + 1}`}
-          className={`comic-page comic-fit-${fitMode}`}
-        />
+      <div className="comic-page-container">
+        <button type="button" className="image-button comic-page-button" aria-label={`Turn the page (page ${currentPage + 1})`}
+          onClick={() => goToPage(currentPage + 1)}>
+          <img
+            src={`${API_BASE}/api/stories/${storyId}/image?path=${encodeURIComponent(current.image_src || '')}`}
+            alt={`Page ${currentPage + 1}`}
+            className={`comic-page comic-fit-${fitMode}`}
+          />
+        </button>
       </div>
     </div>
   );

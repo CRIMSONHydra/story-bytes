@@ -130,4 +130,14 @@ describe('ConfirmUploadDialog', () => {
     render(<ConfirmUploadDialog job={job({ suggestion: null })} stories={stories} onDone={vi.fn()} onLater={vi.fn()} />);
     expect(panel()).toHaveTextContent(/admin token/i);
   });
+
+  it('numbers the first chapter of an empty story as the server titles it', () => {
+    mockApi([]);
+    render(<ConfirmUploadDialog onDone={vi.fn()} onLater={vi.fn()} stories={[]}
+      job={job({ suggestion: {
+        ...suggestion, targetStoryId: 's9',
+        candidates: [{ storyId: 's9', title: 'Blank', seriesTitle: null, volumeNumber: null, lastChapterOrder: null }],
+      } })} />);
+    expect(panel()).toHaveTextContent('Add it as chapter 2 of Blank?');
+  });
 });

@@ -16,5 +16,5 @@
 }
 
 .reading-position-error {
-  color: #ff7b7b;
+  color: var(--error);
 }

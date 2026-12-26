@@ -74,4 +74,12 @@ describe('TheorySubmit polling', () => {
     await wait(4000);
     expect(screen.getByRole('status')).toHaveTextContent('2 spoiler-safe snippet(s) added');
   });
+
+  it('says why a submission failed and lets it be tried again', async () => {
+    vi.mocked(submitTheory).mockRejectedValue(new Error('offline'));
+    render(<TheorySubmit storyId="s1" />);
+    await submit();
+    expect(screen.getByRole('status')).toHaveTextContent('Submission failed: offline');
+    expect(screen.getByRole('button', { name: 'Submit theory' })).toBeEnabled();
+  });
 });

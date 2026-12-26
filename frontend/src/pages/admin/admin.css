@@ -17,7 +17,7 @@
 .confirm-panel select {
   padding: 0.4em 0.6em;
   border-radius: 6px;
-  border: 1px solid #444;
+  border: 1px solid var(--border);
   font: inherit;
 }
 
@@ -53,7 +53,7 @@
 
 .admin-error,
 .confirm-error {
-  color: #ff7b7b;
+  color: var(--error);
 }
 
 .confirm-panel {
@@ -64,7 +64,7 @@
   margin-top: 0.5rem;
   padding: 1rem;
   border-radius: 8px;
-  border: 1px solid #646cff;
+  border: 1px solid var(--accent);
 }
 
 .confirm-actions {
@@ -98,5 +98,49 @@
 }
 
 .pending-badge {
-  color: #ffc56b;
+  color: var(--warning);
+}
+
+.admin-token-hint {
+  flex-basis: 100%;
+  color: var(--warning);
+}
+
+@media (max-width: 768px) {
+  .admin-upload {
+    padding: 1rem;
+  }
+
+  .admin-token input {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .upload-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.3rem;
+  }
+
+  .upload-fields button {
+    grid-column: 1;
+  }
+
+  .admin-series-header,
+  .admin-series-counts,
+  .admin-volume-row {
+    flex-wrap: wrap;
+  }
+
+  .admin-volume-row {
+    padding-left: 1rem;
+  }
+
+  .admin-vol-title {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+
+  .admin-vol-stat {
+    min-width: 0;
+  }
 }

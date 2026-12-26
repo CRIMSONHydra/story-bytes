@@ -3,7 +3,7 @@
  * waits for the uploader's answer (PendingUploads).
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { AdminStory } from '../../api/admin';
 import { errorMessage } from '../../api/errors';
@@ -15,12 +15,25 @@ import PendingUploads from './PendingUploads';
 
 const EMPTY: Required<IngestFields> = { seriesTitle: '', volumeNumber: '', targetStoryId: '', title: '' };
 
+/** Follows an answered upload while the form follows another, so its result is not missed. */
+function AnsweredJob({ jobId, onSettled }: { jobId: string; onSettled: (jobId: string, completed: boolean) => void }) {
+  useJobPoll(jobId, ({ detail, missing, timedOut }) => {
+    const status = detail?.job.status;
+    const settled = missing || timedOut
+      || (status !== undefined && (isTerminal(status) || status === 'awaiting_confirmation'));
+    if (settled) onSettled(jobId, status === 'completed');
+  });
+  return null;
+}
+
 interface UploadFormProps {
   stories: AdminStory[];
   onIngested: () => void;
+  /** Whether a waiting upload is withheld for want of the admin token. */
+  onNeedsToken: (needed: boolean) => void;
 }
 
-export default function UploadForm({ stories, onIngested }: UploadFormProps) {
+export default function UploadForm({ stories, onIngested, onNeedsToken }: UploadFormProps) {
   const [file, setFile] = useState<File | null>(null);
   const [fields, setFields] = useState(EMPTY);
   const [jobId, setJobId] = useState(() => localStorage.getItem(JOB_STORAGE_KEY));
@@ -30,6 +43,8 @@ export default function UploadForm({ stories, onIngested }: UploadFormProps) {
   /** The waiting upload whose panel is open. */
   const [openId, setOpenId] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  /** Answered uploads that are not the followed one. */
+  const [others, setOthers] = useState<string[]>([]);
   const { data: recent } = useApi<{ jobs: IngestJob[] }>(JOBS_PATH, version);
 
   const onUpdate = ({ detail, missing }: JobPoll) => {
@@ -45,11 +60,7 @@ export default function UploadForm({ stories, onIngested }: UploadFormProps) {
     }
     if (!detail || !isTerminal(detail.job.status)) return;
     localStorage.removeItem(JOB_STORAGE_KEY);
-    if (detail.job.status !== 'completed') return;
-    setFile(null);
-    setFields(EMPTY);
-    if (fileInput.current) fileInput.current.value = '';
-    onIngested();
+    if (detail.job.status === 'completed') onIngested();
   };
   const { detail, timedOut, restart } = useJobPoll(jobId, onUpdate);
   const job = detail?.job;
@@ -67,12 +78,27 @@ export default function UploadForm({ stories, onIngested }: UploadFormProps) {
   const answered = (id: string) => {
     setOpenId(null);
     setVersion((v) => v + 1);
-    if (running) return;
+    if (running) {
+      setOthers((ids) => [...ids, id]);
+      return;
+    }
     localStorage.setItem(JOB_STORAGE_KEY, id);
     setNotice('');
     setJobId(id);
     restart();
   };
+
+  const otherSettled = (id: string, completed: boolean) => {
+    setOthers((ids) => ids.filter((other) => other !== id));
+    setVersion((v) => v + 1);
+    if (completed) onIngested();
+  };
+
+  const needsToken = pending.some((j) => !j.suggestion);
+  useEffect(() => {
+    onNeedsToken(needsToken);
+    return () => onNeedsToken(false);
+  }, [needsToken, onNeedsToken]);
 
   const set = (name: keyof IngestFields) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setFields((f) => ({ ...f, [name]: e.target.value }));
@@ -90,6 +116,10 @@ export default function UploadForm({ stories, onIngested }: UploadFormProps) {
       setNotice(accepted.deduplicated ? 'This file was uploaded before — showing that job.' : '');
       setJobId(accepted.jobId);
       restart();
+      // Cleared now, not when a job finishes: by then the form may hold the next upload.
+      setFile(null);
+      setFields(EMPTY);
+      if (fileInput.current) fileInput.current.value = '';
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       setNotice(errorMessage(error, `Upload failed: ${reason}`));
@@ -155,6 +185,7 @@ export default function UploadForm({ stories, onIngested }: UploadFormProps) {
         onOpen={setOpenId}
         onAnswered={answered}
       />
+      {others.map((id) => <AnsweredJob key={id} jobId={id} onSettled={otherSettled} />)}
     </div>
   );
 }

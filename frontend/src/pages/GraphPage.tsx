@@ -89,7 +89,24 @@ export default function GraphPage() {
     scoped && showThreads ? `${scoped}/threads?upToChapter=${debouncedUpTo}` : null,
   );
 
+  // The last graph drawn stays on the canvas while the next loads. Under an earlier boundary it could
+  // show what is now unread, so then the canvas is emptied until the answer arrives.
+  const [drawn, setDrawn] = useState<{ storyId?: string; upTo: number; graph: GraphResponse } | null>(null);
+  if (graph && debouncedUpTo !== null && drawn?.graph !== graph) setDrawn({ storyId, upTo: debouncedUpTo, graph });
+  let shown = graph;
+  if (!shown && !graphError && drawn && drawn.storyId === storyId && debouncedUpTo !== null) {
+    shown = drawn.upTo <= debouncedUpTo ? drawn.graph : { entities: [], edges: [], generatedUpTo: debouncedUpTo };
+  }
+
+  const clearSearch = () => {
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    searchAbortRef.current?.abort();
+    setSearchInput('');
+    setSearchResults([]);
+  };
+
   const handleSliderChange = (value: number) => {
+    clearSearch();
     setPicked({ storyId, slider: value, debounced: choice?.debounced ?? null });
     setSelectedEntityId(null);
     if (sliderTimeoutRef.current) clearTimeout(sliderTimeoutRef.current);
@@ -120,8 +137,7 @@ export default function GraphPage() {
   const handleSelectResult = (entityId: string) => {
     setFocusEntityId(entityId);
     setSelectedEntityId(entityId);
-    setSearchInput('');
-    setSearchResults([]);
+    clearSearch();
   };
 
   const initializing = debouncedUpTo === null && progressLoading;
@@ -134,11 +150,13 @@ export default function GraphPage() {
   const sliderMax = lastChapter || Math.max(sliderValue ?? 1, 1);
   const displayChapter = sliderValue ?? 0;
   const hasEntities = !!graph && graph.entities.length > 0;
+  // An emptied canvas is kept too, so the next graph is drawn on it.
+  const hasCanvas = !!shown && (shown !== graph || hasEntities);
   // Back to where the reader is, not to a boundary they peeked at.
   const readingAt = current !== null && current >= 0 ? current : displayChapter;
 
-  const legendTypes = graph
-    ? Array.from(new Set(graph.entities.map(e => e.entityType.toLowerCase())))
+  const legendTypes = shown
+    ? Array.from(new Set(shown.entities.map(e => e.entityType.toLowerCase())))
     : [];
 
   return (
@@ -222,18 +240,19 @@ export default function GraphPage() {
 
       <div className="graph-main">
         <div className="graph-stage">
-          {initializing && <p className="graph-status">Loading graph...</p>}
-          {loading && <p className="graph-status">Loading graph...</p>}
+          {(initializing || loading) && (
+            <p className={`graph-status ${hasCanvas ? 'graph-status-overlay' : ''}`}>Loading graph...</p>
+          )}
           {unread && progressError === null && <p className="graph-status">Start reading to see characters</p>}
           {unread && progressError !== null && <p className="graph-status graph-error">Could not load your reading progress.</p>}
-          {!loading && !initializing && error && <p className="graph-status graph-error">{error}</p>}
+          {!loading && !initializing && error && <p role="alert" className="graph-status graph-error">{error}</p>}
           {!loading && !initializing && !unread && !error && !hasEntities && (
             <p className="graph-status">No graph data for this story yet.</p>
           )}
-          {hasEntities && graph && (
+          {hasCanvas && shown && (
             <StoryGraph
-              entities={graph.entities}
-              edges={graph.edges}
+              entities={shown.entities}
+              edges={shown.edges}
               onSelectEntity={setSelectedEntityId}
               focusEntityId={focusEntityId}
             />
