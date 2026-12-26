@@ -9,8 +9,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../db/pool', () => ({ pool: { query: vi.fn() }, checkDatabase: vi.fn(), closePool: vi.fn() }));
 
 import { createApp } from '../app';
-import { env } from '../config/env';
 import { adminAuth } from '../middleware/adminAuth';
+import { errorHandler } from '../middleware/errors';
 import { chatLimiter, llmLimiter } from '../middleware/rateLimits';
 import router from '../routes';
 
@@ -37,15 +37,43 @@ describe('JSON body limit', () => {
   it('413s a body over 4 MB with the error envelope', async () => {
     const res = await post(JSON.stringify({ text: 'x'.repeat(4 * 1024 * 1024 + 1) }));
     expect(res.status).toBe(413);
-    expect(res.body.error).toMatchObject({ code: 'payload_too_large' });
+    expect(res.body.error).toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
     expect(res.body.error.requestId).toBeDefined();
   });
 
   it('400s malformed JSON without echoing it back', async () => {
     const res = await post('{"text": "secret-value');
     expect(res.status).toBe(400);
-    expect(res.body.error.code).toBe('invalid_json');
+    expect(res.body.error.code).toBe('INVALID_JSON');
     expect(JSON.stringify(res.body)).not.toContain('secret-value');
+  });
+});
+
+describe('other body-parser failures', () => {
+  it('keeps their 4xx status with a stable code and no body echo', async () => {
+    const res = await request(createApp())
+      .post(THEORIES)
+      .set('Content-Type', 'application/json; charset=latin9')
+      .send('{"text":"secret-value"}');
+    expect(res.status).toBe(415);
+    expect(res.body.error.code).toBe('CHARSET_UNSUPPORTED');
+    expect(JSON.stringify(res.body)).not.toContain('secret-value');
+  });
+
+  it('handles a corrupt compressed body, which carries no type', async () => {
+    const res = await request(createApp())
+      .post(THEORIES)
+      .set({ 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' })
+      .send('not gzip');
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('INVALID_BODY');
+  });
+
+  it('does not take the status of an unrelated error, such as an SDK 429', async () => {
+    const app = express();
+    app.get('/x', () => { throw Object.assign(new Error('quota'), { status: 429 }); });
+    app.use(errorHandler);
+    expect((await request(app).get('/x')).status).toBe(500);
   });
 });
 
@@ -117,10 +145,6 @@ describe('env: HOST and CORS_ORIGINS', () => {
     const loaded = await load({ HOST: '0.0.0.0', CORS_ORIGINS: ' https://a.example/ , ,https://b.example:8443' });
     expect(loaded.host).toBe('0.0.0.0');
     expect(loaded.corsOrigins).toEqual(['https://a.example', 'https://b.example:8443']);
-  });
-
-  it('keeps the loaded config intact for the rest of the suite', () => {
-    expect(env.host).toBeDefined();
   });
 });
 

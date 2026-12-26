@@ -239,7 +239,7 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     ]) {
       const refused = await confirm(jobId, body);
       expect(refused.status).toBe(409);
-      expect(refused.body.error.code).toBe('confirm_target_pinned');
+      expect(refused.body.error.code).toBe('CONFIRM_TARGET_PINNED');
     }
     expect(queued.continued).toEqual([]);
 
@@ -256,7 +256,7 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     loader.dieAfterLoad = true;
     await expect(runContinue()).rejects.toThrow(/aborted/);
     loader.dieAfterLoad = false;
-    expect((await confirm(jobId, { as: 'volume', volumeNumber: 5 })).body.error.code).toBe('confirm_target_pinned');
+    expect((await confirm(jobId, { as: 'volume', volumeNumber: 5 })).body.error.code).toBe('CONFIRM_TARGET_PINNED');
     queued.continued = [];
     expect((await confirm(jobId, { as: 'volume' })).status).toBe(202);
     await runContinue();
@@ -307,7 +307,7 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
       { job_id: randomUUID(), status: 'active', story_id: storyId });
     const busy = await confirm(jobId, { as: 'chapter', storyId });
     expect(busy.status).toBe(409);
-    expect(busy.body.error.code).toBe('story_busy');
+    expect(busy.body.error.code).toBe('STORY_BUSY');
     expect((await job(jobId)).status).toBe('awaiting_confirmation');
     expect(queued.continued).toEqual([]);
 

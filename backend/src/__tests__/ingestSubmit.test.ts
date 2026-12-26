@@ -98,8 +98,8 @@ describe('submitIngest', () => {
     });
 
     it('is refused while the story is busy', async () => {
-      vi.mocked(assertStoriesIdle).mockRejectedValue(Object.assign(new Error('busy'), { code: 'story_busy' }));
-      await expect(into()).rejects.toMatchObject({ code: 'story_busy' });
+      vi.mocked(assertStoriesIdle).mockRejectedValue(Object.assign(new Error('busy'), { code: 'STORY_BUSY' }));
+      await expect(into()).rejects.toMatchObject({ code: 'STORY_BUSY' });
       expect(await work()).toEqual([]);
     });
 
@@ -129,8 +129,8 @@ describe('submitIngest', () => {
     it('reports why a waiting upload could not be confirmed', async () => {
       vi.mocked(findReusableJobBySha).mockResolvedValue(
         { jobId: 'w', status: 'awaiting_confirmation', storyId: null } as never);
-      vi.mocked(confirmUpload).mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'story_busy' }));
-      await expect(into()).rejects.toMatchObject({ code: 'story_busy' });
+      vi.mocked(confirmUpload).mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'STORY_BUSY' }));
+      await expect(into()).rejects.toMatchObject({ code: 'STORY_BUSY' });
       expect(await work()).toEqual([]);
     });
   });

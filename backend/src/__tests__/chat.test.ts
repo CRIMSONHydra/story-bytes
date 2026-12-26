@@ -124,7 +124,7 @@ describe('POST /api/chat', () => {
       .send({ query: 'What happened?', storyId: TEST_UUID });
 
     expect(response.status).toBe(502);
-    expect(response.body.error).toMatchObject({ code: 'chat_pipeline_failed' });
+    expect(response.body.error).toMatchObject({ code: 'CHAT_PIPELINE_FAILED' });
     expect(typeof response.body.error.requestId).toBe('string');
   });
 });

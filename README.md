@@ -111,6 +111,8 @@ processed/        JSON output from ingestion (git-ignored)
 | `ADMIN_TOKEN` _(optional)_ | you choose | If set, `/api/admin/*` requires `Authorization: Bearer <token>` (unset ⇒ open, with a boot warning) |
 | `HOST` _(optional)_ | you choose | Listen address, default `127.0.0.1`. `0.0.0.0` exposes the API to your network (it has no user authentication) |
 | `CORS_ORIGINS` _(optional)_ | you choose | Comma-separated browser origins allowed cross-origin; default is the Vite dev server and `http://localhost` |
+| `ALLOWED_HOSTS` _(optional)_ | you choose | Extra host names the API answers to. **Required for a public or LAN deploy** (loopback and `CORS_ORIGINS` hosts are always allowed) |
+| `TRUST_PROXY` _(optional)_ | you choose | Proxy hops in front of the API, default `1` (bundled nginx); `2` with a TLS proxy in front of it |
 
 Optional model/logging overrides (`GEMINI_MAIN_MODEL`, `GEMINI_EMBEDDING_DIMS`, `LOG_LEVEL`, …) are documented in `.env.example`.
 
@@ -233,7 +235,7 @@ Nor is one known by a title and a single name ("Lord Greyrat"), since that could
 | DELETE | `/api/admin/stories/:storyId` | Admin: delete story |
 
 While a job is queued or running for a story, edits that renumber its chapters or change its series
-answer `409 story_busy`.
+answer `409 STORY_BUSY`.
 
 `/api/admin/*` requires `Authorization: Bearer $ADMIN_TOKEN` when `ADMIN_TOKEN` is set. All errors use a
 single envelope: `{ error: { code, message, details?, requestId } }`.

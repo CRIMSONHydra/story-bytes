@@ -22,6 +22,8 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(5001),
   HOST: z.string().optional(),
   CORS_ORIGINS: z.string().optional(),
+  ALLOWED_HOSTS: z.string().optional(),
+  TRUST_PROXY: z.string().optional(),
   LOG_LEVEL: z.string().optional(),
   DATABASE_URL: z.string().optional(),
   GOOGLE_SEARCH_API_KEY: z.string().optional(),
@@ -62,10 +64,31 @@ const databaseUrl = data.DATABASE_URL ||
 /** The Vite dev server (the frontend calls the API cross-origin there) and a same-host web server. */
 const DEFAULT_CORS_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost';
 
-const corsOrigins = (data.CORS_ORIGINS || DEFAULT_CORS_ORIGINS)
-  .split(',')
-  .map((origin) => origin.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+const list = (value: string) => value.split(',').map((item) => item.trim()).filter(Boolean);
+
+const corsOrigins = list(data.CORS_ORIGINS || DEFAULT_CORS_ORIGINS).map((origin) => origin.replace(/\/+$/, ''));
+
+/** The host name of a URL or a `host[:port]` entry, or nothing if it has none. */
+const hostName = (value: string): string[] => {
+  try {
+    return [new URL(value.includes('://') ? value : `http://${value}`).hostname];
+  } catch {
+    return [];
+  }
+};
+
+/** Loopback is always allowed (health checks use it), as are the hosts of the allowed origins. */
+const allowedHosts = [...new Set([
+  'localhost', '127.0.0.1', '[::1]',
+  ...corsOrigins.filter((origin) => origin.includes('://')).flatMap(hostName),
+  ...list(data.ALLOWED_HOSTS ?? '').flatMap(hostName),
+])];
+
+/** Express `trust proxy`: a hop count (default 1, the bundled nginx), true/false, or subnet names. */
+const parseTrustProxy = (value: string): number | boolean | string => {
+  if (value === 'true' || value === 'false') return value === 'true';
+  return /^\d+$/.test(value) ? Number(value) : value;
+};
 
 /**
  * Validated and processed environment configuration.
@@ -78,6 +101,8 @@ export const env = {
   /** Loopback unless told otherwise: the API has no user authentication. */
   host: data.HOST || '127.0.0.1',
   corsOrigins,
+  allowedHosts,
+  trustProxy: parseTrustProxy(data.TRUST_PROXY?.trim() || '1'),
   databaseUrl: databaseUrl,
   googleSearchApiKey: data.GOOGLE_SEARCH_API_KEY,
   googleCx: data.GOOGLE_CX,

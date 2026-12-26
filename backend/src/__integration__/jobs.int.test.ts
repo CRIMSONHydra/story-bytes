@@ -191,7 +191,7 @@ describe.skipIf(!hasDb)('jobs (real Postgres)', () => {
     expect(await jobRow(jobId)).toEqual({ status: 'failed', error: 'interrupted by shutdown' });
   }, 20_000);
 
-  describe('story_busy', () => {
+  describe('STORY_BUSY', () => {
     const changes = (): Record<string, () => request.Test> => ({
       reorder: () => request(app).post(`/api/stories/${storyId}/chapters/reorder`)
         .send({ order: [chapters[1], chapters[0]] }),
@@ -215,7 +215,7 @@ describe.skipIf(!hasDb)('jobs (real Postgres)', () => {
         const before = await snapshot();
         const res = await changes()[name]();
         expect(res.status).toBe(409);
-        expect(res.body.error.code).toBe('story_busy');
+        expect(res.body.error.code).toBe('STORY_BUSY');
         expect(await snapshot()).toEqual(before);
       }
     });

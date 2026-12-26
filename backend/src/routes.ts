@@ -24,11 +24,14 @@ import { handleGetCast, handleGenerateEntityImage, handleServeGeneratedImage } f
 import { handleSubmitTheory, handleGetSubmission, handleListSubmissions } from './controllers/theories';
 import { upload } from './middleware/upload';
 import { adminAuth } from './middleware/adminAuth';
+import { costlyGetGuard } from './middleware/originGuard';
 import { chatLimiter, ingestLimiter, llmLimiter } from './middleware/rateLimits';
 import { asyncHandler } from './middleware/errors';
 import { getSeriesChapters } from './services/db';
 
 const router = Router();
+
+// `llmLimiter` is one shared per-IP budget for the routes below that spend model tokens, chat aside.
 
 // Stories
 router.get('/stories', handleGetStories);
@@ -46,7 +49,6 @@ router.post('/stories/:storyId/chapters/reorder', adminAuth, handleReorderChapte
 router.patch('/chapters/:chapterId', adminAuth, handleUpdateChapter);
 router.delete('/chapters/:chapterId', adminAuth, handleDeleteChapter);
 
-// `llmLimiter` is one shared per-IP budget for the other routes that spend model tokens.
 // Chat (RAG) — rate-limited (each call fans out to embedding + model inference)
 router.post('/chat', chatLimiter, handleChat);
 
@@ -59,7 +61,7 @@ router.get('/theories/:submissionId', handleGetSubmission);
 router.post('/stories/:storyId/summarize', llmLimiter, handleSummarize);
 
 // Recap — catch-me-up composition with opt-in foreshadowing emphasis (Improvement Plan §2.12, §2.14)
-router.get('/stories/:storyId/recap', llmLimiter, handleGetRecap);
+router.get('/stories/:storyId/recap', costlyGetGuard, llmLimiter, handleGetRecap);
 
 // Character images (M17) — upToChapter required; unrevealed entity 404s. Generation is gated (cost).
 router.get('/stories/:storyId/cast', handleGetCast);

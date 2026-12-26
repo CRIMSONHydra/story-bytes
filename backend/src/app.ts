@@ -13,6 +13,7 @@ import { checkDatabase } from './db/pool';
 import { errorHandler, notFoundHandler } from './middleware/errors';
 import { apiLimiter } from './middleware/rateLimits';
 import { identity } from './middleware/identity';
+import { hostGuard, originGuard } from './middleware/originGuard';
 import { httpLogger, logger } from './services/logger';
 import routes from './routes';
 
@@ -24,21 +25,22 @@ const pkg = JSON.parse(readFileSync(resolve(__dirname, '..', 'package.json'), 'u
  */
 export const createApp = () => {
   const app = express();
-  // One hop: the bundled nginx. `true` would let a client forge its IP (and dodge rate limits).
-  app.set('trust proxy', 1);
+  // Default one hop (the bundled nginx). `true` lets a client forge its IP and dodge rate limits.
+  app.set('trust proxy', env.trustProxy);
   app.use(httpLogger);
   // Advertise the API contract version on every response (M1, Platform F1).
   app.use((_req, res, next) => {
     res.setHeader('X-API-Version', pkg.version);
     next();
   });
+  app.use(hostGuard);
   // Browsers on other origins get no CORS headers. Same-origin traffic (nginx in Docker) needs none.
   // No `credentials` yet: nothing is sent by cookie. Cookie sessions will need `credentials: true`.
   app.use(cors({ origin: env.corsOrigins }));
   // Pasted chapters and theories run to 500,000 characters, up to about 2 MB of UTF-8.
   app.use(express.json({ limit: '4mb' }));
 
-  app.use('/api', apiLimiter, identity, routes);
+  app.use('/api', apiLimiter, originGuard, identity, routes);
 
   // Root endpoint - service information
   app.get('/', (_req, res) => {

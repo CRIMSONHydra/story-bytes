@@ -48,7 +48,7 @@ const resumeTarget = (requested: ConfirmTarget, pinned: ConfirmTarget): ConfirmT
   const stored: Record<string, unknown> = { ...pinned };
   const differs = Object.entries(requested).some(([key, value]) => value !== undefined && stored[key] !== value);
   if (differs) {
-    throw new ApiError(409, 'confirm_target_pinned',
+    throw new ApiError(409, 'CONFIRM_TARGET_PINNED',
       'Part of this upload is already saved; it can only be resumed as it was started', { target: pinned });
   }
   return pinned;

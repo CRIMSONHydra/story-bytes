@@ -13,6 +13,6 @@ export const assertStoriesIdle = async (client: PoolClient, storyIds: string[]):
     [storyIds],
   );
   if (rows.length > 0) {
-    throw new ApiError(409, 'story_busy', 'A job is still running for this story; try again when it has finished');
+    throw new ApiError(409, 'STORY_BUSY', 'A job is still running for this story; try again when it has finished');
   }
 };

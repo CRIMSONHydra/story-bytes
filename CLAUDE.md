@@ -221,9 +221,12 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   300/min (`middleware/rateLimits.ts`, inert under test). Every response carries `X-API-Version`.
 - `validateAtBoot()` (in `server.ts`) fails fast on an unresolvable DB URL and warns on missing
   `GEMINI_API_KEY` / `ADMIN_TOKEN`.
-- **Exposure:** the API binds `HOST` (default `127.0.0.1`), trusts exactly one proxy hop, allows
-  cross-origin browsers only from `CORS_ORIGINS`, caps JSON bodies at 4 MB (`payload_too_large` 413;
-  malformed JSON ⇒ `invalid_json` 400), and story responses omit `epub_path` / `source_path`.
+- **Exposure:** the API binds `HOST` (default `127.0.0.1`), trusts `TRUST_PROXY` hops (default 1), allows
+  cross-origin browsers only from `CORS_ORIGINS`, caps JSON bodies at 4 MB (`PAYLOAD_TOO_LARGE` 413;
+  malformed JSON ⇒ `INVALID_JSON` 400), and story responses omit `epub_path` / `source_path`.
+- **Origin guards** (`middleware/originGuard.ts`): a `Host` outside loopback + `CORS_ORIGINS` hosts +
+  `ALLOWED_HOSTS` ⇒ 421 `HOST_NOT_ALLOWED`; cross-site writes ⇒ 403 `CROSS_SITE_FORBIDDEN`. A GET
+  that calls the model must mount `costlyGetGuard`.
 
 ### Identity, jobs & usage (M4–M6)
 
@@ -250,7 +253,7 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   unconfirmed jobs are cancelled after 7 days (`awaiting_since`, set once), and reconciliation sweeps
   unused pending files. A confirmed load that fails or is interrupted returns to waiting, files kept;
   if it had committed content, `suggestion.resumeOnly` is set and only `suggestion.target` is accepted
-  (else 409 `confirm_target_pinned`).
+  (else 409 `CONFIRM_TARGET_PINNED`).
   A waiting job is reused for identical bytes, and a `targetStoryId` upload of them confirms it. An
   appended chapter without a real title is named after its file. A
   `targetStoryId` upload appends without asking, and so does not wait; re-uploading a file that already
@@ -259,7 +262,7 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   failed ("interrupted by shutdown") before pg-boss drains; a signal more than 1 s later kills them
   outright and exits. Reconciliation never touches a job this process is running.
 - **Busy stories:** while a job is `queued`/`active` for a story, reorder, chapter delete, front-matter
-  toggle, paste-append and series/volume changes answer **409 `story_busy`**. Series relinking and
+  toggle, paste-append and series/volume changes answer **409 `STORY_BUSY`**. Series relinking and
   series/volume changes share a Postgres advisory lock. `extract_graph.py` skips (counts `stale`) a
   chapter that moved while it was being extracted. `GET /api/jobs/:jobId` drops script stderr unless
   the request passes `adminAuth`.
