@@ -44,7 +44,7 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 CALL_DELAY = 2.0
 _LIST_KEYS = ("entities", "relationships", "events", "thread_beats")
 _COUNT_KEYS = ("entities", "relationships", "events", "beats", "dropped_entities", "dropped_states",
-               "dropped_relationships", "dropped_events", "dropped_beats")
+               "dropped_relationships", "dropped_events", "dropped_beats", "dropped_names", "dropped_aliases")
 
 def get_db_connection():
     return db.connect()
@@ -96,8 +96,9 @@ def extract_chapter(client: genai.Client, title: str, order: int, digest: str, t
 
 
 def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any], text: str) -> Dict[str, int]:
-    """Write one chapter's extraction. A fact without a quote that really is in the chapter is
-    dropped: it is the model's own knowledge, not this chapter's."""
+    """Write one chapter's extraction. A fact without a quote that really is in the chapter, and a
+    name or alias the chapter never writes, are dropped: they are the model's own knowledge.
+    Relationships and events only refer to entities; they never create one."""
     index, name_to_id = writer.load_entity_index(cursor, story_id, order)
     blocks = writer.chapter_blocks(cursor, story_id, order)
     counts = {key: 0 for key in _COUNT_KEYS}
@@ -108,6 +109,16 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
             counts[f"dropped_{kind}"] += 1
         return quote
 
+    def written_aliases(raw: Any) -> List[str]:
+        if raw is None:
+            return []
+        if not isinstance(raw, list) or not all(isinstance(alias, str) for alias in raw):
+            counts["dropped_aliases"] += 1
+            return []
+        kept = [alias for alias in raw if evidence.contains_name(alias, text)]
+        counts["dropped_aliases"] += len(raw) - len(kept)
+        return kept
+
     def add_evidence(subject_type: str, subject_id: str, quote: str) -> None:
         block_id = next((b for b, block in blocks if evidence.valid_quote(quote, block)), None)
         writer.add_evidence(cursor, story_id, subject_type, subject_id, order, block_id, quote)
@@ -117,6 +128,9 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
     for ent in data.get("entities", []) or []:
         name = (ent.get("name") or "").strip()
         if not name:
+            continue
+        if not evidence.contains_name(name, text):
+            counts["dropped_names"] += 1
             continue
         quote = quoted(ent, "entities")
         if not quote:
@@ -134,7 +148,7 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
         resolved[name] = entity_id
         add_evidence("entity", entity_id, quote)
         # Aliases: the mention name itself (if different) + explicit new_aliases.
-        aliases = list(ent.get("new_aliases") or [])
+        aliases = written_aliases(ent.get("new_aliases"))
         if name != canonical:
             aliases.append(name)
         writer.add_aliases(cursor, entity_id, aliases, order)

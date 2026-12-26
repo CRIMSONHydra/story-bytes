@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from psycopg2.extras import Json
 
-from ingestion.graph.writer import delete_removed_chapters
+from ingestion.graph.writer import delete_chapter_links, delete_removed_chapters
 from ingestion.jsonl import emit_event
 from ingestion.loader.assets import (
     StoredImage, anchor_assets, missing_images, store_image, upsert_asset,
@@ -149,6 +149,8 @@ def _invalidate(cursor, story_id: str, order: int) -> None:
     cursor.execute("DELETE FROM chapter_summaries WHERE story_id = %s", (story_id,))
     cursor.execute("DELETE FROM kg_extraction_runs WHERE story_id = %s AND chapter_order = %s",
                    (story_id, order))
+    # Their setup and hint were written from text that is changing, and readers are served them.
+    delete_chapter_links(cursor, story_id, order)
 
 
 def _existing_chapters(cursor, story_id: str) -> Dict[int, Tuple[str, Optional[str], Optional[str]]]:

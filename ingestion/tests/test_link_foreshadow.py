@@ -115,7 +115,7 @@ class TestPrompts:
             assert "unpublished manuscript" in text and "Use ONLY the provided text" in text
 
 
-def _seed_story_with_link(pg):
+def _seed_story_with_link(pg, prompt_version=2):
     with pg, pg.cursor() as cur:
         cur.execute("INSERT INTO stories (title) VALUES ('s') RETURNING story_id")
         story_id = str(cur.fetchone()[0])
@@ -128,7 +128,7 @@ def _seed_story_with_link(pg):
         cur.execute(
             """INSERT INTO kg_foreshadow_links (story_id, setup_chapter_order, payoff_chapter_order,
                    setup_summary, emphasis_hint, payoff_summary, extraction_model, prompt_version)
-               VALUES (%s, 1, 5, 'old setup', 'old hint', 'old payoff', 'm', 1)""", (story_id,))
+               VALUES (%s, 1, 5, 'old setup', 'old hint', 'old payoff', 'm', %s)""", (story_id, prompt_version))
     return story_id
 
 
@@ -179,3 +179,10 @@ class TestLinkRebuild:
         monkeypatch.setattr(lf, "generate_json", lambda *_a, **_k: {"links": [NEW_LINK]})
         assert lf.link_story(story_id, MagicMock())["stored"] == 1
         assert _setups(pg, story_id) == ["new setup"]
+
+    @pytest.mark.parametrize("data", [None, {"links": []}])
+    def test_unguarded_legacy_links_are_deleted_even_if_nothing_replaces_them(self, pg, monkeypatch, data):
+        story_id = _seed_story_with_link(pg, prompt_version=1)
+        monkeypatch.setattr(lf, "generate_json", lambda *_a, **_k: data)
+        lf.link_story(story_id, MagicMock())
+        assert _setups(pg, story_id) == []

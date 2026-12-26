@@ -215,6 +215,18 @@ class TestDiff:
             assert value(pg, f"SELECT COUNT(*) FROM {table}") >= 1 or table in _ALL_LATER, table
         assert _run_orders(pg, story) == ([] if flags else [0])  # replace rewrites, so re-extracts, chapter 0
 
+    def test_a_rewritten_chapter_loses_the_links_that_touch_it(self, pg, tmp_path):
+        book = _three(tmp_path)
+        story = load(pg, book, tmp_path)["story_id"]
+        with pg, pg.cursor() as cur:
+            for setup, payoff in ((0, 2), (1, 2), (0, 1)):
+                writer.insert_foreshadow_link(cur, story, {
+                    "setup_chapter_order": setup, "payoff_chapter_order": payoff, "setup_summary": "s",
+                    "emphasis_hint": "h", "payoff_summary": "p", "extraction_model": "m"})
+        load(pg, book.rewrite([chapter(0, text(PROSE)), chapter(1, text("Changed.")),
+                               chapter(2, text(PROSE + LATER))]), tmp_path)
+        assert rows(pg, "SELECT setup_chapter_order, payoff_chapter_order FROM kg_foreshadow_links") == [(0, 2)]
+
     def test_append_mode_never_rewrites_or_removes(self, pg, tmp_path):
         book = _three(tmp_path)
         story = load(pg, book, tmp_path)["story_id"]

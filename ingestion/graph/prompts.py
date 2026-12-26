@@ -69,7 +69,8 @@ GRAPH_INSTRUCTIONS = """Return a JSON object with these keys:
     what it will later mean)
   - "evidence_quote": a verbatim passage (at most 300 characters) from this chapter that shows it
 
-Anything whose evidence_quote is not word for word in the chapter text is discarded.
+Anything whose evidence_quote is not word for word in the chapter text, or is shorter than 4 words
+and 20 characters, is discarded. So is any name or alias that the chapter text does not itself write.
 Only include entities/relationships/events/beats actually supported by this chapter's text.
 If the chapter is front-matter or has no narrative content, return empty arrays."""
 

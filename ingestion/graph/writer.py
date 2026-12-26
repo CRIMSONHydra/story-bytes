@@ -11,6 +11,8 @@ from .merge import EntityIndex, choose_canonical, is_antonym, normalize_name
 
 VALID_ENTITY_TYPES = {"character", "faction", "location", "item", "concept"}
 VALID_BEAT_KINDS = {"setup", "development", "foreshadowing", "payoff", "resolution"}
+# Links written by an earlier prompt version never had their setup summary checked for leaks.
+GUARDED_LINKS_SINCE = 2
 
 
 def load_entity_index(cursor, story_id: str, chapter_order: int) -> Tuple[EntityIndex, Dict[str, str]]:
@@ -283,11 +285,10 @@ def delete_chapter_links(cursor, story_id: str, chapter_order: int) -> None:
 
 
 def delete_removed_chapters(cursor, story_id: str, chapter_orders: List[int]) -> None:
-    """Graph rows of chapters that no longer exist (their runs are cleared by the loader)."""
+    """Graph rows of chapters that no longer exist (the loader clears their runs and links)."""
     # Ascending, so an entity moved on to a later removed chapter is handled again there.
     for order in sorted(chapter_orders):
         delete_chapter_rows(cursor, story_id, order)
-        delete_chapter_links(cursor, story_id, order)
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +367,13 @@ def load_thread_beats(cursor, story_id: str) -> List[Dict[str, Any]]:
 def clear_foreshadow_links(cursor, story_id: str) -> None:
     """Every prompt version: readers are served all of a story's links."""
     cursor.execute("DELETE FROM kg_foreshadow_links WHERE story_id = %s", (story_id,))
+
+
+def delete_unguarded_links(cursor, story_id: str) -> None:
+    cursor.execute(
+        "DELETE FROM kg_foreshadow_links WHERE story_id = %s AND prompt_version < %s",
+        (story_id, GUARDED_LINKS_SINCE),
+    )
 
 
 def find_thread_id(cursor, story_id: str, thread_name: Optional[str]) -> Optional[str]:

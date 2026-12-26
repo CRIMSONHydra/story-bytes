@@ -79,28 +79,42 @@ class TestEvidence:
     def test_rejects_missing_or_invented_quotes(self, quote):
         assert evidence.valid_quote(quote, ONE) is None
 
-    def test_quote_is_capped_at_300_chars(self):
-        assert len(evidence.valid_quote("x" * 400, "x" * 500)) == 300
+    def test_quote_is_capped_at_300_chars_on_a_word_boundary(self):
+        text = "lantern " * 80
+        capped = evidence.valid_quote(text, text)
+        assert len(capped) <= 300 and capped.endswith("lantern")
+
+    @pytest.mark.parametrize("quote", [
+        "a", ".", "ant", "Aria lit the", "a b c d e",
+        "ria lit the lantern.\n\nHer hair",  # starts mid-word
+        "Aria lit the lantern.\n\nHer hai",  # ends mid-word
+    ])
+    def test_rejects_trivial_and_mid_word_quotes(self, quote):
+        assert evidence.valid_quote(quote, ONE) is None
+
+    def test_accepts_a_six_word_fragment(self):
+        assert evidence.valid_quote("lit the lantern. Her hair was", ONE)
 
     def test_entity_and_state_get_evidence_rows_and_invalid_quotes_drop_the_fact(self, pg, monkeypatch):
         story_id = _story(pg, ONE)
         data = {"entities": [
             _entity("Aria", "Aria lit the lantern.",
-                    state_change={"description": "alone", "status": "alive", "evidence_quote": "she was alone"}),
+                    state_change={"description": "alone", "status": "alive", "evidence_quote": "as embers, and she was alone"}),
             _entity("Zed", "Zed the demon king appears"),
-            _entity("Lantern", "lit the lantern",
+            _entity("embers", "embers from the demon king"),
+            _entity("Lantern", "Aria lit the lantern.",
                     state_change={"description": "shattered", "evidence_quote": "it shattered"}),
             "junk",
         ], "relationships": [{"source_name": "Zed", "target_name": "Aria", "rel_type": "hates"}]}
         totals, _ = _run(monkeypatch, story_id, {"Aria lit": data})
-        assert totals["dropped_entities"] == 1 and totals["dropped_states"] == 1 and totals["entities"] == 2 and totals["relationships"] == 0
+        assert totals["dropped_entities"] == 1 and totals["dropped_names"] == 1 and totals["dropped_states"] == 1 and totals["entities"] == 2 and totals["relationships"] == 0
         assert set(_names(pg)) == {"Aria", "Lantern"}
         assert _rows(pg, "SELECT description FROM kg_entity_states") == [("alone",)]
         found = _rows(pg, "SELECT subject_type, chapter_order, quote, block_id IS NOT NULL, story_id::text "
-                          "FROM kg_evidence ORDER BY quote")
+                          "FROM kg_evidence ORDER BY quote, subject_type")
         assert found == [("entity", 1, "Aria lit the lantern.", True, story_id),
-                         ("entity", 1, "lit the lantern", True, story_id),
-                         ("state", 1, "she was alone", True, story_id)]
+                         ("entity", 1, "Aria lit the lantern.", True, story_id),
+                         ("state", 1, "as embers, and she was alone", True, story_id)]
 
 
 _FACTS = {
@@ -110,7 +124,7 @@ _FACTS = {
     "thread_beats": ({"thread": "ferry", "kind": "setup", "description": "d"},
                      "beat", "kg_thread_beats", "beat_id"),
 }
-_CAST = [_entity("Aria", "Aria paid him"), _entity("Bram", "Bram rowed")]
+_CAST = [_entity("Aria", "Aria paid him a coin."), _entity("Bram", "Bram rowed the ferry.")]
 
 
 class TestEveryFactNeedsEvidence:
@@ -144,6 +158,38 @@ class TestEveryFactNeedsEvidence:
             assert '"evidence_quote"' in section
 
 
+class TestNamesMustBeInTheText:
+    def _extract(self, pg, monkeypatch, entity):
+        story_id = _story(pg, "The child rowed the ferry. Aria's brother paid the child a coin.")
+        data = {"entities": [{"type": "character", "evidence_quote": "The child rowed the ferry.", **entity}]}
+        totals, _ = _run(monkeypatch, story_id, {"rowed the ferry": data})
+        return totals, sorted(r[0] for r in _rows(pg, "SELECT alias FROM kg_entity_aliases"))
+
+    def test_later_identity_alias_is_dropped_and_present_alias_kept(self, pg, monkeypatch):
+        totals, aliases = self._extract(pg, monkeypatch, {
+            "name": "the child", "new_aliases": ["Empress Ariel", "ARIA'S BROTHER", "row"]})
+        assert aliases == ["ARIA'S BROTHER"] and totals["dropped_aliases"] == 2
+        assert set(_names(pg)) == {"the child"}
+
+    @pytest.mark.parametrize("value", ["Aria", 5, {"a": 1}, ["coin", 3]])
+    def test_new_aliases_that_is_not_a_list_of_strings_is_ignored(self, pg, monkeypatch, value):
+        totals, aliases = self._extract(pg, monkeypatch, {"name": "the child", "new_aliases": value})
+        assert aliases == [] and totals["dropped_aliases"] == 1 and totals["entities"] == 1
+
+    @pytest.mark.parametrize("name", ["Empress Ariel", "chil"])
+    def test_entity_whose_name_is_not_in_the_text_is_dropped(self, pg, monkeypatch, name):
+        totals, aliases = self._extract(pg, monkeypatch, {"name": name, "new_aliases": ["coin"]})
+        assert totals["dropped_names"] == 1 and _names(pg) == {} and aliases == []
+
+    def test_participants_never_introduce_an_entity(self, pg, monkeypatch):
+        story_id = _story(pg, TWO)
+        data = {"entities": _CAST, "events": [{"title": "Crossing", "participant_names": ["Empress Ariel"],
+                                              "evidence_quote": "Bram rowed the ferry."}]}
+        _run(monkeypatch, story_id, {"Bram rowed": data})
+        assert set(_names(pg)) == {"Aria", "Bram"}
+        assert _rows(pg, "SELECT 1 FROM kg_event_participants") == []
+
+
 class TestWindows:
     def test_split_keeps_every_character_on_paragraph_boundaries(self):
         paragraphs = [f"p{i} " + "w" * 90 + "\n\n" for i in range(10)]
@@ -168,7 +214,7 @@ class TestWindows:
         totals, model = _run(monkeypatch, story_id, {
             "Aria lit the lantern.": {"entities": [_entity("Aria", "Aria lit the lantern.")]},
             "Bram rowed Aria home.": {"entities": [_entity("Aria", "Bram rowed Aria home."),
-                                                   _entity("Bram", "Bram rowed")]},
+                                                   _entity("Bram", "Bram rowed Aria home.")]},
         })
         assert len(model.prompts) == 2 and totals["chapters"] == 1
         assert _names(pg) == {"Aria": 1, "Bram": 1}
@@ -183,15 +229,15 @@ class TestWindows:
 class TestIncremental:
     REPLIES = {
         "Aria lit": {"entities": [_entity("Aria", "Aria lit the lantern.")]},
-        "Bram rowed": {"entities": [_entity("Bram", "Bram rowed"), _entity("Aria", "Aria paid him")],
+        "Bram rowed": {"entities": [_entity("Bram", "Bram rowed the ferry."), _entity("Aria", "Aria paid him a coin.")],
                        "relationships": [{"source_name": "Aria", "target_name": "Bram", "rel_type": "pays",
-                                          "evidence_quote": "Aria paid him"}],
+                                          "evidence_quote": "Aria paid him a coin."}],
                        "events": [{"title": "Crossing", "participant_names": ["Aria"],
                                    "evidence_quote": "Bram rowed the ferry."}],
                        "thread_beats": [{"thread": "ferry", "kind": "setup", "description": "d",
-                                         "evidence_quote": "rowed the ferry"}]},
-        "Cora sang": {"entities": [_entity("Cora", "Cora sang")],
-                      "events": [{"title": "Song", "evidence_quote": "Cora sang"}]},
+                                         "evidence_quote": "Bram rowed the ferry."}]},
+        "Cora sang": {"entities": [_entity("Cora", "Cora sang softly to herself")],
+                      "events": [{"title": "Song", "evidence_quote": "Cora sang softly to herself"}]},
     }
 
     def test_unchanged_chapters_are_skipped(self, pg, monkeypatch):
@@ -204,7 +250,7 @@ class TestIncremental:
     def test_changed_hash_reextracts_that_chapter_after_deleting_its_rows(self, pg, monkeypatch):
         story_id = _story(pg, ONE, TWO)
         _run(monkeypatch, story_id, self.REPLIES)
-        _set_text(pg, story_id, 2, "Cora sang at dusk.")
+        _set_text(pg, story_id, 2, "Cora sang softly to herself at dusk.")
         totals, model = _run(monkeypatch, story_id, self.REPLIES)
         assert len(model.prompts) == 1 and totals["chapters"] == 1
         assert _names(pg) == {"Aria": 1, "Cora": 2}
@@ -216,14 +262,14 @@ class TestIncremental:
     def test_reextracting_an_earlier_chapter_keeps_what_later_chapters_established(self, pg, monkeypatch):
         story_id = _story(pg, ONE, TWO)
         _run(monkeypatch, story_id, self.REPLIES)
-        _set_text(pg, story_id, 1, "Cora sang at dawn.")
+        _set_text(pg, story_id, 1, "Cora sang softly to herself at dawn.")
         _run(monkeypatch, story_id, self.REPLIES)
         assert _names(pg) == {"Aria": 2, "Bram": 2, "Cora": 1}
         assert len(_rows(pg, "SELECT 1 FROM kg_relationships")) == 1
 
     def test_earlier_mention_does_not_inherit_a_later_description(self, pg, monkeypatch):
         story_id = _story(pg, ONE, TWO)
-        replies = {"Bram rowed": {"entities": [_entity("Aria", "Aria paid him", description="LATER")]}}
+        replies = {"Bram rowed": {"entities": [_entity("Aria", "Aria paid him a coin.", description="LATER")]}}
         _run(monkeypatch, story_id, replies, from_chapter=2)
         replies["Aria lit"] = {"entities": [_entity("Aria", "Aria lit the lantern.", description="early")]}
         _run(monkeypatch, story_id, replies)

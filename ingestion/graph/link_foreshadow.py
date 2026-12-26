@@ -9,7 +9,8 @@ For each candidate link it then:
   2. generates a spoiler-free emphasis_hint from the SETUP ONLY (never the payoff) and guards it,
      regenerating once; stores it as clean, or flagged if the second attempt was needed.
 A link that fails the guard is dropped entirely. The story's links are replaced only when at least
-one new link survives, so a failed or empty run never deletes what is there.
+one new link survives, so a failed or empty run never deletes guarded links. Unguarded links from
+earlier prompt versions are deleted at the start of every run.
 
 Only links whose payoff chapter > setup chapter are stored; the emphasizability window
 (setup <= reader_chapter < payoff) is applied later at query time.
@@ -161,6 +162,7 @@ def link_story(story_id: str, client: genai.Client, rebuild: bool = False) -> Di
     stats = {"candidates": 0, "stored": 0, "clean": 0, "flagged": 0, "blocked": 0}
     try:
         with conn.cursor() as cur:
+            writer.delete_unguarded_links(cur, story_id)
             beats = writer.load_thread_beats(cur, story_id)
         conn.commit()  # no transaction held open across model calls
         if len(beats) < 2:
