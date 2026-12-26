@@ -8,6 +8,7 @@ import { z } from 'zod';
 
 import { isAdmin } from '../middleware/adminAuth';
 import { asyncHandler, conflict, fromZod, notFound } from '../middleware/errors';
+import { assertStoryAccess } from '../middleware/storyAccess';
 import { abortRun } from '../jobs/cancellation';
 import { getIngestJob, listIngestJobs, getJobEvents, setIngestStatus } from '../jobs/progress';
 import { cancelQueuedJob } from '../jobs/queue';
@@ -34,6 +35,7 @@ export const handleConfirmJob = asyncHandler(async (req: Request, res: Response)
   const body = confirmSchema.safeParse(req.body);
   if (!body.success) throw fromZod(body.error);
   const jobId = req.params.jobId as string;
+  if (body.data.as === 'chapter') await assertStoryAccess(body.data.storyId);
   await confirmUpload(jobId, body.data);
   res.status(202).json({ jobId, status: 'queued' });
 });

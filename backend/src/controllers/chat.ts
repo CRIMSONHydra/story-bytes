@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { answerQuery } from '../services/rag';
 import { DEFAULT_USER_ID } from '../services/spoilerScope';
 import { ApiError, asyncHandler, fromZod } from '../middleware/errors';
+import { assertStoryAccess } from '../middleware/storyAccess';
 import { logger } from '../services/logger';
 
 /**
@@ -38,6 +39,7 @@ export const handleChat = asyncHandler(async (req: Request, res: Response) => {
 
   const { query, storyId, currentChapter, mode, history } = validation.data;
   const userId = req.userId ?? DEFAULT_USER_ID;
+  await assertStoryAccess(storyId);
 
   try {
     const result = await answerQuery(query, storyId, currentChapter, mode, userId, history);

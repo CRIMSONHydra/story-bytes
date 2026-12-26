@@ -12,7 +12,8 @@ const SERIES_ENTITIES = `
   SELECT e.entity_id FROM kg_entities e
   JOIN stories s ON s.story_id = e.story_id
   WHERE s.story_id = $1
-     OR s.series_title = (SELECT series_title FROM stories WHERE story_id = $1)`;
+     OR (s.series_title = (SELECT series_title FROM stories WHERE story_id = $1)
+         AND s.account_id = (SELECT account_id FROM stories WHERE story_id = $1))`;
 
 /**
  * Hold each series against relinking (ingestion/graph/series.py takes the same advisory lock) until

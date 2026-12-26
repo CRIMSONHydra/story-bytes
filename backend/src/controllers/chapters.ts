@@ -7,7 +7,7 @@ export const handleGetChapters = asyncHandler(async (req: Request, res: Response
 });
 
 export const handleGetChapter = asyncHandler(async (req: Request, res: Response) => {
-  const chapter = await getChapterById(req.params.id as string);
+  const chapter = await getChapterById(req.params.chapterId as string);
   if (!chapter) throw notFound('Chapter not found');
   res.json(chapter);
 });

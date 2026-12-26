@@ -9,6 +9,7 @@ import { createApp } from './app';
 import { env, validateAtBoot } from './config/env';
 import { closePool } from './db/pool';
 import { logger } from './services/logger';
+import { detectForeignAccounts } from './services/libraryScope';
 import { startJobs, stopJobs } from './jobs/queue';
 import { createShutdown } from './jobs/shutdown';
 import { moveLegacyGeneratedImages } from './services/generatedStore';
@@ -19,9 +20,12 @@ validateAtBoot();
 // Initialize Express application
 const app = createApp();
 
-// Start the HTTP server
-const server = app.listen(env.port, env.host, () => {
-  logger.info(`Server running at http://${env.host}:${env.port}`);
+// Start the HTTP server, once it is known whether local mode shares the database with accounts.
+let server: ReturnType<typeof app.listen> | undefined;
+void detectForeignAccounts().then(() => {
+  server = app.listen(env.port, env.host, () => {
+    logger.info(`Server running at http://${env.host}:${env.port}`);
+  });
 });
 
 // Portraits generated before DATA_DIR held them (best effort; logs its own failures).
@@ -32,7 +36,7 @@ void moveLegacyGeneratedImages();
 void startJobs().catch((err) => logger.error({ err }, 'Failed to start job queue (async ingest disabled)'));
 
 const shutdown = createShutdown({
-  closeServer: () => new Promise<void>((done) => server.close(() => done())),
+  closeServer: () => new Promise<void>((done) => (server ? server.close(() => done()) : done())),
   stopJobs,
   closePool,
   exit: (code) => process.exit(code),

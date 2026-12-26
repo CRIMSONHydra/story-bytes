@@ -2,6 +2,8 @@
 
 import { pool } from '../db/pool';
 import type { ConfirmTarget } from '../jobs/types';
+import { isScoping, ownedBy } from './libraryScope';
+import { currentAccountId } from './requestContext';
 import { DEFAULT_USER_ID } from './spoilerScope';
 
 export interface UploadCandidate {
@@ -62,15 +64,21 @@ export const suggestUploadTarget = async (
   filename: string,
   seriesTitle?: string,
 ): Promise<UploadCandidate[]> => {
+  const own = ownedBy('s.account_id', 1);
+  // The reader whose recent book is preferred: any profile of the account, else the default one.
+  const [readers, reader] = isScoping()
+    ? ['user_id IN (SELECT user_id FROM users WHERE account_id = $1)', currentAccountId()]
+    : ['user_id = $1', DEFAULT_USER_ID];
   const [stories, progress] = await Promise.all([
     pool.query<StoryRow>(
       `SELECT s.story_id, s.title, s.series_title, s.volume_number,
               (SELECT MAX(chapter_order) FROM chapters c WHERE c.story_id = s.story_id) AS last_chapter_order
-       FROM stories s ORDER BY s.title`,
+       FROM stories s WHERE TRUE${own.sql} ORDER BY s.title`,
+      own.params,
     ),
     pool.query<{ story_id: string }>(
-      'SELECT story_id FROM reading_progress WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 1',
-      [DEFAULT_USER_ID],
+      `SELECT story_id FROM reading_progress WHERE ${readers} ORDER BY updated_at DESC LIMIT 1`,
+      [reader],
     ),
   ]);
   const recentId = progress.rows[0]?.story_id;

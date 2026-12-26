@@ -49,6 +49,11 @@ React 19 SPA (Vite)
 
 ---
 
+## Accounts and private libraries ✅ (API)
+
+`AUTH_MODE=accounts`: login, sessions, per-account libraries, rate limits and usage (no billing).
+Next: login UI, quotas, deciding what non-admin accounts may manage in their own library.
+
 ## v1.0 Release Features
 
 ### Standalone Chat Page ✅ COMPLETE

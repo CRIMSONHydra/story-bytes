@@ -1,6 +1,6 @@
 /**
- * Users/profiles CRUD (M4). Local multi-profile switcher — no auth, so these are open reads/writes
- * of the `users` table behind the standard error envelope.
+ * Users/profiles CRUD (M4). Multi-profile switcher within one account: profiles of other accounts
+ * answer 404.
  */
 
 import { Request, Response } from 'express';
@@ -29,7 +29,7 @@ export const handleListUsers = asyncHandler(async (_req: Request, res: Response)
 });
 
 export const handleGetUser = asyncHandler(async (req: Request, res: Response) => {
-  const id = uuidSchema.safeParse(req.params.id);
+  const id = uuidSchema.safeParse(req.params.userId);
   if (!id.success) throw invalidId('Invalid user ID');
   const user = await getUser(id.data);
   if (!user) throw notFound('User not found');
@@ -44,7 +44,7 @@ export const handleCreateUser = asyncHandler(async (req: Request, res: Response)
 });
 
 export const handleUpdateUser = asyncHandler(async (req: Request, res: Response) => {
-  const id = uuidSchema.safeParse(req.params.id);
+  const id = uuidSchema.safeParse(req.params.userId);
   if (!id.success) throw invalidId('Invalid user ID');
   const parsed = updateSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
@@ -54,7 +54,7 @@ export const handleUpdateUser = asyncHandler(async (req: Request, res: Response)
 });
 
 export const handleDeleteUser = asyncHandler(async (req: Request, res: Response) => {
-  const id = uuidSchema.safeParse(req.params.id);
+  const id = uuidSchema.safeParse(req.params.userId);
   if (!id.success) throw invalidId('Invalid user ID');
   const deleted = await deleteUser(id.data);
   if (!deleted) throw notFound('User not found');

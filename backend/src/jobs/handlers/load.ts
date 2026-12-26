@@ -6,12 +6,20 @@ import { appendedChapter } from '../../services/appendedChapter';
 import { readExtraction, writeExtraction, type Extraction } from '../../services/extraction';
 import { getDataDir, getProjectRoot } from '../../services/paths';
 import { runPythonJson } from '../../services/pythonRunner';
+import { currentAccountId, LOCAL_ACCOUNT_ID } from '../../services/requestContext';
 import { SCRIPT_TIMEOUT_MS } from '../timeouts';
 import { logJobError, recordJobEvent, setIngestStatus, setJobStory } from '../progress';
+
+/** Which library the loader writes to; it defaults to the local account. */
+const accountArgs = (): string[] => {
+  const accountId = currentAccountId();
+  return accountId === LOCAL_ACCOUNT_ID ? [] : ['--account-id', accountId];
+};
 
 /** The loader hashes the upload for story identity and copies images from beside the JSON. */
 const loaderArgs = (jsonPath: string, filePath: string): string[] => [
   'ingestion/load_to_db.py', jsonPath, '--tag-images', '--source-path', filePath, '--data-dir', getDataDir(),
+  ...accountArgs(),
 ];
 
 /** Load the file as a story of its own (or update the one it already is). */

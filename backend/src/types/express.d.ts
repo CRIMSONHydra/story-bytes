@@ -1,12 +1,13 @@
 /**
- * Express type augmentation (M4). `identity` middleware resolves the caller's profile from the
- * `x-user-id` header and stores it on `req.userId` for downstream user-scoped controllers.
+ * Express type augmentation. `authenticate` sets `req.account`; `identity` resolves the caller's
+ * profile onto `req.userId`.
  */
 
 declare global {
   namespace Express {
     interface Request {
       userId?: string;
+      account?: { accountId: string; email: string; isAdmin: boolean };
     }
   }
 }

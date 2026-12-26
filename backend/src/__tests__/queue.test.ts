@@ -28,6 +28,7 @@ import { runTheoryPipeline } from '../jobs/handlers/theorySubmit';
 import { createIngestJob, expireUnconfirmed, releaseClaimedJob, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
 import { runIngestContinue } from '../jobs/handlers/ingestContinue';
 import { sweepPendingUploads } from '../services/pendingUploads';
+import { currentAccountId, LOCAL_ACCOUNT_ID, runAsAccount } from '../services/requestContext';
 import { cancelQueuedJob, enqueueIngestContinue, reconcileJobs, startJobs, stopJobs } from '../jobs/queue';
 import { JOB_TIMEOUT_MS, SCRIPT_TIMEOUT_MS } from '../jobs/timeouts';
 
@@ -150,5 +151,32 @@ describe('confirmed uploads', () => {
     await reconcileJobs();
     expect(releaseClaimedJob).toHaveBeenCalledWith('lost', 'interrupted by restart');
     expect(setIngestStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe('job accounts', () => {
+  const signal = () => new AbortController().signal;
+
+  it('stamps a payload with the account it is queued for', async () => {
+    boss.send.mockResolvedValue('id');
+    const data = { filePath: 'f', jsonPath: 'j', target: { as: 'volume' as const } };
+    await runAsAccount('acc-1', () => enqueueIngestContinue('job-a', data));
+    expect(boss.send.mock.calls.at(-1)?.[1]).toEqual({ ...data, accountId: 'acc-1' });
+    await runAsAccount(LOCAL_ACCOUNT_ID, () => enqueueIngestContinue('job-b', data));
+    expect(boss.send.mock.calls.at(-1)?.[1]).toEqual(data);
+  });
+
+  it('runs a worker, and the enrichment it queues, in the payload account', async () => {
+    boss.send.mockResolvedValue('id');
+    const seen: string[] = [];
+    vi.mocked(runIngestPipeline).mockImplementation(async () => {
+      seen.push(currentAccountId());
+      return 'story-1';
+    });
+    await workers.ingest([{ id: 'job-c', data: { accountId: 'acc-2' }, signal: signal() }]);
+    await workers.ingest([{ id: 'job-d', data: {}, signal: signal() }]);
+    expect(seen).toEqual(['acc-2', LOCAL_ACCOUNT_ID]);
+    const enriched = boss.send.mock.calls.filter(([queue]) => queue === 'enrich-story').slice(-2);
+    expect(enriched.map(([, data]) => data.accountId)).toEqual(['acc-2', undefined]);
   });
 });

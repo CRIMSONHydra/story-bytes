@@ -12,6 +12,11 @@ export const QUEUE_THEORY = 'theory-submission';
 export const QUEUE_BACKFILL = 'backfill';
 export const QUEUE_EMBED_CHAPTER = 'embed-chapter';
 
+/** Every payload: whose library the job works in; absent means the local account. */
+export interface AccountJobData {
+  accountId?: string;
+}
+
 /** Payload for embedding a pasted chapter. The pg-boss job id doubles as ingest_jobs.job_id. */
 export interface EmbedChapterJobData {
   storyId: string;

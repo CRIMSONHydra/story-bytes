@@ -47,6 +47,8 @@ export const apiRequest = async <T>(path: string, options: RequestOptions = {}):
     method,
     headers: finalHeaders,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    // The session cookie (accounts mode), including cross-origin from the dev server.
+    credentials: 'include',
     signal,
   });
 

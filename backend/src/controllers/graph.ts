@@ -13,6 +13,7 @@ import { getSeriesGraph, searchEntities, getEntityDetail } from '../services/ser
 import { getThreadsWithStatus } from '../services/seriesNarrative';
 import { chosenScope } from '../services/spoilerScope';
 import { asyncHandler, badRequest, invalidId, notFound } from '../middleware/errors';
+import { assertStoryAccess } from '../middleware/storyAccess';
 
 const uuidSchema = z.string().uuid();
 const boundarySchema = z.coerce.number().int().min(0);
@@ -47,7 +48,11 @@ export const handleSearchEntities = asyncHandler(async (req: Request, res: Respo
 
 /** The volume `upToChapter` refers to: the one being read, else the entity's own. */
 const readingStory = async (entityId: string, storyId: unknown): Promise<string | null> => {
-  if (storyId !== undefined) return parseId(storyId);
+  if (storyId !== undefined) {
+    const chosen = parseId(storyId);
+    await assertStoryAccess(chosen);
+    return chosen;
+  }
   const result = await pool.query<{ story_id: string }>(
     'SELECT story_id FROM kg_entities WHERE entity_id = $1', [entityId],
   );

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { getAdminStories, deleteStory, getDistinctSeries, updateStorySeries } from '../services/admin';
 import { getRagTrace } from '../services/db';
 import { asyncHandler, badRequest, fromZod, invalidId, notFound } from '../middleware/errors';
+import { assertStoryAccess } from '../middleware/storyAccess';
 import { enqueueBackfill } from '../jobs/queue';
 import { submitIngest } from '../services/ingestSubmit';
 import { createIngestJob, logJobError, setIngestStatus } from '../jobs/progress';
@@ -104,10 +105,17 @@ export const handleAdminIngest = asyncHandler(async (req: Request, res: Response
   const ext = file.originalname.toLowerCase().slice(file.originalname.lastIndexOf('.'));
   if (!ALLOWED_EXT.includes(ext)) throw badRequest(`Unsupported file type: ${ext}. Accepted: .epub, .cbz, .cbr, .txt, .md, .pdf`);
 
+  const discardUpload = () => unlink(file.path).catch(() => { /* best effort */ });
   const fields = uploadFieldsSchema.safeParse(req.body ?? {});
   if (!fields.success) {
-    await unlink(file.path).catch(() => { /* best effort */ });
+    await discardUpload();
     throw fromZod(fields.error);
+  }
+  if (fields.data.targetStoryId) {
+    await assertStoryAccess(fields.data.targetStoryId).catch(async (error: unknown) => {
+      await discardUpload();
+      throw error;
+    });
   }
   res.status(202).json(
     await submitIngest({ tempPath: file.path, originalName: file.originalname, ext, ...fields.data }),

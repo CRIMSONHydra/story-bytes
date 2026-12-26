@@ -228,6 +228,16 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   `ALLOWED_HOSTS` ⇒ 421 `HOST_NOT_ALLOWED`; cross-site writes ⇒ 403 `CROSS_SITE_FORBIDDEN`. A GET
   that calls the model must mount `costlyGetGuard`.
 
+### Accounts and private libraries (`AUTH_MODE`)
+
+- `local` (default) runs every request as the local account; `accounts` needs a session
+  (`middleware/auth.ts`, `/api/auth/*`), and `adminAuth` then means `req.account.isAdmin`.
+- **Every route parameter naming story-owned data must be listed in `middleware/storyAccess.ts`**
+  (a test enforces it); ids in a query or body need `assertStoryAccess`. List queries filter with
+  `ownedBy` (`services/libraryScope.ts`); series queries always stay within the story's account.
+- `services/requestContext.ts` carries the account through requests and jobs (usage, job ownership,
+  loader `--account-id`). Re-bind it (`bindAccount`) after stream middleware such as multer.
+
 ### Identity, jobs & usage (M4–M6)
 
 - **Identity (M4):** `middleware/identity.ts` resolves the `x-user-id` header (absent → seeded

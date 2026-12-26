@@ -30,6 +30,12 @@ describe('apiRequest', () => {
     expect(headers['x-user-id']).toBeUndefined();
   });
 
+  it('sends the session cookie, also to an API on another origin', async () => {
+    const fn = mockFetch(200, { ok: true });
+    await apiGet('/api/stories');
+    expect(fn.mock.calls[0][1].credentials).toBe('include');
+  });
+
   it('injects the stored profile id as x-user-id', async () => {
     setCurrentUserId('123e4567-e89b-12d3-a456-426614174000');
     const fn = mockFetch(200, { ok: true });

@@ -109,12 +109,50 @@ processed/        JSON output from ingestion (git-ignored)
 | `GOOGLE_SEARCH_API_KEY` | [Google Cloud Console](https://console.cloud.google.com/) | Web search for external knowledge |
 | `GOOGLE_CX` | [Programmable Search](https://programmablesearchengine.google.com/) | Custom search engine ID |
 | `ADMIN_TOKEN` _(optional)_ | you choose | If set, `/api/admin/*` requires `Authorization: Bearer <token>` (unset ⇒ open, with a boot warning) |
-| `HOST` _(optional)_ | you choose | Listen address, default `127.0.0.1`. `0.0.0.0` exposes the API to your network (it has no user authentication) |
+| `HOST` _(optional)_ | you choose | Listen address, default `127.0.0.1`. `0.0.0.0` exposes the API to your network (in `local` mode it has no user authentication) |
+| `AUTH_MODE` _(optional)_ | you choose | `local` (default, no login) or `accounts` (login and private libraries), see [Accounts](#accounts-optional) |
+| `SIGNUP_ENABLED` _(optional)_ | you choose | `true` allows `POST /api/auth/signup` in accounts mode; off by default |
 | `CORS_ORIGINS` _(optional)_ | you choose | Comma-separated browser origins allowed cross-origin; default is the Vite dev server and `http://localhost` |
 | `ALLOWED_HOSTS` _(optional)_ | you choose | Extra host names the API answers to. **Required for a public or LAN deploy** (loopback and `CORS_ORIGINS` hosts are always allowed) |
 | `TRUST_PROXY` _(optional)_ | you choose | Proxy hops in front of the API, default `1` (bundled nginx); `2` with a TLS proxy in front of it |
 
 Optional model/logging overrides (`GEMINI_MAIN_MODEL`, `GEMINI_EMBEDDING_DIMS`, `LOG_LEVEL`, …) are documented in `.env.example`.
+
+## Accounts (optional)
+
+By default (`AUTH_MODE=local`) there is no login: one library, several reading profiles. With
+`AUTH_MODE=accounts`:
+
+- Everything under `/api` except `/api/auth/*` needs a session (`/health` stays open).
+  `POST /api/auth/signup` (only with `SIGNUP_ENABLED=true`; passwords of 12+ characters),
+  `POST /api/auth/login` (10 tries per 15 minutes per address and email), `POST /api/auth/logout`,
+  `GET /api/auth/me`. Passwords are stored as argon2id hashes; the session cookie is httpOnly,
+  SameSite=Lax, `Secure` in production, and lasts 30 days from last use.
+- Each account's library is private: stories, series, progress, profiles, jobs, images and traces.
+  Another account's id answers 404, and uploading the same file makes your own copy.
+- `/api/admin/*` needs an admin account: the first one to sign up. `ADMIN_TOKEN` is not used.
+- Rate limits are per account, and `GET /api/admin/usage?groupBy=account` reports token usage per account.
+- There is no login page yet, so this mode is API-only for now.
+
+Apply the migrations first (`pnpm --filter backend migrate:up`); a Docker volume that already has data
+does not re-run `db/schema.sql`. Books loaded from the command line go to the local account unless
+`load_to_db.py --account-id <uuid>` says otherwise.
+
+**Your existing library** belongs to the built-in local account, which cannot be logged into, so it is
+not visible after switching. To hand it to your own account (after signing up; one way, back up first):
+
+```sql
+BEGIN;
+UPDATE stories     SET account_id = a.account_id FROM accounts a
+ WHERE a.email = 'you@example.com' AND stories.account_id = '00000000-0000-0000-0000-0000000000a1';
+UPDATE users       SET account_id = a.account_id FROM accounts a
+ WHERE a.email = 'you@example.com' AND users.account_id = '00000000-0000-0000-0000-0000000000a1';
+UPDATE ingest_jobs SET account_id = a.account_id FROM accounts a
+ WHERE a.email = 'you@example.com' AND ingest_jobs.account_id = '00000000-0000-0000-0000-0000000000a1';
+COMMIT;
+```
+
+Moving back to `local` mode shows only the local account's library, never another account's.
 
 ## Getting Started
 

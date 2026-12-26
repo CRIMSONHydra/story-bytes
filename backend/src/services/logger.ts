@@ -14,9 +14,10 @@ import type { IncomingMessage } from 'http';
 const isTest = process.env.NODE_ENV === 'test';
 const isProd = process.env.NODE_ENV === 'production';
 
-const redactPaths = [
+export const redactPaths = [
   'req.headers.authorization',
   'req.headers.cookie',
+  'res.headers["set-cookie"]',
   'req.headers["x-admin-token"]',
   'password',
   '*.password',

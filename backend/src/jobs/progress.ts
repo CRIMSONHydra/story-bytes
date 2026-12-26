@@ -7,7 +7,9 @@ import type { Pool, PoolClient } from 'pg';
 
 import { pool } from '../db/pool';
 import { EMBEDDING_MODEL_TAG } from '../services/llm';
+import { ownedBy } from '../services/libraryScope';
 import { logger } from '../services/logger';
+import { currentAccountId } from '../services/requestContext';
 import type { UploadSuggestion } from '../services/uploadSuggestion';
 import { runningJobIds } from './cancellation';
 import { JOB_TIMEOUT_MS } from './timeouts';
@@ -46,18 +48,24 @@ export const logJobError = (err: unknown): void => {
   logger.error({ err }, 'Failed to record job progress');
 };
 
-/** Without a `storyId`, an upload of a file that was loaded before is tied to its story. */
+/**
+ * The job belongs to its story's account, else the caller's. Without a `storyId`, an upload of a file
+ * that account loaded before is tied to its story.
+ */
 export const createIngestJob = async (
   jobId: string,
   fields: { sourceSha256?: string; filename: string; seriesTitle?: string; queue?: string; storyId?: string },
   db: Pool | PoolClient = pool,
 ): Promise<void> => {
   await db.query(
-    `INSERT INTO ingest_jobs (job_id, source_sha256, filename, series_title, status, queue, story_id)
-     VALUES ($1, $2::text, $3, $4, 'queued', $5,
-             COALESCE($6::uuid, (SELECT story_id FROM stories WHERE external_id = 'sha256:' || $2::text)))`,
+    `INSERT INTO ingest_jobs (job_id, source_sha256, filename, series_title, status, queue, story_id, account_id)
+     SELECT $1, $2::text, $3, $4, 'queued', $5,
+            COALESCE($6::uuid, (SELECT story_id FROM stories
+                                WHERE external_id = 'sha256:' || $2::text AND account_id = owner.id)),
+            owner.id
+     FROM (SELECT COALESCE((SELECT account_id FROM stories WHERE story_id = $6::uuid), $7::uuid) AS id) AS owner`,
     [jobId, fields.sourceSha256 ?? null, fields.filename, fields.seriesTitle ?? null,
-      fields.queue ?? QUEUE_INGEST, fields.storyId ?? null],
+      fields.queue ?? QUEUE_INGEST, fields.storyId ?? null, currentAccountId()],
   );
 };
 
@@ -199,13 +207,15 @@ export const getIngestJob = async (jobId: string): Promise<IngestJob | null> => 
 };
 
 export const listIngestJobs = async (limit = 50): Promise<IngestJob[]> => {
+  const own = ownedBy('account_id', 2);
   const { rows } = await pool.query<IngestJobRow>(
-    `SELECT ${JOB_COLS} FROM ingest_jobs ORDER BY created_at DESC LIMIT $1`, [limit]);
+    `SELECT ${JOB_COLS} FROM ingest_jobs WHERE TRUE${own.sql} ORDER BY created_at DESC LIMIT $1`,
+    [limit, ...own.params]);
   return rows.map(mapJob);
 };
 
 /**
- * Dedup on identical file bytes: the latest such job is reused if it is waiting for confirmation, if
+ * Dedup on identical file bytes within the caller's library: the latest such job is reused if it is waiting for confirmation, if
  * it is still in flight (and showed life within the hour), or completed with a story that exists. A completed job whose story still has
  * unembedded text is not reused, so uploading the file again resumes the load. The block filter
  * mirrors ingestion/loader/embed.py.
@@ -214,7 +224,7 @@ export const findReusableJobBySha = async (sha: string): Promise<IngestJob | nul
   const { rows } = await pool.query<IngestJobRow>(
     `WITH latest AS (
        SELECT ${JOB_COLS} FROM ingest_jobs
-       WHERE source_sha256 = $1 AND status IN ('queued', 'active', 'awaiting_confirmation', 'completed')
+       WHERE source_sha256 = $1 AND account_id = $3 AND status IN ('queued', 'active', 'awaiting_confirmation', 'completed')
        ORDER BY created_at DESC LIMIT 1
      )
      SELECT ${JOB_COLS} FROM latest
@@ -226,7 +236,7 @@ export const findReusableJobBySha = async (sha: string): Promise<IngestJob | nul
          AND length(btrim(cb.text_content, E' \\t\\r\\n')) > 10
          AND NOT EXISTS (SELECT 1 FROM block_embeddings e
                          WHERE e.block_id = cb.block_id AND e.model = $2)))`,
-    [sha, EMBEDDING_MODEL_TAG],
+    [sha, EMBEDDING_MODEL_TAG, currentAccountId()],
   );
   return rows[0] ? mapJob(rows[0]) : null;
 };
