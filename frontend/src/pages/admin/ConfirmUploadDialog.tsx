@@ -1,6 +1,7 @@
 /**
  * A file with no chapter breaks is taken to be one chapter: the uploader says of which story, or that
- * it is a whole volume after all. A load that already saved something can only be resumed.
+ * it is a whole volume after all. A load that already saved something can only be resumed. Shown in
+ * the page, not over it: it can be put off, and the token field stays within reach.
  */
 
 import { useState } from 'react';
@@ -14,6 +15,8 @@ interface ConfirmUploadDialogProps {
   stories: { storyId: string; title: string }[];
   /** The job changed: read it again. */
   onDone: () => void;
+  /** Close without answering; the upload stays waiting. */
+  onLater: () => void;
 }
 
 /** A title the server made up from the chapter number, which depends on the story. */
@@ -24,7 +27,7 @@ const pinnedBy = (error: unknown): ConfirmTarget | undefined =>
     ? (error.details as { target?: ConfirmTarget } | undefined)?.target
     : undefined;
 
-export default function ConfirmUploadDialog({ job, stories, onDone }: ConfirmUploadDialogProps) {
+export default function ConfirmUploadDialog({ job, stories, onDone, onLater }: ConfirmUploadDialogProps) {
   const { suggestion } = job;
   const candidates = suggestion?.candidates ?? [];
   const options = [
@@ -43,7 +46,8 @@ export default function ConfirmUploadDialog({ job, stories, onDone }: ConfirmUpl
     ?? (NUMBERED_TITLE.test(suggested) && storyId !== suggestion?.targetStoryId ? '' : suggested);
   const titleOf = (id: string) => options.find((s) => s.storyId === id)?.title ?? 'the story';
   const candidate = candidates.find((c) => c.storyId === storyId);
-  const chapter = candidate ? `chapter ${(candidate.lastChapterOrder ?? 0) + 1}` : 'the next chapter';
+  // Numbered as the server numbers its default title: the chapter at order 0 is "Chapter 1".
+  const chapter = candidate ? `chapter ${(candidate.lastChapterOrder ?? -1) + 2}` : 'the next chapter';
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -67,7 +71,12 @@ export default function ConfirmUploadDialog({ job, stories, onDone }: ConfirmUpl
   const question = () => {
     if (pinned) return <p>Part of this upload is already saved, so it can only be finished as it was started.</p>;
     if (!suggestion) {
-      return <p>This upload is waiting for confirmation. Save the admin token above to see and answer it.</p>;
+      return (
+        <p>
+          This upload is waiting for confirmation. To see and answer it, save the admin token in the field
+          at the top of this page.
+        </p>
+      );
     }
     return (
       <>
@@ -81,7 +90,7 @@ export default function ConfirmUploadDialog({ job, stories, onDone }: ConfirmUpl
           {options.map((s) => <option key={s.storyId} value={s.storyId}>{s.title}</option>)}
         </select>
         <label htmlFor="confirm-title">Chapter title</label>
-        <input id="confirm-title" placeholder="Numbered automatically" maxLength={500} value={title}
+        <input id="confirm-title" placeholder="From the file name, or numbered" maxLength={500} value={title}
           onChange={(e) => setTyped(e.target.value)} />
       </>
     );
@@ -90,33 +99,31 @@ export default function ConfirmUploadDialog({ job, stories, onDone }: ConfirmUpl
   const resumeLabel = pinned?.as === 'chapter' ? `Resume into ${titleOf(pinned.storyId)}` : 'Resume as a volume';
 
   return (
-    <div className="confirm-overlay">
-      <div className="confirm-dialog" role="dialog" aria-modal="true" aria-label="Confirm upload">
-        <h3>{job.filename ?? 'Upload'}</h3>
-        {question()}
-        {job.error && <p className="confirm-last-error">Last attempt: {job.error}</p>}
-        {failureText && <p className="confirm-error" role="alert">{failureText}</p>}
-        <div className="confirm-actions">
-          {pinned && (
-            <button type="button" disabled={busy} onClick={() => confirmAs(pinned)}>{resumeLabel}</button>
-          )}
-          {!pinned && suggestion && (
-            <>
-              <button type="button" disabled={busy || !storyId}
-                onClick={() => confirmAs({ as: 'chapter', storyId, title: title.trim() || undefined })}>
-                Add as chapter
-              </button>
-              <button type="button" disabled={busy} onClick={() => confirmAs({ as: 'volume' })}>
-                It&apos;s a whole volume
-              </button>
-            </>
-          )}
-          <button type="button" className="confirm-cancel" disabled={busy}
-            onClick={() => void run(() => cancelJob(job.jobId))}>
-            Cancel upload
-          </button>
-        </div>
+    <section className="confirm-panel" aria-label="Confirm upload">
+      {question()}
+      {job.error && <p className="confirm-last-error">Last attempt: {job.error}</p>}
+      {failureText && <p className="confirm-error" role="alert">{failureText}</p>}
+      <div className="confirm-actions">
+        {pinned && (
+          <button type="button" disabled={busy} onClick={() => confirmAs(pinned)}>{resumeLabel}</button>
+        )}
+        {!pinned && suggestion && (
+          <>
+            <button type="button" disabled={busy || !storyId}
+              onClick={() => confirmAs({ as: 'chapter', storyId, title: title.trim() || undefined })}>
+              Add as chapter
+            </button>
+            <button type="button" disabled={busy} onClick={() => confirmAs({ as: 'volume' })}>
+              It&apos;s a whole volume
+            </button>
+          </>
+        )}
+        <button type="button" className="confirm-cancel" disabled={busy}
+          onClick={() => void run(() => cancelJob(job.jobId))}>
+          Cancel upload
+        </button>
+        <button type="button" disabled={busy} onClick={onLater}>Decide later</button>
       </div>
-    </div>
+    </section>
   );
 }

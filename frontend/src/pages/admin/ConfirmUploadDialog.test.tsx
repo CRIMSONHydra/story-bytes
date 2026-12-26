@@ -15,7 +15,7 @@ const suggestion: UploadSuggestion = {
 };
 
 const job = (over: Partial<IngestJob> = {}): IngestJob => ({
-  jobId: 'j1', filename: 'x.txt', status: 'awaiting_confirmation', storyId: null, error: null, suggestion, ...over,
+  createdAt: '2026-12-27T00:00:00Z', jobId: 'j1', filename: 'x.txt', status: 'awaiting_confirmation', storyId: null, error: null, suggestion, ...over,
 });
 
 const stories = [{ storyId: 's2', title: 'Other' }, { storyId: 's1', title: 'Saga' }];
@@ -23,10 +23,12 @@ const stories = [{ storyId: 's2', title: 'Other' }, { storyId: 's1', title: 'Sag
 const open = (over: Partial<IngestJob> = {}, confirm: () => unknown = () => reply(202, { jobId: 'j1' })) => {
   const calls = mockApi([[/confirm$/, confirm], [/cancel$/, () => ({ jobId: 'j1' })]]);
   const onDone = vi.fn();
-  render(<ConfirmUploadDialog job={job(over)} stories={stories} onDone={onDone} />);
-  return { calls, onDone };
+  const onLater = vi.fn();
+  render(<ConfirmUploadDialog job={job(over)} stories={stories} onDone={onDone} onLater={onLater} />);
+  return { calls, onDone, onLater };
 };
 
+const panel = () => screen.getByRole('region', { name: 'Confirm upload' });
 const click = (name: RegExp) => userEvent.click(screen.getByRole('button', { name }));
 
 describe('ConfirmUploadDialog', () => {
@@ -34,8 +36,8 @@ describe('ConfirmUploadDialog', () => {
 
   it('asks where the chapter goes, candidates first, and posts a chapter confirmation', async () => {
     const { calls, onDone } = open();
-    expect(screen.getByRole('dialog')).toHaveTextContent(
-      'This file has no chapter breaks, so it looks like a single chapter. Add it as chapter 8 of Saga?');
+    expect(panel()).toHaveTextContent(
+      'This file has no chapter breaks, so it looks like a single chapter. Add it as chapter 9 of Saga?');
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Saga', 'Other']);
     await click(/add as chapter/i);
     expect(calls[0]).toMatchObject({
@@ -43,6 +45,28 @@ describe('ConfirmUploadDialog', () => {
       body: { as: 'chapter', storyId: 's1', title: 'Chapter 9' },
     });
     await vi.waitFor(() => expect(onDone).toHaveBeenCalled());
+  });
+
+  it('can be put off without answering', async () => {
+    const { calls, onLater } = open();
+    await click(/decide later/i);
+    expect(onLater).toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('switches to resume when the server says the load is pinned', async () => {
+    const target = { as: 'chapter', storyId: 's2', title: 'Nine' };
+    let n = 0;
+    const { calls } = open({}, () => {
+      n += 1;
+      return n === 1
+        ? reply(409, { error: { code: 'CONFIRM_TARGET_PINNED', message: 'pinned', details: { target } } })
+        : reply(202, { jobId: 'j1' });
+    });
+    await click(/add as chapter/i);
+    await click(/resume into other/i);
+    expect(screen.queryByRole('button', { name: /add as chapter/i })).not.toBeInTheDocument();
+    expect(calls[1].body).toEqual(target);
   });
 
   it('posts a volume confirmation', async () => {
@@ -54,7 +78,7 @@ describe('ConfirmUploadDialog', () => {
   it('leaves a numbered default title to the server when another story is picked', async () => {
     const { calls } = open();
     await userEvent.selectOptions(screen.getByRole('combobox'), 's2');
-    expect(screen.getByRole('dialog')).toHaveTextContent('Add it as the next chapter of Other?');
+    expect(panel()).toHaveTextContent('Add it as the next chapter of Other?');
     await click(/add as chapter/i);
     expect(calls[0].body).toEqual({ as: 'chapter', storyId: 's2' });
   });
@@ -70,7 +94,7 @@ describe('ConfirmUploadDialog', () => {
 
   it('only offers a volume when there is no story to add to', () => {
     mockApi([]);
-    render(<ConfirmUploadDialog onDone={vi.fn()} stories={[]}
+    render(<ConfirmUploadDialog onDone={vi.fn()} onLater={vi.fn()} stories={[]}
       job={job({ suggestion: { ...suggestion, targetStoryId: null, candidates: [] } })} />);
     expect(screen.getByRole('button', { name: /add as chapter/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: /whole volume/i })).toBeEnabled();
@@ -79,7 +103,7 @@ describe('ConfirmUploadDialog', () => {
   it('offers only resume and cancel for a partly loaded upload, with its error', async () => {
     const target = { as: 'chapter' as const, storyId: 's2', title: 'Nine' };
     const { calls } = open({ error: 'embedding quota', suggestion: { ...suggestion, resumeOnly: true, target } });
-    expect(screen.getByRole('dialog')).toHaveTextContent('embedding quota');
+    expect(panel()).toHaveTextContent('embedding quota');
     expect(screen.queryByRole('button', { name: /add as chapter|whole volume/i })).not.toBeInTheDocument();
     await click(/resume into other/i);
     expect(calls[0].body).toEqual(target);
@@ -103,7 +127,7 @@ describe('ConfirmUploadDialog', () => {
 
   it('says what to do without the suggestion', () => {
     mockApi([]);
-    render(<ConfirmUploadDialog job={job({ suggestion: null })} stories={stories} onDone={vi.fn()} />);
-    expect(screen.getByRole('dialog')).toHaveTextContent(/admin token/i);
+    render(<ConfirmUploadDialog job={job({ suggestion: null })} stories={stories} onDone={vi.fn()} onLater={vi.fn()} />);
+    expect(panel()).toHaveTextContent(/admin token/i);
   });
 });

@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -73,6 +74,38 @@ describe('RecapPage', () => {
     expect(await screen.findByText('Last read 2 months ago')).toBeInTheDocument();
     expect(await screen.findByRole('link', { name: 'Aria' })).toHaveAttribute('href', '/story/s/graph?entity=e1');
     expect(screen.getByText('Reading ch 1 · read up to ch 1')).toBeInTheDocument();
+  });
+
+  it('hides the old recap while one for a lowered boundary loads', async () => {
+    vi.stubGlobal('confirm', () => true);
+    let release = () => {};
+    let n = 0;
+    mockApi([
+      [/recap/, () => {
+        n += 1;
+        return n === 1 ? recap('Ending revealed.', 2)
+          : new Promise((resolve) => { release = () => resolve(recap('Only the start.', 1)); });
+      }],
+      [/PUT .*progress/, () => position(1, 1)],
+      [/progress/, () => position(2, 2)],
+      [/chapters$/, () => [1, 2].map((i) => ({ chapter_id: `c${i}`, chapter_order: i, title: `T${i}` }))],
+      [/stories\/s$/, () => ({ story_id: 's', title: 'Saga' })],
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/story/s/recap']}>
+        <Routes><Route path="/story/:storyId/recap" element={<RecapPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Ending revealed.');
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: /read up to/i }), '1');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(n).toBe(2));
+    expect(screen.queryByText('Ending revealed.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/as of chapter/)).not.toBeInTheDocument();
+    expect(screen.getByText('Preparing your recap...')).toBeInTheDocument();
+    release();
+    expect(await screen.findByText('Only the start.')).toBeInTheDocument();
   });
 
   it.each([

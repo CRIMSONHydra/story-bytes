@@ -67,12 +67,67 @@ describe('AdminPage', () => {
       }))],
     ]);
     renderPage();
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(fileInput()).toBeDisabled();
+    expect(await screen.findByRole('region', { name: 'Confirm upload' })).toBeInTheDocument();
+    expect(fileInput()).toBeEnabled();
     await click(/add as chapter/i);
-    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: 'Confirm upload' })).not.toBeInTheDocument());
     await vi.waitFor(() => expect(fileInput()).toBeEnabled());
     expect(localStorage.getItem(JOB_KEY)).toBeNull();
+  });
+
+  const waiting = (extra: object = {}) => ({
+    jobId: 'j9', filename: 'interlude.txt', status: 'awaiting_confirmation', storyId: null, error: null,
+    createdAt: '2026-12-20T10:00:00Z',
+    suggestion: { as: 'chapter', targetStoryId: 's1', nextChapterOrder: 4, title: 'Interlude', candidates: [] },
+    ...extra,
+  });
+
+  it('lists waiting uploads and confirms one without any stored job id', async () => {
+    let confirmed = false;
+    const calls = backend([
+      [/GET .*\/admin\/jobs$/, () => ({ jobs: confirmed ? [] : [waiting(), { ...waiting(), jobId: 'done', status: 'completed' }] })],
+      [/confirm$/, () => { confirmed = true; return reply(202, {}); }],
+      [/jobs\/j9$/, () => job('completed', { jobId: 'j9' })],
+    ]);
+    renderPage();
+    const item = await screen.findByRole('button', { name: /interlude\.txt/i });
+    await screen.findByRole('option', { name: 'Saga' });
+    expect(item).toHaveTextContent('Saga');
+    expect(screen.getAllByRole('button', { name: /interlude\.txt/i })).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: 'Confirm upload' })).not.toBeInTheDocument();
+    await userEvent.click(item);
+    await click(/add as chapter/i);
+    expect(calls.find((c) => c.path.endsWith('/admin/jobs/j9/confirm'))?.body)
+      .toEqual({ as: 'chapter', storyId: 's1', title: 'Interlude' });
+    await vi.waitFor(() => expect(screen.queryByText(/waiting for your answer/i)).not.toBeInTheDocument());
+  });
+
+  it('collapses the panel on Decide later and keeps the upload listed', async () => {
+    localStorage.setItem(JOB_KEY, 'j9');
+    backend([
+      [/GET .*\/admin\/jobs$/, () => ({ jobs: [waiting({ suggestion: {
+        as: 'chapter', targetStoryId: 's1', nextChapterOrder: 4, title: 'T', candidates: [], resumeOnly: true,
+        target: { as: 'chapter', storyId: 's1' },
+      } })] })],
+      [/jobs\/j9$/, () => job('awaiting_confirmation', { jobId: 'j9' })],
+    ]);
+    renderPage();
+    await screen.findByRole('region', { name: 'Confirm upload' });
+    await click(/decide later/i);
+    expect(screen.queryByRole('region', { name: 'Confirm upload' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /interlude\.txt/i })).toHaveTextContent('resume only');
+  });
+
+  it('shows the token hint inline when the server withholds the suggestion', async () => {
+    localStorage.setItem(JOB_KEY, 'j1');
+    backend([
+      [/GET .*\/admin\/jobs$/, () => fail(401, 'UNAUTHORIZED')],
+      [/jobs\/j1$/, () => job('awaiting_confirmation')],
+    ]);
+    renderPage();
+    expect(await screen.findByRole('region', { name: 'Confirm upload' })).toHaveTextContent(/admin token/i);
+    await userEvent.type(screen.getByLabelText('Admin token'), 'x');
+    expect(screen.getByLabelText('Admin token')).toHaveValue('x');
   });
 
   it('forgets a saved job that no longer exists', async () => {

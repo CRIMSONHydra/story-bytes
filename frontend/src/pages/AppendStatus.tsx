@@ -10,7 +10,7 @@ interface AppendStatusProps {
 }
 
 export default function AppendStatus({ jobId, order, blocks, onRetry }: AppendStatusProps) {
-  const { detail, missing, timedOut, restart } = useJobPoll(jobId);
+  const { detail, missing, timedOut } = useJobPoll(jobId);
   const status = detail?.job.status;
 
   if (status === 'failed' || status === 'cancelled' || missing) {
@@ -18,8 +18,7 @@ export default function AppendStatus({ jobId, order, blocks, onRetry }: AppendSt
     return (
       <div className="cm-status" role="alert">
         Embedding of chapter {order} failed: {reason}{' '}
-        {/* The same job id can come back, so read it afresh. */}
-        <button type="button" onClick={() => { onRetry(); restart(); }}>Retry embedding</button>
+        <button type="button" onClick={onRetry}>Retry embedding</button>
       </div>
     );
   }

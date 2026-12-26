@@ -14,6 +14,7 @@ export interface JobEvent {
 export interface IngestJob {
   jobId: string;
   filename: string | null;
+  createdAt: string;
   status: 'queued' | 'active' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled';
   storyId: string | null;
   error: string | null;
@@ -75,6 +76,9 @@ export const submitIngest = (file: File, fields: IngestFields = {}): Promise<Ing
 
 export const confirmJob = (jobId: string, target: ConfirmTarget): Promise<IngestAccepted> =>
   apiPost<IngestAccepted>(`/api/admin/jobs/${jobId}/confirm`, target);
+
+/** The caller's recent jobs, newest first. */
+export const JOBS_PATH = '/api/admin/jobs';
 
 export const cancelJob = (jobId: string): Promise<unknown> => apiPost(`/api/admin/jobs/${jobId}/cancel`);
 

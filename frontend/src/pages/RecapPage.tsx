@@ -79,10 +79,14 @@ export default function RecapPage() {
   if (chosen !== null) params.set('upToChapter', String(chosen));
   if (foreshadow) params.set('foreshadow', '1');
   const qs = params.toString();
-  const { data: recap, error: failure, loading } = useApi<RecapResponse>(
+  const answer = useApi<RecapResponse>(
     storyId ? `/api/stories/${storyId}/recap${qs ? `?${qs}` : ''}` : null,
     version,
   );
+  // A recap of the previous boundary could show what is now unread.
+  const loading = answer.loading || answer.stale;
+  const recap = answer.stale ? null : answer.data;
+  const failure = answer.stale ? null : answer.error;
   const saveFurthest = async (order: number) => {
     const saved = await setFurthest(order);
     if (saved) setVersion((v) => v + 1);

@@ -11,6 +11,7 @@ const open = (append: () => unknown, status = 'completed', error: string | null 
     [/chapters\/manage/, () => ({ chapters: [] })],
     [/POST .*\/chapters$/, append],
     [/jobs\/j1$/, () => ({ job: { jobId: 'j1', status, error }, events: [] })],
+    [/jobs\/j2$/, () => ({ job: { jobId: 'j2', status: 'completed', error: null }, events: [] })],
   ]);
   render(
     <MemoryRouter initialEntries={['/story/s1/manage']}>
@@ -44,12 +45,19 @@ describe('ChapterManager append', () => {
   });
 
   it('shows a failed embedding and can retry it', async () => {
-    const calls = open(accepted, 'failed', 'quota');
+    let n = 0;
+    const calls = open(() => {
+      n += 1;
+      return reply(202, { chapterId: 'c', order: 4, blocks: 1, jobId: `j${n}` });
+    }, 'failed', 'quota');
     await submit();
     expect(await screen.findByRole('alert')).toHaveTextContent('Embedding of chapter 4 failed: quota');
     await userEvent.click(screen.getByRole('button', { name: /retry embedding/i }));
     await vi.waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toHaveLength(2));
     expect(calls.filter((c) => c.method === 'POST')[1].body).toEqual({ title: 'T', text: 'Body' });
+    expect(await screen.findByText('Chapter 4 embedded and searchable.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.path.endsWith('/api/jobs/j1'))).toHaveLength(1);
   });
 
   it('says clearly that the story is busy, keeping the text', async () => {

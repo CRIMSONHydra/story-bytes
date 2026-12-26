@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -52,6 +52,9 @@ describe('AuthGate', () => {
   it('asks for a login, without a signup link unless enabled', async () => {
     const { calls } = backend();
     expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument();
+    // Only once the server has answered does the absence mean anything.
+    await vi.waitFor(() => expect(calls.some((c) => c.path.endsWith('/api/auth/config'))).toBe(true));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(screen.queryByRole('button', { name: /sign up/i })).not.toBeInTheDocument();
     setCurrentUserId('old-profile');
     await fill(/^log in$/i);
