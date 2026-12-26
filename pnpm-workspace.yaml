@@ -6,3 +6,8 @@ packages:
 allowBuilds:
   esbuild: true
   protobufjs: false
+minimumReleaseAgeExclude:
+  - '@isaacs/nonrecursive-glob-match@1.1.13'
+  - glob@15.0.15
+  - minimatch@11.0.27
+  - path-scurry@4.1.6
