@@ -10,6 +10,10 @@ _TITLES = frozenset({
     # Illustration inserts sit at the front but depict later scenes.
     "color insert", "color inserts", "colour insert", "colour inserts",
     "insert illustration", "insert illustrations", "illustrations", "frontispiece",
+    # Character pages introduce people who only appear later.
+    "characters", "main characters", "cast of characters", "dramatis personae",
+    "character introduction", "character introductions", "character profiles",
+    "character gallery", "character design concept gallery",
 })
 # "Title" alone is a legitimate chapter name, so it only counts as "Title Page".
 _NEEDS_PAGE_SUFFIX = frozenset({"title"})

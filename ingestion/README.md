@@ -32,7 +32,9 @@ Outputs JSON documents under `processed/` with chapter-aligned content blocks, i
 
 Chapter boundaries: EPUB follows the TOC (split at anchors; spine content ahead of the first entry joins the first
 chapter; no TOC means one chapter per spine document). Comics get one chapter per folder, unless
-`--chapter-breaks` is given. Text/PDF split on headings.
+`--chapter-breaks` is given. TXT/MD split on headings after a blank line.
+PDF splits on `Chapter N` / `Part N` / `Prologue` / `Epilogue` / `Interlude` lines anywhere on a page, ignoring
+running page headers.
 
 Every script the backend runs ends its stdout with one JSONL `{"event": "result", ...}` line and exits non-zero on
 failure.

@@ -57,9 +57,8 @@ def split_chapters(text: str) -> List[Tuple[str, str]]:
     return chapters
 
 
-def build_chapters(text: str, title_hint: str, single: bool) -> List[dict]:
-    pairs = [(title_hint, text.strip())] if single else (split_chapters(text) or [(title_hint, text.strip())])
-    pairs = [(t, b) for (t, b) in pairs if b.strip()]
+def chapters_from_pairs(pairs: List[Tuple[str, str]], title_hint: str) -> List[dict]:
+    """Chapter records from [(title, body), ...]."""
     single_chapter = len(pairs) == 1
     chapters = []
     for i, (title, body) in enumerate(pairs):
@@ -78,10 +77,17 @@ def build_chapters(text: str, title_hint: str, single: bool) -> List[dict]:
     return chapters
 
 
-def story_data(text: str, stem: str, title_override: str | None, single: bool) -> dict:
+def build_chapters(text: str, title_hint: str, single: bool) -> List[dict]:
+    pairs = [(title_hint, text.strip())] if single else (split_chapters(text) or [(title_hint, text.strip())])
+    return chapters_from_pairs([(t, b) for (t, b) in pairs if b.strip()], title_hint)
+
+
+def story_title(stem: str, title_override: str | None) -> str:
+    return title_override or re.sub(r"[_-]+", " ", stem).strip() or stem
+
+
+def story_data(title: str, stem: str, chapters: List[dict]) -> dict:
     """The processed-JSON document for a plain-text story (shared with extract_pdf)."""
-    title = title_override or re.sub(r"[_-]+", " ", stem).strip() or stem
-    chapters = build_chapters(text, title, single)
     return {
         "title": title, "authors": [], "identifier": stem, "language": "en",
         "content_type": "novel", "chapter_breaks_detected": len(chapters) > 1,
@@ -102,7 +108,9 @@ def main() -> None:
 
     def process(source: Path) -> Path:
         text = source.read_text(encoding="utf-8", errors="replace")
-        data = story_data(text, source.stem, args.title, args.single_chapter)
+        title = story_title(source.stem, args.title)
+        chapters = build_chapters(text, title, args.single_chapter)
+        data = story_data(title, source.stem, chapters)
         return write_output(data, args.output, source.stem)
 
     run_extraction([args.input], process)

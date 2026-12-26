@@ -60,3 +60,18 @@ def test_illustration_inserts_are_front_matter(title):
 ])
 def test_story_titles_near_insert_names_are_not_front_matter(title):
     assert is_front_matter(title, LONG_PROSE) is False
+
+
+@pytest.mark.parametrize("title", [
+    "Characters", "Character Introduction", "Character Introductions", "Character Profiles",
+    "Cast of Characters", "Dramatis Personae", "Main Characters", "Character Gallery",
+    "Character Design Concept Gallery",
+])
+def test_character_pages_are_front_matter(title):
+    # They introduce characters who only appear later.
+    assert is_front_matter(title, "") is True
+
+
+@pytest.mark.parametrize("title", ["The Characters We Become", "Character", "A Gallery of Characters Lost"])
+def test_story_titles_about_characters_are_not_front_matter(title):
+    assert is_front_matter(title, LONG_PROSE) is False
