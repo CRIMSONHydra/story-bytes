@@ -4,10 +4,9 @@ Transactions are managed by the caller, one per chapter (extract_graph.py) — a
 leaves already-committed chapters intact and the run is resumable via kg_extraction_runs.
 """
 
-import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from .merge import EntityIndex, choose_canonical, is_antonym, normalize_name
+from .merge import EntityIndex, is_antonym
 
 VALID_ENTITY_TYPES = {"character", "faction", "location", "item", "concept"}
 VALID_BEAT_KINDS = {"setup", "development", "foreshadowing", "payoff", "resolution"}

@@ -3,13 +3,11 @@
 import io
 from unittest.mock import MagicMock, patch
 
-import pytest
 from PIL import Image
 
 from ingestion.comic.ocr import (
     ocr_image_bytes,
     preprocess_for_ocr,
-    _ocr_tesseract,
 )
 
 

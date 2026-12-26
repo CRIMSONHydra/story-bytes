@@ -16,9 +16,9 @@ MANUSCRIPT_CLAUSE = (
 # supports both run modes: as a package (pytest / `python -m`) and as a standalone CLI, where
 # `ingestion/` (not the repo root) is on sys.path.
 try:
-    from ..models import GRAPH_MODEL  # ingestion.graph.prompts
+    from ..models import GRAPH_MODEL  # noqa: F401 (re-exported as prompts.GRAPH_MODEL)
 except ImportError:  # pragma: no cover - standalone CLI
-    from models import GRAPH_MODEL
+    from models import GRAPH_MODEL  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Per-chapter graph extraction (chapter-local: only sees text up to this chapter)

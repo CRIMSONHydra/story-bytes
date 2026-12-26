@@ -11,7 +11,7 @@ not part of it. Links are derived data, recomputed for the whole series each tim
 
 from collections import defaultdict
 from itertools import groupby
-from typing import Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set
 
 from .merge import match_identity
 

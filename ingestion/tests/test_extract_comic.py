@@ -2,7 +2,6 @@
 
 import json
 
-import pytest
 
 from ingestion.comic.extract_comic import (
     group_into_chapters,
