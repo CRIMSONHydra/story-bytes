@@ -213,7 +213,7 @@ class TestDiff:
         for table, column in _GRAPH_COLUMNS:
             assert value(pg, f"SELECT COUNT(*) FROM {table} WHERE {column} > 0") == 0, table
             assert value(pg, f"SELECT COUNT(*) FROM {table}") >= 1 or table in _ALL_LATER, table
-        assert _run_orders(pg, story) == [0]
+        assert _run_orders(pg, story) == ([] if flags else [0])  # replace rewrites, so re-extracts, chapter 0
 
     def test_append_mode_never_rewrites_or_removes(self, pg, tmp_path):
         book = _three(tmp_path)
