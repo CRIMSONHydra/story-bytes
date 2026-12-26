@@ -1,6 +1,7 @@
 # Stage 1: Build
-FROM node:20-bullseye-slim AS build
-RUN corepack enable && corepack prepare pnpm@latest --activate
+FROM node:26-bookworm-slim AS build
+# Node 25+ no longer bundles corepack; pnpm's version comes from package.json#packageManager.
+RUN npm install -g corepack@0.37.0 && corepack enable
 WORKDIR /app
 
 # Install dependencies (cached layer)
@@ -18,7 +19,7 @@ COPY frontend/ frontend/
 RUN pnpm --filter frontend build
 
 # Stage 2: Production runtime
-FROM node:20-bullseye-slim
+FROM node:26-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nginx supervisor wget curl \
     python3 python3-pip python3-pil \
@@ -26,7 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 ENV PATH="/root/.local/bin:$PATH"
-RUN corepack enable && corepack prepare pnpm@latest --activate
+# Node 25+ no longer bundles corepack; pnpm's version comes from package.json#packageManager.
+RUN npm install -g corepack@0.37.0 && corepack enable
 WORKDIR /app
 
 # Install production Node dependencies
