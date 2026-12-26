@@ -113,9 +113,9 @@ The `gemini-4-*` family (argon/carbon/helium/hydrogen/neon) is available but its
 ### Task 1: Real-Postgres integration suite with future-canary fixtures
 
 **Files:**
-- Create: `backend/vitest.integration.config.ts`, `backend/src/__integration__/setup.ts`,
+- Create: `backend/vitest.integration.config.mts`, `backend/src/__integration__/setup.ts`,
   `backend/src/__integration__/fixtures.ts`, `backend/src/__integration__/spoilerCanary.int.test.ts`
-- Modify: `backend/package.json` (script `test:integration`), `backend/vitest.config.ts` (exclude `__integration__`),
+- Modify: `backend/package.json` (script `test:integration`), `backend/vitest.config.mts` (exclude `__integration__`),
   `.github/workflows/ci.yml` (run it after migrations)
 
 **Interfaces:**
@@ -658,7 +658,6 @@ StoryList, GraphPage, EntityPanel, CastPage, ChapterManager, TheorySubmit.
   `db/apply_schema.py`, `db/verify_db.py`, `db/legacy-migrations/`, `ingestion/epub/debug_epub.py`,
   `scripts/wsl_setup.sh`, `ingestion/requirements*.txt`. Deps: drop `@aws-sdk/client-s3`, `axios` (if unused after),
   `ts-node`, `@types/glob`; `@types/multer` → devDependencies; remove ineffective frontend `overrides`.
-- `backend/eslint.config.js` → `eslint.config.mjs`.
 - Migration `1700000000016_fk_indexes.sql`: indexes on `kg_evidence(story_id)`, `kg_evidence(block_id)`,
   `kg_thread_beats(block_id)`, `kg_foreshadow_links(setup_block_id)`, `kg_event_participants(entity_id)`,
   `annotations(chapter_id)`, `annotations(block_id)`; drop duplicate `idx_chapters_story_order`.
