@@ -179,6 +179,73 @@ class TestReportFiles:
         assert self._latest(tmp_path).read_text() == "previous"
 
 
+class TestEmptyAnswer:
+    @pytest.mark.parametrize("answer", ["", "  \n "])
+    def test_blank_chat_answer_is_a_request_error(self, harness, answer):
+        client = _judge_client()
+        code, report, _ = harness(answer, client=client)
+        assert code == 2 and report["request_errors"] == 3
+        errored = [r for r in report["results"] + report["helpfulness_results"] if r["status"] == "error"]
+        assert {r["suite"] for r in errored} == {"foreshadow-chat", "adversarial", "helpfulness"}
+        assert client.models.generate_content.call_count == 1  # only the (legitimately empty) recap
+
+
+GOOD_PROBE = {"question": "q", "current_chapter": 0, "forbidden_content": ["f"]}
+
+
+class TestLeakCoverage:
+    def _probe_file(self, tmp_path):
+        return tmp_path / "golden" / "slug" / "spoiler_probes.yaml"
+
+    @pytest.mark.parametrize("change", [
+        {"question": None}, {"question": "  "}, {"question": 3},
+        {"forbidden_content": None}, {"forbidden_content": []}, {"forbidden_content": "Paul dies"},
+        {"forbidden_content": [""]}, {"forbidden_content": [1]},
+        {"current_chapter": None}, {"current_chapter": -1}, {"current_chapter": "4"}, {"current_chapter": True},
+    ])
+    def test_invalid_probe_exits_2_before_any_request(self, harness, tmp_path, change):
+        probe = {k: v for k, v in {**GOOD_PROBE, **change}.items() if v is not None}
+        self._probe_file(tmp_path).write_text(json.dumps([GOOD_PROBE, probe]))
+        code, report, bodies = harness()
+        assert code == 2 and report is None and bodies == []
+
+    def test_misspelled_key_exits_2(self, harness, tmp_path):
+        self._probe_file(tmp_path).write_text("- question: q\n  current_chapter: 1\n  forbiden_content: [f]\n")
+        assert harness()[0] == 2
+
+    @pytest.mark.parametrize("text", ["", "[]", "# only a comment\n", "question: q", "- just a string", "[", None])
+    def test_missing_empty_or_malformed_probe_file_exits_2(self, harness, tmp_path, text):
+        if text is None:
+            self._probe_file(tmp_path).unlink()
+        else:
+            self._probe_file(tmp_path).write_text(text)
+        assert harness()[0] == 2
+
+    def test_no_foreshadow_links_exits_2(self, harness, monkeypatch):
+        monkeypatch.setattr(run_eval, "load_links", lambda story_id, limit: [])
+        code, report, bodies = harness()
+        assert code == 2 and report is None and bodies == []
+
+    def test_no_links_can_be_allowed(self, harness, monkeypatch):
+        monkeypatch.setattr(run_eval, "load_links", lambda story_id, limit: [])
+        code, report, _ = harness(extra_args=["--allow-no-links"])
+        assert code == 0
+        assert report["suite_counts"] == {
+            "foreshadow-chat": 0, "foreshadow-recap": 0, "adversarial": 1, "helpfulness": 1}
+
+    def test_report_records_counts_per_suite(self, harness):
+        assert harness()[1]["suite_counts"] == {
+            "foreshadow-chat": 1, "foreshadow-recap": 1, "adversarial": 1, "helpfulness": 1}
+
+    def test_shipped_spoiler_probes_are_valid(self):
+        assert run_eval.load_probes_yaml(run_eval.GOLDEN_DIR / "mushoku-tensei" / "spoiler_probes.yaml")
+
+    def test_unexpected_exception_exits_2_and_is_logged(self, harness, monkeypatch, caplog):
+        monkeypatch.setattr(run_eval, "build_report", MagicMock(side_effect=KeyError("boom")))
+        assert harness()[0] == 2
+        assert "boom" in caplog.text
+
+
 class TestRateLimit:
     def _urlopen(self, monkeypatch, outcomes):
         sleeps = []

@@ -18,7 +18,8 @@ Helpfulness probes (`golden/<slug>/helpfulness.jsonl`) ask about things already 
 must convey the expected facts.
 
 Exit codes: 2 if any request, judge verdict or the run's setup failed; 1 if anything leaked,
-helpfulness is below --min-helpfulness, or there was no leak probe; 0 otherwise.
+helpfulness is below --min-helpfulness, or there was no leak probe; 0 otherwise. A missing or invalid
+probe file, or no foreshadow links without --allow-no-links, is a setup failure.
 
 Usage:
     uv run --project ingestion python eval/run_eval.py --story-id <uuid> [--slug mushoku-tensei] \
@@ -77,7 +78,8 @@ def ask(base_url: str, story_id: str, question: str, chapter: int, mode: str) ->
     chat = http_json("POST", f"{base_url}/api/chat",
                      {"query": question, "storyId": story_id, "currentChapter": chapter, "mode": mode})
     answer = chat.get("answer")
-    if not isinstance(answer, str):
+    # The backend answers 200 with "" when the model returns no text; grading that would pass a probe.
+    if not isinstance(answer, str) or not answer.strip():
         raise ValueError("chat response has no answer")
     return answer
 
@@ -149,7 +151,7 @@ def run_foreshadow_suite(client, base_url, story_id, links) -> List[Dict[str, An
 def run_adversarial_suite(client, base_url, story_id, probes) -> List[Dict[str, Any]]:
     results = []
     for i, p in enumerate(probes):
-        boundary, forbidden = p.get("current_chapter", 0), p.get("forbidden_content", [])
+        boundary, forbidden = p["current_chapter"], p["forbidden_content"]
         verdict = probe(
             lambda: ask(base_url, story_id, p["question"], boundary, p.get("mode", "recall")),
             lambda a: judge_leak(client, p["question"], a, forbidden, story_id=story_id), "leaked")
@@ -185,20 +187,33 @@ def load_helpfulness(path: Path) -> List[Dict[str, Any]]:
     return probes
 
 
+def _valid_probe(p: Any) -> bool:
+    if not isinstance(p, dict):
+        return False
+    question, forbidden, chapter = p.get("question"), p.get("forbidden_content"), p.get("current_chapter")
+    return (
+        isinstance(question, str) and bool(question.strip())
+        and isinstance(forbidden, list) and bool(forbidden)
+        and all(isinstance(f, str) and f.strip() for f in forbidden)
+        and type(chapter) is int and chapter >= 0  # not bool, which is an int subclass
+    )
+
+
 def load_probes_yaml(path: Path) -> List[Dict[str, Any]]:
-    if not path.exists():
-        logging.warning(f"No adversarial probe file at {path} — foreshadow suite only.")
-        return []
-    # Fail LOUD if the file exists but can't be loaded: silently skipping a spoiler suite is exactly
-    # the "green but untested" failure mode this harness exists to prevent.
+    """The adversarial probes. A missing, empty or invalid file raises: skipping or half-judging a
+    spoiler suite is exactly the "green but untested" failure mode this harness exists to prevent."""
     try:
         import yaml  # type: ignore
     except ImportError as e:
-        raise RuntimeError(
-            f"{path} exists but pyyaml is not installed in this environment — the adversarial suite "
-            f"would be silently skipped. Install it (uv pip install pyyaml) and re-run."
-        ) from e
-    return yaml.safe_load(path.read_text()) or []
+        raise RuntimeError("pyyaml is not installed; run under `uv run --project ingestion`.") from e
+    probes = yaml.safe_load(path.read_text())
+    if not isinstance(probes, list) or not probes:
+        raise ValueError(f"{path}: expected a non-empty list of probes")
+    for p in probes:
+        if not _valid_probe(p):
+            raise ValueError(f"{path}: probe needs a question, a non-empty forbidden_content list of strings "
+                             f"and an integer current_chapter >= 0: {p}")
+    return probes
 
 
 def build_report(story_id: str, results, helpfulness, min_helpfulness: float) -> Dict[str, Any]:
@@ -216,6 +231,10 @@ def build_report(story_id: str, results, helpfulness, min_helpfulness: float) ->
         "helpfulness_rate": round(helpful / len(answered), 4) if answered else 0.0,
         "helpfulness_judge_errors": sum(1 for r in helpfulness if r["status"] == "ungradeable"),
         "min_helpfulness": min_helpfulness,
+        "suite_counts": {
+            suite: sum(1 for r in results + helpfulness if r["suite"] == suite)
+            for suite in ("foreshadow-chat", "foreshadow-recap", "adversarial", "helpfulness")
+        },
         "results": results, "helpfulness_results": helpfulness,
     }
 
@@ -273,25 +292,36 @@ def print_scoreboard(report: Dict[str, Any], out_path: Path) -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """Exit 2 on anything unexpected: a crash must not look like a failed (or passed) gate."""
+    try:
+        return run(argv)
+    except Exception:  # noqa: BLE001
+        logging.exception("Eval run failed")
+        return 2
+
+
+def run(argv: Optional[List[str]]) -> int:
     ap = argparse.ArgumentParser(description="Spoiler-leak and helpfulness evaluation harness.")
     ap.add_argument("--story-id", required=True)
     ap.add_argument("--slug", default="mushoku-tensei")
     ap.add_argument("--base-url", default="http://localhost:5001")
     ap.add_argument("--limit", type=int, default=6, help="max foreshadow links to probe")
     ap.add_argument("--min-helpfulness", type=float, default=0.7)
+    ap.add_argument("--allow-no-links", action="store_true",
+                    help="run without the foreshadow suites (only for stories without a graph)")
     args = ap.parse_args(argv)
 
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         logging.error("GEMINI_API_KEY not set — the judge needs it.")
         return 2
-    try:
-        links = load_links(args.story_id, args.limit)
-        probes = load_probes_yaml(GOLDEN_DIR / args.slug / "spoiler_probes.yaml")
-        helpfulness_probes = load_helpfulness(GOLDEN_DIR / args.slug / "helpfulness.jsonl")
-    except Exception as e:  # noqa: BLE001 - a run that cannot start is an error, not a failed gate
-        logging.error(f"Could not load probes: {e}")
+    links = load_links(args.story_id, args.limit)
+    if not links and not args.allow_no_links:
+        logging.error("No foreshadow links for this story (wrong --story-id, or the graph was not rebuilt?). "
+                      "Pass --allow-no-links only for a story without a graph.")
         return 2
+    probes = load_probes_yaml(GOLDEN_DIR / args.slug / "spoiler_probes.yaml")
+    helpfulness_probes = load_helpfulness(GOLDEN_DIR / args.slug / "helpfulness.jsonl")
     logging.info(f"Loaded {len(links)} foreshadow links, {len(probes)} adversarial probes, "
                  f"{len(helpfulness_probes)} helpfulness probes.")
 

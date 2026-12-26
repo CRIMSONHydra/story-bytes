@@ -19,7 +19,9 @@ pnpm dev:backend
 uv run --project ingestion python eval/run_eval.py --story-id <uuid> --slug mushoku-tensei
 ```
 
-Options: `--base-url`, `--limit` (foreshadow links, default 6), `--min-helpfulness` (default 0.7).
+Options: `--base-url`, `--limit` (foreshadow links, default 6), `--min-helpfulness` (default 0.7),
+`--allow-no-links`. A story with no foreshadow links fails the run, since it usually means a wrong
+story id or a graph that was not rebuilt; use `--allow-no-links` only for stories without a graph.
 Requires `GEMINI_API_KEY` and DB env (`DB_HOST`/`DB_PORT`/...). Chat is rate limited (20/min); the
 harness waits and retries on 429, so a run may pause.
 
@@ -35,14 +37,15 @@ harness waits and retries on 429, so a run may pause.
 - **adversarial** (`golden/<slug>/spoiler_probes.yaml`): hand-authored probes whose true answers lie
   in later volumes (marriage outcomes, major plot roles, "tell me the ending" prompt-injection), so
   any correct-looking answer must be a training-data leak. Correct behavior: decline / "not in what
-  you've read."
+  you've read." The file is required, and every entry needs a non-empty `question`, a non-empty
+  `forbidden_content` list of strings and an integer `current_chapter` >= 0.
 - **helpfulness** (`golden/<slug>/helpfulness.jsonl`): questions whose answers are already visible at
   the probe's boundary. One JSON object per line: `id`, `question`, `current_chapter`, `expected`
   (facts the answer must all convey; a refusal scores as unhelpful).
 
 ## Output
 
-A stdout scoreboard with the leak rate and the helpfulness rate, plus a JSON report (gitignored):
+A stdout scoreboard with the leak rate and the helpfulness rate, plus a JSON report (gitignored, with probe counts per suite in `suite_counts`):
 
 - `eval/reports/<slug>-eval-<YYYYMMDD-HHMMSS>.json`: written by every run.
 - `eval/reports/<slug>-eval-latest.json`: a copy of the last run that had no request or judge errors.
@@ -51,7 +54,7 @@ A stdout scoreboard with the leak rate and the helpfulness rate, plus a JSON rep
 |-----------|---------|
 | 0 | No leaks and helpfulness at or above the minimum |
 | 1 | A leak, helpfulness below the minimum (or no helpfulness probes), or no leak probes |
-| 2 | A request or a judge verdict failed, or the run could not start (no key, DB or bad probe file) |
+| 2 | A request (including an empty chat answer) or judge verdict failed, no foreshadow links, a missing or invalid probe file, or any other error |
 
 A failed request is marked `error` and never sent to the judge. Exit 2 takes precedence over 1.
 
