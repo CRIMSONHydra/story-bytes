@@ -89,10 +89,14 @@ export default function ChatInterface({ storyId, currentChapter, totalChapters }
       .catch(() => { /* ignore */ });
   }, [storyId]);
 
-  useEffect(() => {
+  // Moving to another chapter/story resets the manual choice. Adjusted during render (not in an
+  // effect) so no frame is painted with the previous boundary.
+  const [readerPosition, setReaderPosition] = useState({ storyId, currentChapter });
+  if (readerPosition.storyId !== storyId || readerPosition.currentChapter !== currentChapter) {
+    setReaderPosition({ storyId, currentChapter });
     if (storyId) setSpoilerStoryId(storyId);
     if (currentChapter !== undefined) setSpoilerChapter(currentChapter);
-  }, [storyId, currentChapter]);
+  }
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -145,10 +149,10 @@ export default function ChatInterface({ storyId, currentChapter, totalChapters }
   const handleSourceClick = (source: ChatSource) => {
     if (storyId) {
       // In reader mode: scroll to block
-      window.location.hash = `#block-${source.blockId}`;
+      window.location.assign(`#block-${source.blockId}`);
     } else {
       // In standalone mode: navigate to reader
-      window.location.href = `/story/${spoilerStoryId}/chapter/${source.chapterOrder}#block-${source.blockId}`;
+      window.location.assign(`/story/${spoilerStoryId}/chapter/${source.chapterOrder}#block-${source.blockId}`);
     }
   };
 
