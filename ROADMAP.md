@@ -65,6 +65,6 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
 | Embedding model | Gemini `gemini-embedding-2` (1536-dim MRL) | Migrated off `gemini-embedding-001`; in-prompt task instruction, auto-normalized, HNSW-indexable (see IMPROVEMENT_PLAN §11) |
 | Vector store | pgvector in PostgreSQL | Single database, HNSW indexes, sufficient for this scale |
 | Image analysis | Gemini vision (multimodal) | Same API/billing as text; strong visual understanding |
-| Foreshadowing | LLM prompt engineering at query time | Simpler than ingest-time tagging; more flexible |
+| Foreshadowing | Offline linking pass, guarded again at query time | Finding a setup needs the whole book; the payoff must never reach the reader |
 | Image metadata | Multi-pass (basic -> enriched -> judged) | Ingest-time model lacks context; enrichment with full story resolves ambiguity |
 | Image display | Inline in chat + expandable gallery | Best of both worlds for different use cases |
