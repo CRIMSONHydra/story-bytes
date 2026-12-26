@@ -74,6 +74,20 @@ describe('llm wrapper', () => {
       candidates: [{ content: { parts: [{ inlineData: { data: 'aGk=', mimeType: 'image/png' } }] } }],
       usageMetadata,
     });
-    await expect(generateImage('p')).resolves.toMatchObject({ inputTokens: 10, outputTokens: 12 });
+    const onAttempt = vi.fn();
+    await expect(generateImage('p', onAttempt)).resolves.toMatchObject({ mimeType: 'image/png' });
+    expect(onAttempt.mock.calls).toEqual([[{ inputTokens: 10, outputTokens: 12, produced: true }]]);
+  });
+
+  it('reports every image attempt, including ones with no image or an API error', async () => {
+    generateContent
+      .mockResolvedValueOnce({ candidates: [], usageMetadata })
+      .mockRejectedValueOnce(new Error('boom'));
+    const onAttempt = vi.fn();
+    await expect(generateImage('p', onAttempt)).rejects.toThrow('boom');
+    expect(onAttempt.mock.calls).toEqual([
+      [{ inputTokens: 10, outputTokens: 12, produced: false }],
+      [{ inputTokens: 0, outputTokens: 0, produced: false }],
+    ]);
   });
 });

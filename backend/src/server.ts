@@ -10,6 +10,7 @@ import { env, validateAtBoot } from './config/env';
 import { closePool } from './db/pool';
 import { logger } from './services/logger';
 import { startJobs, stopJobs } from './jobs/queue';
+import { moveLegacyGeneratedImages } from './services/generatedStore';
 
 // Fail fast on a broken config; warn loudly on a degraded/insecure one.
 validateAtBoot();
@@ -21,6 +22,9 @@ const app = createApp();
 const server = app.listen(env.port, () => {
   logger.info(`Server running at http://localhost:${env.port}`);
 });
+
+// Portraits generated before DATA_DIR held them (best effort; logs its own failures).
+void moveLegacyGeneratedImages();
 
 // Start the background job queue. Non-fatal if it fails — the API still serves reads; only async
 // ingestion is unavailable until the queue can connect.

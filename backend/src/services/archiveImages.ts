@@ -1,18 +1,45 @@
 /**
- * Shared archive image helper (M16). Extracts an image out of an EPUB or CBZ (both ZIP containers)
- * by internal path, tolerating the common EPUB prefixes and falling back to a basename match.
- * `controllers/assets.ts` (on-demand serving) and the image pillar (reference images) both use it.
+ * Images inside legacy EPUB/CBZ archives (both ZIP containers), read by exact entry name. Parsed
+ * archives are kept in a small LRU so a page full of illustrations reads the file once.
  */
 
-import { readFile } from 'fs/promises';
-import { extname } from 'path';
+import { readFile, stat } from 'fs/promises';
+import type JSZip from 'jszip';
 
-const MIME_MAP: Record<string, string> = {
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
-  '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+import { imageMimeForPath } from './imageMime';
+
+const CACHE_SIZE = 4;
+
+interface CachedArchive {
+  stamp: string;
+  zip: Promise<JSZip>;
+}
+
+/** Insertion order is recency order: the first key is the least recently used. */
+const cache = new Map<string, CachedArchive>();
+
+export const clearArchiveCache = (): void => cache.clear();
+
+const parse = async (archivePath: string): Promise<JSZip> => {
+  const { default: Zip } = await import('jszip');
+  return Zip.loadAsync(await readFile(archivePath));
 };
 
-export const mimeForPath = (path: string): string => MIME_MAP[extname(path).toLowerCase()] || 'image/jpeg';
+const openArchive = async (archivePath: string): Promise<JSZip> => {
+  const { mtimeMs, size } = await stat(archivePath);
+  const stamp = `${mtimeMs}:${size}`;
+  const hit = cache.get(archivePath);
+  const entry = hit?.stamp === stamp ? hit : { stamp, zip: parse(archivePath) };
+  cache.delete(archivePath);
+  cache.set(archivePath, entry);
+  if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value as string);
+  try {
+    return await entry.zip;
+  } catch (err) {
+    cache.delete(archivePath);
+    throw err;
+  }
+};
 
 export interface ArchiveImage {
   data: Buffer;
@@ -20,28 +47,20 @@ export interface ArchiveImage {
 }
 
 /**
- * Read `internalPath` out of the ZIP archive at `archivePath`. Tries the exact path, then the common
- * `OEBPS/`/`OPS/` prefixes, then any entry whose basename matches. Returns null if not found.
+ * Read the image `internalPath` out of the archive: that entry, or the same path under the usual
+ * `OEBPS/`/`OPS/` EPUB roots. Null when there is no such image; throws when the archive is unreadable.
  */
 export const extractImageFromArchive = async (
   archivePath: string,
   internalPath: string,
 ): Promise<ArchiveImage | null> => {
-  const { default: JSZip } = await import('jszip');
-  const zip = await JSZip.loadAsync(await readFile(archivePath));
+  const contentType = imageMimeForPath(internalPath);
+  if (!contentType) return null;
+  const zip = await openArchive(archivePath);
 
   for (const candidate of [internalPath, `OEBPS/${internalPath}`, `OPS/${internalPath}`]) {
     const entry = zip.file(candidate);
-    if (entry) return { data: await entry.async('nodebuffer'), contentType: mimeForPath(candidate) };
-  }
-
-  const targetName = internalPath.split('/').pop()?.toLowerCase();
-  if (targetName) {
-    for (const [path, file] of Object.entries(zip.files)) {
-      if (!file.dir && path.toLowerCase().endsWith(targetName)) {
-        return { data: await file.async('nodebuffer'), contentType: mimeForPath(path) };
-      }
-    }
+    if (entry) return { data: await entry.async('nodebuffer'), contentType };
   }
   return null;
 };

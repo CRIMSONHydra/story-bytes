@@ -64,7 +64,8 @@ story-bytes/
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
 - **Ingestion:** Python 3.14+ (psycopg2, google-genai, ebooklib, BeautifulSoup4, rarfile, pytesseract, Pillow)
-- **Image serving:** JSZip for extracting images from EPUB archives on demand
+- **Image serving:** asset store `<DATA_DIR>/stories/<id>/` (portraits in `<DATA_DIR>/generated/`); JSZip for
+  legacy EPUB archives (`stories.epub_path`)
 
 ## Commands
 
@@ -154,7 +155,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | POST | `/api/stories/:storyId/summarize` | Chapter-aware summarization |
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap; `?upToChapter=N&foreshadow=1` (opt-in spoiler-safe foreshadowing emphasis) |
 | GET | `/api/assets/:assetId/image` | Serve asset image by ID |
-| GET | `/api/stories/:storyId/image?path=...` | Serve image from EPUB archive |
+| GET | `/api/stories/:storyId/image?path=...` | Serve a story image (asset store, else legacy EPUB) |
 | GET | `/api/stories/:storyId/progress` | Get reading progress |
 | PUT | `/api/stories/:storyId/progress` | Update reading progress |
 | GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |

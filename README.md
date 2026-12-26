@@ -171,7 +171,13 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 ```
 
 The loader identifies a story by the hash of `--source-path`, so two files with the same name are two
-stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `data/`). `--mode diff`
+stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `data/`) and served from there;
+uploads are not kept in `dataset/`. Generated portraits live in `$DATA_DIR/generated/`. **Back up `data/`**
+(Docker Compose mounts `./data:/app/data`). Portraits from the old `generated/` folder are moved on the first
+server start; one whose file is lost is rendered again on the next request (within `IMAGE_GEN_DAILY_CAP`,
+which counts every generation started, including forced and failed ones). Stories loaded before the asset
+store are still served from the EPUB named by `stories.epub_path`; there is no filename search, so a legacy
+story with an empty `epub_path` needs re-ingesting. `--mode diff`
 (default) writes only new or changed chapters and resumes missing embeddings; `replace` rewrites all;
 `append` only adds missing chapter orders. `--append-to-story <uuid>` adds a one-chapter file to the end
 of a story, and `--volume-number` / `--series-title` set series grouping.

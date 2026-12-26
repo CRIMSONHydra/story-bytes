@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { asyncHandler, badRequest, invalidId, notFound } from '../middleware/errors';
 import { getOrGenerateEntityImage, getGeneratedImageFile, listCast } from '../services/imageGen';
 import { chosenScope } from '../services/spoilerScope';
+import { sendImage } from './sendImage';
 
 const uuidSchema = z.string().uuid();
 const boundarySchema = z.coerce.number().int().min(0);
@@ -46,7 +47,5 @@ export const handleServeGeneratedImage = asyncHandler(async (req: Request, res: 
   const imageId = parseId(req.params.imageId);
   const image = await getGeneratedImageFile(imageId);
   if (!image) throw notFound('Generated image not found');
-  res.set('Content-Type', image.contentType);
-  res.set('Cache-Control', 'public, max-age=86400');
-  res.send(image.data);
+  sendImage(res, image.data, image.contentType);
 });

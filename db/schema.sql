@@ -566,3 +566,19 @@ SET metadata = COALESCE(c.metadata, '{}'::jsonb) || jsonb_build_object('origin',
              OR COALESCE(c.raw_html, '[]'::jsonb) NOT IN ('[]'::jsonb, 'null'::jsonb)
         THEN 'file' ELSE 'append' END)
 WHERE NOT COALESCE(c.metadata, '{}'::jsonb) ? 'origin';
+
+-- ---------------------------------------------------------------------------
+--  Portrait persistence (migration 1700000000014)
+-- ---------------------------------------------------------------------------
+
+-- A portrait whose file is gone is marked 'missing' and regenerated on the next request.
+ALTER TABLE generated_images DROP CONSTRAINT IF EXISTS generated_images_status_check;
+ALTER TABLE generated_images ADD CONSTRAINT generated_images_status_check
+    CHECK (status IN ('ready', 'blocked', 'failed', 'missing'));
+
+-- Image generations started per day. One upsert per request makes the daily cap atomic, and counts
+-- forced regenerations, which replace their generated_images row.
+CREATE TABLE IF NOT EXISTS image_generation_days (
+    day   DATE PRIMARY KEY,
+    used  INTEGER NOT NULL
+);

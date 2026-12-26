@@ -2,22 +2,23 @@
  * Entity image orchestration (M17). Spoiler-gates the entity (existence at the boundary), builds the
  * canon-only prompt, and runs a cache → cap → generate state machine:
  *   - cache: one image per (entity_id, canon_hash); an unchanged canon reuses it (unless `force`)
- *   - cap:   IMAGE_GEN_DAILY_CAP ready images/day (cost guard)
+ *   - cap:   IMAGE_GEN_DAILY_CAP generations started/day, forced ones included (cost guard)
  *   - gate:  IMAGE_GEN_ENABLED must be on
- * Images are written to disk (private; served by id) and the exact prompt is stored for audit.
+ * Images are written under DATA_DIR (private; served by id) and the exact prompt is stored for audit.
+ * A ready row whose file is gone is marked 'missing' and rendered again on the next request.
  */
 
 import { randomUUID } from 'crypto';
-import { mkdir, writeFile, readFile } from 'fs/promises';
-import { resolve } from 'path';
+import { readFile } from 'fs/promises';
 
 import { pool } from '../db/pool';
-import { getProjectRoot } from './paths';
+import { fileExists, generatedFilePath, removeGeneratedFile, writeGeneratedFile } from './generatedStore';
+import { imageMimeForPath } from './imageMime';
 import { getEntityCanon } from './canon';
 import { loadSeriesView } from './seriesNodes';
 import type { GraphScope } from './spoilerScope';
 import { buildImagePrompt } from './promptBuilder';
-import { generateImage } from './generator';
+import { generateImage, type ImageAttempt } from './generator';
 import { recordUsage } from './usage';
 import { logger } from './logger';
 import { IMAGE_GEN_MODEL, IMAGE_GEN_ENABLED, IMAGE_GEN_DAILY_CAP } from '../config/models';
@@ -32,15 +33,78 @@ export interface EntityImageResult {
 const extFor = (mime: string): string =>
   mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
 
+const markMissing = async (imageId: string): Promise<void> => {
+  await pool.query("UPDATE generated_images SET status = 'missing' WHERE image_id = $1", [imageId]);
+};
+
 /** A ready render of any of the character's rows with this canon: same facts, same picture. */
 const findRender = async (memberIds: string[], canonHash: string): Promise<string | null> => {
-  const { rows } = await pool.query<{ image_id: string }>(
-    `SELECT image_id FROM generated_images
+  const { rows } = await pool.query<{ image_id: string; file_path: string | null }>(
+    `SELECT image_id, file_path FROM generated_images
      WHERE entity_id = ANY($1::uuid[]) AND canon_hash = $2 AND status = 'ready'
-     ORDER BY created_at DESC LIMIT 1`,
+     ORDER BY created_at DESC`,
     [memberIds, canonHash],
   );
-  return rows[0]?.image_id ?? null;
+  for (const row of rows) {
+    if (row.file_path && (await fileExists(generatedFilePath(row.file_path)))) return row.image_id;
+    await markMissing(row.image_id);
+  }
+  return null;
+};
+
+/** Take one of today's generations, in a single statement so concurrent requests cannot overshoot. */
+const reserveGeneration = async (): Promise<boolean> => {
+  if (IMAGE_GEN_DAILY_CAP < 1) return false;
+  const { rows } = await pool.query(
+    `INSERT INTO image_generation_days AS d (day, used) VALUES (CURRENT_DATE, 1)
+     ON CONFLICT (day) DO UPDATE SET used = d.used + 1 WHERE d.used < $1
+     RETURNING used`,
+    [IMAGE_GEN_DAILY_CAP],
+  );
+  return rows.length > 0;
+};
+
+/** Every API response is billed, whether or not the image in it ends up stored. */
+const recordAttempt = (attempt: ImageAttempt): void =>
+  recordUsage({
+    context: attempt.produced ? 'image-gen' : 'image-gen-failed',
+    model: IMAGE_GEN_MODEL,
+    inputTokens: attempt.inputTokens,
+    outputTokens: attempt.outputTokens,
+  });
+
+/** Call the model, store the file, then the row. The file is removed again if the row fails. */
+const renderPortrait = async (entityId: string, canonHash: string, prompt: string): Promise<string> => {
+  const image = await generateImage(prompt, recordAttempt);
+  const imageId = randomUUID();
+  const filePath = await writeGeneratedFile(`${imageId}.${extFor(image.mimeType)}`, image.data);
+  try {
+    await pool.query(
+      `INSERT INTO generated_images (image_id, entity_id, canon_hash, file_path, prompt, model, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'ready')
+       ON CONFLICT (entity_id, canon_hash)
+       DO UPDATE SET image_id = EXCLUDED.image_id, file_path = EXCLUDED.file_path,
+                     prompt = EXCLUDED.prompt, model = EXCLUDED.model, status = 'ready', created_at = NOW()`,
+      [imageId, entityId, canonHash, filePath, prompt, IMAGE_GEN_MODEL],
+    );
+  } catch (err) {
+    await removeGeneratedFile(filePath);
+    throw err;
+  }
+  return imageId;
+};
+
+/** Note a failure without clobbering an existing row (a failed force-regen keeps the old image). */
+const recordFailure = async (entityId: string, canonHash: string, prompt: string): Promise<void> => {
+  try {
+    await pool.query(
+      `INSERT INTO generated_images (entity_id, canon_hash, prompt, model, status)
+       VALUES ($1, $2, $3, $4, 'failed') ON CONFLICT (entity_id, canon_hash) DO NOTHING`,
+      [entityId, canonHash, prompt, IMAGE_GEN_MODEL],
+    );
+  } catch (err) {
+    logger.warn({ err, entityId }, 'Could not record the failed image generation');
+  }
 };
 
 /**
@@ -63,38 +127,15 @@ export const getOrGenerateEntityImage = async (
 
   if (!IMAGE_GEN_ENABLED) return { status: 'blocked', reason: 'Image generation is disabled' };
 
-  const today = Number((await pool.query<{ c: string }>(
-    "SELECT COUNT(*) AS c FROM generated_images WHERE status = 'ready' AND created_at::date = CURRENT_DATE",
-  )).rows[0].c);
-  if (today >= IMAGE_GEN_DAILY_CAP) return { status: 'blocked', reason: 'Daily image cap reached' };
+  if (!(await reserveGeneration())) return { status: 'blocked', reason: 'Daily image cap reached' };
 
   const prompt = buildImagePrompt(node.entityType, canon);
   try {
-    const image = await generateImage(prompt);
-    const imageId = randomUUID();
-    const dir = resolve(getProjectRoot(), 'generated');
-    await mkdir(dir, { recursive: true });
-    const filePath = resolve(dir, `${imageId}.${extFor(image.mimeType)}`);
-    await writeFile(filePath, image.data);
-
-    await pool.query(
-      `INSERT INTO generated_images (image_id, entity_id, canon_hash, file_path, prompt, model, status)
-       VALUES ($1, $2, $3, $4, $5, $6, 'ready')
-       ON CONFLICT (entity_id, canon_hash)
-       DO UPDATE SET image_id = EXCLUDED.image_id, file_path = EXCLUDED.file_path,
-                     prompt = EXCLUDED.prompt, model = EXCLUDED.model, status = 'ready', created_at = NOW()`,
-      [imageId, node.entityId, canon.canonHash, filePath, prompt, IMAGE_GEN_MODEL],
-    );
-    recordUsage({ context: 'image-gen', model: IMAGE_GEN_MODEL, inputTokens: image.inputTokens, outputTokens: image.outputTokens });
+    const imageId = await renderPortrait(node.entityId, canon.canonHash, prompt);
     return { status: 'ready', imageId, cached: false };
   } catch (err) {
     logger.error({ err, entityId }, 'Image generation failed');
-    // Don't clobber an existing ready render (e.g. a failed force-regen keeps the old image).
-    await pool.query(
-      `INSERT INTO generated_images (entity_id, canon_hash, prompt, model, status)
-       VALUES ($1, $2, $3, $4, 'failed') ON CONFLICT (entity_id, canon_hash) DO NOTHING`,
-      [node.entityId, canon.canonHash, prompt, IMAGE_GEN_MODEL],
-    );
+    await recordFailure(node.entityId, canon.canonHash, prompt);
     return { status: 'failed', reason: err instanceof Error ? err.message : 'generation error' };
   }
 };
@@ -108,12 +149,13 @@ export const getGeneratedImageFile = async (
     [imageId],
   )).rows[0];
   if (!row?.file_path) return null;
+  const contentType = imageMimeForPath(row.file_path);
+  if (!contentType) return null;
   try {
-    const data = await readFile(row.file_path);
-    const ct = row.file_path.endsWith('.png') ? 'image/png'
-      : row.file_path.endsWith('.webp') ? 'image/webp' : 'image/jpeg';
-    return { data, contentType: ct };
-  } catch {
+    return { data: await readFile(generatedFilePath(row.file_path)), contentType };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') await markMissing(imageId);
+    else logger.error({ err, imageId }, 'Could not read a generated image');
     return null;
   }
 };

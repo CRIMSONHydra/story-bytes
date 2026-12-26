@@ -1,33 +1,31 @@
 import { Request, Response } from 'express';
+import { readFile } from 'fs/promises';
+import { z } from 'zod';
+
+import { asyncHandler, badRequest, invalidId, notFound } from '../middleware/errors';
+import { isSafeRelPath, resolveStoryAsset, StoryAsset } from '../services/assetStore';
 import { getAssetById, getStoryById } from '../services/db';
-import { readFile, access } from 'fs/promises';
-import { join, extname, resolve } from 'path';
-import { asyncHandler, badRequest, notFound } from '../middleware/errors';
-import { extractImageFromArchive } from '../services/archiveImages';
+import { imageMimeForPath, isImageMime } from '../services/imageMime';
+import { sendImage } from './sendImage';
 
-// getProjectRoot now lives in services/paths.ts (services must not depend on controllers). Import it
-// for local use and re-export for any external caller that still imports it from here.
-import { getProjectRoot } from '../services/paths';
-export { getProjectRoot };
+const sendAsset = async (res: Response, asset: StoryAsset): Promise<void> =>
+  sendImage(res, asset.data ?? (await readFile(asset.path)), asset.mime);
 
-const MIME_MAP: Record<string, string> = {
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
-  '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+/** The type to serve database-held bytes as: the href's extension, else the recorded media type. */
+const storedMime = (href: string | null, mediaType: string | null): string | null => {
+  if (href && /\.[^./]+$/.test(href)) return imageMimeForPath(href);
+  return mediaType && isImageMime(mediaType) ? mediaType : null;
 };
 
-/**
- * Serves an asset image by asset ID (from DB or filesystem).
- */
+/** Serves an asset image by asset ID (database bytes, remote URL or the story's store). */
 export const handleGetAssetImage = asyncHandler(async (req: Request, res: Response) => {
-  const assetId = req.params.assetId as string;
-
-  const asset = await getAssetById(assetId);
+  const asset = await getAssetById(req.params.assetId as string);
   if (!asset) throw notFound('Asset not found');
 
   if (asset.binary_data) {
-    res.set('Content-Type', asset.media_type || 'image/jpeg');
-    res.set('Cache-Control', 'public, max-age=86400');
-    res.send(asset.binary_data);
+    const mime = storedMime(asset.href, asset.media_type);
+    if (!mime) throw notFound('Asset file not found');
+    sendImage(res, asset.binary_data, mime);
     return;
   }
 
@@ -36,90 +34,21 @@ export const handleGetAssetImage = asyncHandler(async (req: Request, res: Respon
     return;
   }
 
-  if (asset.href) {
-    const candidates = [
-      asset.href,
-      join('processed', asset.href),
-      join('dataset', asset.href),
-    ];
-
-    for (const candidate of candidates) {
-      try {
-        const data = await readFile(candidate);
-        const ext = extname(asset.href).toLowerCase();
-        res.set('Content-Type', MIME_MAP[ext] || 'image/jpeg');
-        res.set('Cache-Control', 'public, max-age=86400');
-        res.send(data);
-        return;
-      } catch {
-        // Try next candidate
-      }
-    }
-  }
-
-  throw notFound('Asset file not found');
+  const found = asset.href ? await resolveStoryAsset(asset.story_id, asset.href) : null;
+  if (!found) throw notFound('Asset file not found');
+  await sendAsset(res, found);
 });
 
-/**
- * Serves an image from inside an EPUB archive by story ID + internal path.
- * Route: GET /api/stories/:storyId/image/*
- *
- * The internal path (e.g. "Images/image44.jpg" or "OEBPS/Images/foo.jpg")
- * is extracted from the EPUB (which is a ZIP file).
- */
+/** Route: GET /api/stories/:storyId/image?path=<image_src of one of the story's blocks>. */
 export const handleGetStoryImage = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = req.params.storyId as string;
-  const imagePathStr = req.query.path as string;
+  const path = req.query.path;
+  if (typeof path !== 'string' || !path) throw badRequest('Image path required (use ?path=...)');
+  if (!isSafeRelPath(path)) throw badRequest('Invalid image path');
+  const storyId = z.string().uuid().safeParse(req.params.storyId);
+  if (!storyId.success) throw invalidId('Invalid story ID');
 
-  if (!imagePathStr) throw badRequest('Image path required (use ?path=...)');
-
-  const story = await getStoryById(storyId);
-  if (!story) throw notFound('Story not found');
-
-  {
-    // Find the EPUB file — use stored epub_path or fall back to glob search
-    const projectRoot = getProjectRoot();
-    let epubPath: string | null = null;
-
-    // Prefer stored epub_path from database (try absolute, then relative to project root)
-    if (story.epub_path) {
-      const candidates = [story.epub_path, resolve(projectRoot, story.epub_path)];
-      for (const candidate of candidates) {
-        try {
-          await access(candidate);
-          epubPath = candidate;
-          break;
-        } catch { /* try next */ }
-      }
-    }
-
-    // Fallback: glob search with best-match scoring
-    if (!epubPath) {
-      const { globSync } = await import('glob');
-      const matches = globSync(join(projectRoot, 'dataset', '**', '*.epub'));
-      const titleLower = story.title.toLowerCase();
-      const titleWords = titleLower.split(/\s+/).filter((w: string) => w.length > 3);
-      let bestScore = 0;
-
-      for (const match of matches) {
-        const fileName = match.toLowerCase();
-        const matchCount = titleWords.filter((w: string) => fileName.includes(w)).length;
-        if (matchCount > bestScore) {
-          bestScore = matchCount;
-          epubPath = match;
-        }
-      }
-
-      if (bestScore < 2) epubPath = null;
-    }
-
-    if (!epubPath) throw notFound('EPUB file not found for this story');
-
-    // Extract the image from the EPUB/CBZ (ZIP) via the shared archive helper (M16).
-    const image = await extractImageFromArchive(epubPath, imagePathStr);
-    if (!image) throw notFound('Image not found in EPUB');
-    res.set('Content-Type', image.contentType);
-    res.set('Cache-Control', 'public, max-age=86400');
-    res.send(image.data);
-  }
+  if (!(await getStoryById(storyId.data))) throw notFound('Story not found');
+  const found = await resolveStoryAsset(storyId.data, path);
+  if (!found) throw notFound('Image not found');
+  await sendAsset(res, found);
 });
