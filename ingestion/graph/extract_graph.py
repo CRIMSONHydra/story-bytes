@@ -11,7 +11,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -25,11 +24,15 @@ from dotenv import load_dotenv
 # Allow running both as a module (uv run -m) and as a bare script.
 try:
     from . import prompts, writer
+    from ..front_matter import is_front_matter
     from ..gemini import generate_json
+    from ..jsonl import emit_result
 except ImportError:  # pragma: no cover - script execution fallback
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from graph import prompts, writer  # type: ignore
+    from front_matter import is_front_matter  # type: ignore
     from gemini import generate_json  # type: ignore
+    from jsonl import emit_result  # type: ignore
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -44,18 +47,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 CALL_DELAY = 2.0
 MAX_CHUNK_CHARS = 30000
 
-FRONT_MATTER_PATTERNS = [
-    "table of contents", "copyright", "credits", "title page", "newsletter", "cover",
-]
-
-
 def get_db_connection():
     return psycopg2.connect(host=DB_HOST, port=DB_PORT, dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD)
-
-
-def is_front_matter(title: Optional[str]) -> bool:
-    t = (title or "").lower()
-    return any(p in t for p in FRONT_MATTER_PATTERNS)
 
 
 def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> str:
@@ -191,7 +184,7 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
             chapters = cur.fetchall()
 
         for order, title, text in chapters:
-            if is_front_matter(title) or not (text or "").strip():
+            if is_front_matter(title, text or "") or not (text or "").strip():
                 totals["skipped"] += 1
                 continue
             with conn.cursor() as cur:
@@ -255,11 +248,11 @@ def main():
         for sid, title in stories:
             logging.info(f"=== Graph extraction: {title} ({sid}) ===")
             results[str(sid)] = extract_story(str(sid), client, args.from_chapter, args.rebuild)
-        print("GRAPH_RESULT " + json.dumps({"stories": results}))
+        emit_result(stories=results)
     else:
         totals = extract_story(args.story_id, client, args.from_chapter, args.rebuild)
         logging.info(f"Done: {totals}")
-        print("GRAPH_RESULT " + json.dumps({"story_id": args.story_id, **totals}))
+        emit_result(story_id=args.story_id, **totals)
 
 
 if __name__ == "__main__":

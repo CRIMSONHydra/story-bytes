@@ -328,7 +328,8 @@ def _write_chapter(cursor, story_id: str, chapter: Dict[str, Any], content_hash:
     block_index = 0
     for block in chapter.get("content", []):
             block_type = block.get("type")
-            image_src = block.get("src")
+            # Extractors put a written file in `src`; the backend still serves from the archive path.
+            image_src = block.get("archive_path") or block.get("src")
             image_alt = block.get("alt")
 
             if block_type == 'text':
@@ -557,7 +558,7 @@ def main():
 
     if not args.input.exists():
         logging.error(f"File not found: {args.input}")
-        return
+        sys.exit(1)
 
     client = None
     if GEMINI_API_KEY:

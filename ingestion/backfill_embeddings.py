@@ -15,7 +15,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -28,9 +27,11 @@ from dotenv import load_dotenv
 # Dual import: package run mode (`python -m`) and standalone CLI.
 try:
     from .gemini import embed_documents
+    from .jsonl import emit_result
     from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
 except ImportError:  # pragma: no cover - standalone CLI
     from gemini import embed_documents
+    from jsonl import emit_result
     from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
 
 load_dotenv()
@@ -131,7 +132,7 @@ def main():
             s = backfill_story(conn, client, str(sid), args.model_tag, args.batch_size)
             for k in totals:
                 totals[k] += s.get(k, 0)
-        print("BACKFILL_RESULT " + json.dumps({"model_tag": args.model_tag, **totals}))
+        emit_result(model_tag=args.model_tag, **totals)
     finally:
         conn.close()
 

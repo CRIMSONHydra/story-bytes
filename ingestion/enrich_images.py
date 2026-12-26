@@ -13,6 +13,7 @@ import argparse
 import logging
 import math
 import os
+import sys
 import time
 from typing import Dict, Any, List, Optional
 
@@ -26,9 +27,11 @@ from dotenv import load_dotenv
 # (pytest / `python -m`) and the standalone CLI (`uv run python ingestion/enrich_images.py`).
 try:
     from .gemini import generate_json  # ingestion.enrich_images
+    from .jsonl import emit_result
     from .models import IMAGE_MODEL
 except ImportError:  # pragma: no cover - standalone CLI
     from gemini import generate_json
+    from jsonl import emit_result
     from models import IMAGE_MODEL
 
 load_dotenv()
@@ -247,7 +250,7 @@ def enrich_story(story_id: str, client: genai.Client):
                 asset_total = len(assets)
                 if asset_total == 0:
                     logging.info("No assets to enrich — skipping.")
-                    return
+                    return {"enriched": 0, "failed": 0}
 
                 num_batches = math.ceil(asset_total / ENRICHMENT_BATCH_SIZE)
                 logging.info(f"Enriching {asset_total} assets in {num_batches} batches of {ENRICHMENT_BATCH_SIZE}...")
@@ -302,6 +305,7 @@ def enrich_story(story_id: str, client: genai.Client):
 
         total_elapsed = time.time() - start_time
         logging.info(f"Enrichment complete: {enriched_count} enriched, {failed_count} failed ({_format_duration(total_elapsed)})")
+        return {"enriched": enriched_count, "failed": failed_count}
     finally:
         conn.close()
 
@@ -315,7 +319,7 @@ def main():
 
     if not GEMINI_API_KEY:
         logging.error("GEMINI_API_KEY not set — cannot enrich images.")
-        return
+        sys.exit(1)
 
     client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -328,11 +332,13 @@ def main():
         finally:
             conn.close()
 
+        results = {}
         for story_id, title in stories:
             logging.info(f"\n=== Enriching: {title} ({story_id}) ===")
-            enrich_story(str(story_id), client)
+            results[str(story_id)] = enrich_story(str(story_id), client)
+        emit_result(stories=results)
     else:
-        enrich_story(args.story_id, client)
+        emit_result(story_id=args.story_id, **enrich_story(args.story_id, client))
 
 
 if __name__ == "__main__":

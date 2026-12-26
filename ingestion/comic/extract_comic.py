@@ -3,6 +3,8 @@
 CBZ files are ZIP archives of page images. CBR files are RAR archives.
 Pages are sorted numerically, grouped into chapters, and optionally OCR'd.
 
+Each folder in the archive is a chapter. Page images are written to `<out>/<stem>_images/`.
+
 Output JSON structure (matches EPUB extraction):
 {
     "title": "Comic Title",
@@ -10,14 +12,18 @@ Output JSON structure (matches EPUB extraction):
     "identifier": "filename-stem",
     "language": null,
     "content_type": "comic",
+    "chapter_breaks_detected": false,
+    "volume_number_hint": null,
     "chapters": [
         {
             "title": "Chapter 1",
             "order": 0,
+            "is_front_matter": false,
             "sources": ["page_001.jpg", ...],
             "source_ids": ["page_001.jpg", ...],
             "content": [
-                {"type": "image", "src": "page_001.jpg", "alt": null},
+                {"type": "image", "src": "Title_images/<sha256>.jpg",
+                 "archive_path": "page_001.jpg", "alt": null},
                 {"type": "text", "text": "OCR'd text..."}  // if OCR enabled
             ],
             "text": "aggregated OCR text",
@@ -28,13 +34,21 @@ Output JSON structure (matches EPUB extraction):
 """
 
 import argparse
-import json
 import logging
+import posixpath
 import re
+import sys
 import zipfile
-from io import BytesIO
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
+
+try:  # dual import: package (pytest / -m) vs standalone CLI
+    from ingestion.extractor_common import ImageWriter, run_extraction, volume_hint, write_output
+    from ingestion.front_matter import is_front_matter
+except ImportError:  # pragma: no cover - standalone CLI
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from extractor_common import ImageWriter, run_extraction, volume_hint, write_output
+    from front_matter import is_front_matter
 
 logger = logging.getLogger(__name__)
 
@@ -54,12 +68,17 @@ def is_image_file(name: str) -> bool:
     return Path(name).suffix.lower() in IMAGE_EXTENSIONS
 
 
+def is_page(name: str) -> bool:
+    """An image that is not macOS archive metadata."""
+    return is_image_file(name) and not name.startswith("__MACOSX") and not posixpath.basename(name).startswith("._")
+
+
 def extract_zip_pages(archive_path: Path) -> List[Tuple[str, bytes]]:
     """Extract image pages from a CBZ (ZIP) archive."""
     pages: List[Tuple[str, bytes]] = []
     with zipfile.ZipFile(archive_path, "r") as zf:
         image_names = sorted(
-            [n for n in zf.namelist() if is_image_file(n) and not n.startswith("__MACOSX")],
+            [n for n in zf.namelist() if is_page(n)],
             key=natural_sort_key,
         )
         for name in image_names:
@@ -81,7 +100,7 @@ def extract_rar_pages(archive_path: Path) -> List[Tuple[str, bytes]]:
     pages: List[Tuple[str, bytes]] = []
     with rarfile.RarFile(str(archive_path), "r") as rf:
         image_names = sorted(
-            [n for n in rf.namelist() if is_image_file(n)],
+            [n for n in rf.namelist() if is_page(n)],
             key=natural_sort_key,
         )
         for name in image_names:
@@ -131,9 +150,30 @@ def group_into_chapters(
     return chapters
 
 
+def group_by_folder(pages: List[Tuple[str, bytes]]) -> List[Tuple[Optional[str], List[Tuple[str, bytes]]]]:
+    """(title, pages) per folder, naturally sorted. Fewer than two folders means one untitled chapter."""
+    folders: Dict[str, List[Tuple[str, bytes]]] = {}
+    loose: List[Tuple[str, bytes]] = []
+    for page in pages:
+        folder = posixpath.dirname(page[0])
+        (folders.setdefault(folder, []) if folder else loose).append(page)
+    if len(folders) < 2:
+        return [(None, pages)]
+
+    ordered = sorted(folders, key=natural_sort_key)
+    groups = [(posixpath.basename(folder), folders[folder]) for folder in ordered]
+    first_page = natural_sort_key(groups[0][1][0][0])
+    # Loose pages ahead of the first folder open it; any others go last, so none is unlocked early.
+    leading = [p for p in loose if natural_sort_key(p[0]) < first_page]
+    groups[0][1][:0] = leading
+    groups[-1][1].extend(p for p in loose if p not in leading)
+    return groups
+
+
 def build_chapter_data(
     chapter_pages: List[Tuple[str, bytes]],
     chapter_order: int,
+    writer: ImageWriter,
     title: Optional[str] = None,
     ocr_lang: str = "eng",
     enable_ocr: bool = False,
@@ -150,7 +190,8 @@ def build_chapter_data(
         # Image block
         content_blocks.append({
             "type": "image",
-            "src": page_name,
+            "src": writer.write(page_data, page_name),
+            "archive_path": page_name,
             "alt": None,
         })
 
@@ -167,6 +208,7 @@ def build_chapter_data(
     return {
         "title": chapter_title,
         "order": chapter_order,
+        "is_front_matter": is_front_matter(chapter_title, aggregated_text),
         "sources": source_names,
         "source_ids": source_names,
         "content": content_blocks,
@@ -223,14 +265,22 @@ def process_comic(
     if not pages:
         raise ValueError(f"No image pages found in {archive_path}")
 
-    chapter_groups = group_into_chapters(pages, chapter_breaks)
-    logger.info("Organized into %d chapter(s)", len(chapter_groups))
+    if chapter_breaks is None:
+        groups = group_by_folder(pages)
+        breaks_detected = len(groups) > 1
+    else:  # stated by the user, so there is nothing left to confirm
+        groups = [(None, chapter) for chapter in group_into_chapters(pages, chapter_breaks)]
+        breaks_detected = True
+    writer = ImageWriter(output_dir, archive_path.stem)
+    logger.info("Organized into %d chapter(s)", len(groups))
 
     chapters = []
-    for i, chapter_pages in enumerate(chapter_groups):
+    for i, (title, chapter_pages) in enumerate(groups):
         chapter = build_chapter_data(
             chapter_pages,
             chapter_order=i,
+            writer=writer,
+            title=title,
             ocr_lang=ocr_lang,
             enable_ocr=enable_ocr,
             manga_ocr=manga_ocr,
@@ -249,14 +299,12 @@ def process_comic(
         "identifier": archive_path.stem,
         "language": None,
         "content_type": content_type,
+        "chapter_breaks_detected": breaks_detected,
+        "volume_number_hint": volume_hint(archive_path.stem),
         "chapters": chapters,
     }
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path = output_dir / f"{archive_path.stem}.json"
-    output_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    logger.info("Saved %s", output_path)
-    return output_path
+    return write_output(data, output_dir, archive_path.stem)
 
 
 def iter_archives(path: Path) -> Iterable[Path]:
@@ -327,31 +375,23 @@ def main() -> None:
     level = logging.DEBUG if args.verbose else logging.INFO
     logging.basicConfig(level=level, format="%(asctime)s [%(levelname)s] %(message)s")
 
-    chapter_breaks = None
-    if args.chapter_breaks:
-        # We'll compute breaks per-archive after extracting pages
-        chapter_breaks_str = args.chapter_breaks
-
     enable_ocr = args.ocr or args.manga
 
-    for archive in iter_archives(args.input):
-        try:
-            pages = extract_pages(archive)
-            breaks = None
-            if args.chapter_breaks:
-                breaks = parse_chapter_breaks(args.chapter_breaks, len(pages))
+    def process(archive: Path) -> Path:
+        breaks = None
+        if args.chapter_breaks:
+            breaks = parse_chapter_breaks(args.chapter_breaks, len(extract_pages(archive)))
+        return process_comic(
+            archive,
+            args.output,
+            chapter_breaks=breaks,
+            ocr_lang=args.ocr_lang,
+            enable_ocr=enable_ocr,
+            manga_ocr=args.manga,
+            content_type=args.content_type,
+        )
 
-            process_comic(
-                archive,
-                args.output,
-                chapter_breaks=breaks,
-                ocr_lang=args.ocr_lang,
-                enable_ocr=enable_ocr,
-                manga_ocr=args.manga,
-                content_type=args.content_type,
-            )
-        except Exception:
-            logger.exception("Failed to process %s", archive)
+    run_extraction(iter_archives(args.input), process)
 
 
 if __name__ == "__main__":

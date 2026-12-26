@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ingestion.gemini import generate_text  # noqa: E402
+from ingestion.jsonl import emit_result  # noqa: E402
 from ingestion.models import GRAPH_MODEL  # noqa: E402
 
 load_dotenv()
@@ -139,11 +140,15 @@ def main() -> None:
                 story_ids: List[str] = [str(r[0]) for r in cur.fetchall()]
         else:
             story_ids = [args.story_id]
+        results = {}
         for sid in story_ids:
             with conn.cursor() as cur:
                 mc = _max_chapter(cur, sid)
-            result = extract_for_story(conn, client, sid, mc)
-            print(json.dumps({"event": "result", "story_id": sid, **result}), flush=True)
+            results[sid] = extract_for_story(conn, client, sid, mc)
+        if args.all:
+            emit_result(stories=results)
+        else:
+            emit_result(story_id=args.story_id, **results[args.story_id])
     finally:
         conn.close()
 

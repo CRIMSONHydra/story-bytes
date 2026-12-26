@@ -18,7 +18,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -32,10 +31,12 @@ from dotenv import load_dotenv
 try:
     from . import prompts, writer, guard
     from ..gemini import generate_json
+    from ..jsonl import emit_result
 except ImportError:  # pragma: no cover
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from graph import prompts, writer, guard  # type: ignore
     from gemini import generate_json  # type: ignore
+    from jsonl import emit_result  # type: ignore
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -146,7 +147,6 @@ def link_story(story_id: str, client: genai.Client, rebuild: bool = False) -> Di
             beats = writer.load_thread_beats(cur, story_id)
         if len(beats) < 2:
             logging.info("Not enough thread beats to link — skipping.")
-            print("FORESHADOW_RESULT " + json.dumps({"story_id": story_id, **stats}))
             return stats
 
         raw_links = generate_links(client, beats, story_id)
@@ -175,7 +175,6 @@ def link_story(story_id: str, client: genai.Client, rebuild: bool = False) -> Di
                          f"[{link['significance']}/{link['guard_status']}]: {link['emphasis_hint']}")
     finally:
         conn.close()
-    print("FORESHADOW_RESULT " + json.dumps({"story_id": story_id, **stats}))
     return stats
 
 
@@ -201,11 +200,13 @@ def main():
                 stories = cur.fetchall()
         finally:
             conn.close()
+        results = {}
         for sid, title in stories:
             logging.info(f"=== Foreshadow linking: {title} ({sid}) ===")
-            link_story(str(sid), client, args.rebuild)
+            results[str(sid)] = link_story(str(sid), client, args.rebuild)
+        emit_result(stories=results)
     else:
-        link_story(args.story_id, client, args.rebuild)
+        emit_result(story_id=args.story_id, **link_story(args.story_id, client, args.rebuild))
 
 
 if __name__ == "__main__":

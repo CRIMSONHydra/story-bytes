@@ -304,3 +304,14 @@ class TestInsertStory:
         params = insert_call[0][1]
         assert params[1] is None  # title
         assert params[2] == []    # authors (default)
+
+
+class TestImageSource:
+    def test_stores_the_archive_path_the_backend_can_serve(self):
+        from ingestion.load_to_db import _write_chapter
+
+        cursor = MagicMock()
+        cursor.fetchone.return_value = ["id"]
+        block = {"type": "image", "src": "b_images/x.png", "archive_path": "Images/p.png"}
+        _write_chapter(cursor, "s", {"order": 0, "content": [block]}, "h", False, None, [], [])
+        assert "Images/p.png" in cursor.execute.call_args_list[-1].args[1]

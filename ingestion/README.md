@@ -21,6 +21,22 @@ uv run python ingestion/epub/extract_epub.py dataset/Jobless\\ reincarnation -o 
 
 Outputs JSON documents under `processed/` with chapter-aligned content blocks, images, and provenance metadata.
 
+## Extractor contract
+
+`epub/extract_epub.py`, `comic/extract_comic.py`, `extract_text.py` and `extract_pdf.py` share one output shape:
+
+- top level: `chapter_breaks_detected` (bool) and `volume_number_hint` (int or null);
+- per chapter: `is_front_matter` (bool, see `front_matter.py`);
+- image blocks: `src` is a file under `<out>/<stem>_images/`, relative to the output dir (null if the source
+  image is missing); `archive_path` is the path inside the source archive.
+
+Chapter boundaries: EPUB follows the TOC (split at anchors; spine content ahead of the first entry joins the first
+chapter; no TOC means one chapter per spine document). Comics get one chapter per folder, unless
+`--chapter-breaks` is given. Text/PDF split on headings.
+
+Every script the backend runs ends its stdout with one JSONL `{"event": "result", ...}` line and exits non-zero on
+failure.
+
 Future tasks will extend this pipeline to:
 
 - push extracted data into PostgreSQL (`db/schema.sql`);
