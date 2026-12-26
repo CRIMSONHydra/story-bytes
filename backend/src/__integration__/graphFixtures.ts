@@ -25,7 +25,9 @@ const insertLink = (
   storyId: string,
   setup: number,
   payoff: number,
-  fields: { setupSummary: string; hint: string; payoffSummary: string; guardStatus?: string },
+  fields: {
+    setupSummary: string; hint: string; payoffSummary: string; guardStatus?: string; promptVersion?: number;
+  },
 ): Promise<string> => insertRow(pool, 'kg_foreshadow_links', 'link_id', {
   story_id: storyId,
   setup_chapter_order: setup,
@@ -35,6 +37,7 @@ const insertLink = (
   payoff_summary: fields.payoffSummary,
   extraction_model: 'fixture',
   guard_status: fields.guardStatus ?? 'clean',
+  prompt_version: fields.promptVersion ?? 2,
 });
 
 const seedThreads = async (pool: Pool, storyId: string): Promise<void> => {
@@ -69,6 +72,13 @@ const seedForeshadowing = async (pool: Pool, storyId: string): Promise<void> => 
     hint: 'Keep an eye on this detail',
     payoffSummary: 'The lantern breaks',
     guardStatus: 'blocked',
+  });
+  // S7: a pre-guard link defaults to 'clean' but its setup summary was never checked.
+  await insertLink(pool, storyId, 1, 6, {
+    setupSummary: canary('blocked_setup_summary_legacy'),
+    hint: 'Keep an eye on this other detail',
+    payoffSummary: 'The lantern is lost',
+    promptVersion: 1,
   });
   // Setup the reader has not reached yet.
   await insertLink(pool, storyId, 4, 6, {

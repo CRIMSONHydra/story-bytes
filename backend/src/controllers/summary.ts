@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
-import { summarizeStory } from '../services/rag';
+import { summarizeStory } from '../services/summaryService';
 import { asyncHandler, fromZod } from '../middleware/errors';
 
 const summarizeSchema = z.object({

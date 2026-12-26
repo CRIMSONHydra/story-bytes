@@ -12,7 +12,7 @@
 import { randomUUID } from 'crypto';
 import type { Pool } from 'pg';
 
-import { MAIN_MODEL } from '../config/models';
+import { SUMMARY_CACHE_KEY } from '../services/promptBuilder';
 import { seedGraph, seedLaterVolumeGraph } from './graphFixtures';
 import { insertAsset, insertChapter, insertKnowledge, insertRow } from './inserts';
 import { BENIGN_SEED } from './vectors';
@@ -112,12 +112,19 @@ const seedCurrentVolume = async (pool: Pool, storyId: string, hrefPrefix: string
     story_id: storyId,
     up_to_chapter: 6,
     summary_text: canary('cached_summary'),
-    model: MAIN_MODEL,
+    model: SUMMARY_CACHE_KEY,
   });
   await pool.query(
     'INSERT INTO reading_progress (user_id, story_id, last_chapter_order) VALUES ($1, $2, $3)',
     [DEFAULT_USER, storyId, BOUNDARY],
   );
+  await insertRow(pool, 'theory_submissions', 'submission_id', {
+    story_id: storyId,
+    user_id: DEFAULT_USER,
+    source_url: 'https://example.test/submission',
+    status: 'completed',
+    chunks_kept: 1,
+  });
   return pastChapterId;
 };
 

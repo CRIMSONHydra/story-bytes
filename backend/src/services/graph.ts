@@ -136,7 +136,8 @@ export const MIN_FORESHADOW_GAP = 2;
 
 /**
  * Live foreshadowing links for a reader at the boundary: setup already read, payoff still ahead
- * by at least MIN_FORESHADOW_GAP chapters.
+ * by at least MIN_FORESHADOW_GAP chapters. Only links the ingest guard passed are shown; rows below
+ * prompt_version 2 default to 'clean' but never had their setup_summary checked.
  *
  * SELECTS ONLY setup + hint. payoff_summary is intentionally never in the projection. Ranked by
  * significance (major > notable > minor) then recency, capped — but significance is not returned.
@@ -154,6 +155,8 @@ export const getForeshadowLinks = async (
       AND setup_chapter_order <= $2
       AND payoff_chapter_order > $2
       AND payoff_chapter_order - setup_chapter_order >= $4
+      AND guard_status = 'clean'
+      AND prompt_version >= 2
     ORDER BY
       CASE significance WHEN 'major' THEN 0 WHEN 'notable' THEN 1 ELSE 2 END,
       setup_chapter_order DESC

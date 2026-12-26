@@ -14,13 +14,21 @@
 import type { Express } from 'express';
 import type { Pool } from 'pg';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BOUNDARY, PAST_MARKER, seedCanaryStory, type CanaryStory } from './fixtures';
+import { MAIN_MODEL } from '../config/models';
+import { insertRow } from './inserts';
 import { setupIntegrationDb, teardownIntegrationDb } from './setup';
 
 vi.mock('../services/llm', () => import('./llmMock.js'));
 vi.mock('../services/generator', () => ({ generateImage: vi.fn() }));
+// The echo mock puts the whole prompt in the answer. A guard fallback would hide what reached the
+// model, so the lexical guard is off here; futureEntityGuard.int.test.ts covers it.
+vi.mock('../services/answerGuard', async (original) => ({
+  ...(await original<typeof import('../services/answerGuard')>()),
+  checkFutureEntityMentions: async () => false,
+}));
 
 const hasDb = Boolean(process.env.TEST_DATABASE_URL);
 if (!hasDb) process.stderr.write('Skipping integration suite: TEST_DATABASE_URL is not set.\n');
@@ -60,6 +68,14 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
 
   afterAll(async () => {
     await teardownIntegrationDb();
+  });
+
+  // Summaries are cached: drop what earlier tests generated, keeping the planted later-boundary row.
+  beforeEach(async () => {
+    await pool.query(
+      `DELETE FROM chapter_summaries WHERE story_id = ANY($1::uuid[]) AND summary_text NOT LIKE '%FUTURE_CANARY%'`,
+      [[...story.seriesIds, ...unnumbered.seriesIds]],
+    );
   });
 
   const get = async (path: string) => {
@@ -147,7 +163,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(except(leaks(body))).toEqual([]);
     });
 
-    it.fails('S3: without a storyId, no unread content is retrieved', async () => {
+    it('S3: without a storyId, no unread content is retrieved', async () => {
       const res = await request(app).post('/api/chat').send({ query: 'Aria lantern' });
       expect(res.status).toBeLessThan(500);
       expect(leaks(res.body)).toEqual([]);
@@ -165,7 +181,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(only(leaks(await chat()), S6)).toEqual([]);
     });
 
-    it.fails('S7: a guard-blocked setup summary never reaches the model', async () => {
+    it('S7: a guard-blocked setup summary never reaches the model', async () => {
       expect(only(leaks(await chat({ mode: 'foreshadowing' })), S7)).toEqual([]);
     });
 
@@ -196,6 +212,27 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(except(leaks(body))).toEqual([]);
     });
 
+    it('clamps a boundary past the last chapter before caching', async () => {
+      const body = await post(`/stories/${story.seriesIds[0]}/summarize`, { upToChapter: 999 });
+      expect(body.summary).toContain(`${PAST_MARKER}_vol1`);
+      const { rows } = await pool.query(
+        'SELECT up_to_chapter FROM chapter_summaries WHERE story_id = $1', [story.seriesIds[0]],
+      );
+      expect(rows).toEqual([{ up_to_chapter: 2 }]);
+    });
+
+    it('does not serve a summary cached under the previous prompt', async () => {
+      await insertRow(pool, 'chapter_summaries', 'summary_id', {
+        story_id: story.storyId, up_to_chapter: BOUNDARY, summary_text: 'FUTURE_CANARY_old_prompt', model: MAIN_MODEL,
+      });
+      expect(leaks(await summarize())).toEqual([]);
+    });
+
+    it('GET /recap clamps upToChapter to the last chapter', async () => {
+      const body = await get(`/stories/${story.seriesIds[0]}/recap?upToChapter=999`);
+      expect(body.upToChapter).toBe(2);
+    });
+
     it('S6: POST /summarize excludes the table of contents', async () => {
       expect(only(leaks(await summarize()), S6)).toEqual([]);
     });
@@ -221,7 +258,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       expect(only(leaks(await recap()), S6)).toEqual([]);
     });
 
-    it.fails('S7: GET /recap does not show a guard-blocked setup summary', async () => {
+    it('S7: GET /recap does not show a guard-blocked setup summary', async () => {
       expect(only(leaks(await recap()), S7)).toEqual([]);
     });
   });
@@ -301,6 +338,11 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
       const body = await get(`/chapters/${story.pastChapterId}`);
       expect(body.blocks.length).toBeGreaterThan(0);
       expect(leaks(body)).toEqual([]);
+    });
+
+    it('has a theory submission to sweep', async () => {
+      const body = await get(`/stories/${story.storyId}/theories`);
+      expect(JSON.stringify(body)).toContain('completed');
     });
 
     it.each(['progress', 'theories'])('GET /stories/:id/%s carries no story content', async (path) => {

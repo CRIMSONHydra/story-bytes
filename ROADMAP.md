@@ -415,6 +415,8 @@ Phase 1 (Fix embeddings)
   story-scoped image store, resumable embedding (migration 1700000000011)
 - [x] Retrieval: OR keyword search, similarity-ranked images, `is_front_matter` flag everywhere, surfaced
   search errors, HNSW iterative scan (migration 1700000000012 backfills the flag; run `pnpm migrate:up`)
+- [x] Spoiler hardening: chat requires a story, story-so-far summaries, fail-closed future-entity and
+  payoff guards, guarded foreshadow links only, boundaries clamped with a `-1` default
 - [ ] Serve images from the asset store (`DATA_DIR`)
 
 ## Key Decisions

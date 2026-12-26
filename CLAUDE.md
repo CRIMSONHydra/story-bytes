@@ -185,6 +185,17 @@ unset ⇒ open with a boot warning), `LOG_LEVEL` (pino level, default `info`), `
 overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `GEMINI_EMBEDDING_MODEL` /
 `GEMINI_EMBEDDING_DIMS` / `EMBEDDING_MODEL_TAG` / `GEMINI_JUDGE_MODEL` (see `.env.example`).
 
+## Spoiler Rules (chat, summaries, recap)
+
+- `/api/chat` requires `storyId`. The boundary is resolved by `services/spoilerScope.ts`: explicit
+  chapter, else reading progress, else `-1` (nothing visible), clamped to the story's last chapter.
+- Summaries (`services/summaryService.ts`) use the "story so far" prompt in `promptBuilder.ts`. Bump
+  `SUMMARY_PROMPT_VERSION` when it changes; it is part of the cache key.
+- Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical).
+  Foreshadowing answers also pass `checkPayoffLeak`. Both fail closed.
+- Readers only see foreshadow links with `guard_status = 'clean'` and `prompt_version >= 2`.
+- `services/llm.ts` callers state `tier: 'main' | 'lite'`; lite uses minimal thinking.
+
 ## API Conventions (M1)
 
 - **Error envelope:** every error response is `{ error: { code, message, details?, requestId } }`.

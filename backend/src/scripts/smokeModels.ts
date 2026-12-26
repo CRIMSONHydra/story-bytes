@@ -28,7 +28,7 @@ const run = async (): Promise<void> => {
 
   for (const model of [models.MAIN_MODEL, models.LITE_MODEL]) {
     await check(model, async () => {
-      const thinkingConfig = models.thinkingConfigFor(model);
+      const thinkingConfig = models.thinkingConfigFor(model === models.LITE_MODEL ? 'lite' : 'main');
       const res = await ai.models.generateContent({
         model,
         contents: 'Reply with the single word: ready',

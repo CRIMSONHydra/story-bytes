@@ -10,7 +10,6 @@
  */
 
 import { generateJson } from './llm';
-import { LITE_MODEL } from '../config/models';
 import { logger } from './logger';
 
 export type QueryIntent = 'recall' | 'summary' | 'foreshadowing' | 'theory';
@@ -65,7 +64,7 @@ export const rewriteQuery = async (
       ? `Recent turns:\n${history.slice(-6).map((t) => `${t.role}: ${t.content}`).join('\n')}\n\n`
       : '';
     const parsed = await generateJson(`${historyText}Latest question: ${query}`, {
-      model: LITE_MODEL,
+      tier: 'lite',
       systemInstruction: SYSTEM,
       usageContext: 'rewrite',
     });

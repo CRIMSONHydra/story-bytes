@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // connection. Without this the suite silently passes on swallowed ECONNREFUSED errors in CI.
 vi.mock('../db/pool', () => ({
   pool: {
-    query: vi.fn().mockResolvedValue({ rows: [] }),
+    // Every story has 100 chapters, so requested boundaries survive the clamp.
+    query: vi.fn(async (sql: string) => ({ rows: sql.includes('MAX(chapter_order)') ? [{ max: 100 }] : [] })),
     connect: vi.fn().mockResolvedValue({ query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() }),
   },
   checkDatabase: vi.fn(),
@@ -23,6 +24,9 @@ import * as db from '../services/db';
 import * as retrieval from '../services/retrieval';
 import * as search from '../services/search';
 import * as spoilerScope from '../services/spoilerScope';
+import * as guard from '../services/answerGuard';
+import * as graph from '../services/graph';
+import * as summaries from '../services/summaryService';
 import { answerQuery } from '../services/rag';
 
 // Shared mock setup for hybrid search + series lookup
@@ -120,7 +124,7 @@ describe('RAG answerQuery', () => {
   it('rethrows on hard pipeline failure so the controller can return 502', async () => {
     vi.spyOn(llm, 'generateEmbedding').mockRejectedValueOnce(new Error('API down'));
     // No longer masks the outage as a 200 apology — the failure propagates (M9 / §3.4).
-    await expect(answerQuery('test query')).rejects.toThrow('API down');
+    await expect(answerQuery('test query', 'story-1')).rejects.toThrow('API down');
   });
 
   it('returns images when available from Phase 3', async () => {
@@ -209,10 +213,10 @@ describe('RAG answerQuery', () => {
     );
   });
 
-  it('defaults to a spoiler-safe boundary (0) when currentChapter is omitted and no progress', async () => {
+  it('defaults to a spoiler-safe boundary (-1) when currentChapter is omitted and no progress', async () => {
     const fakeEmbedding = Array(768).fill(0.1);
     vi.spyOn(llm, 'generateEmbedding').mockResolvedValueOnce(fakeEmbedding);
-    // No requestedChapter and mocked reading_progress is empty -> resolveSpoilerScope yields 0.
+    // No requestedChapter and mocked reading_progress is empty -> resolveSpoilerScope yields -1.
     vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValueOnce([]);
     mockDefaults();
     vi.spyOn(llm, 'getModel').mockReturnValueOnce({
@@ -221,8 +225,8 @@ describe('RAG answerQuery', () => {
 
     await answerQuery('What happens next?', 'story-1');  // currentChapter omitted
 
-    // Boundary resolves to 0 (default-deny), not undefined/"everything".
-    expect(retrieval.findSimilarBlocks).toHaveBeenCalledWith(fakeEmbedding, 'story-1', 0, 5, undefined);
+    // Boundary resolves to -1 (nothing visible), not undefined/"everything".
+    expect(retrieval.findSimilarBlocks).toHaveBeenCalledWith(fakeEmbedding, 'story-1', -1, 5, undefined);
   });
 });
 
@@ -238,4 +242,66 @@ describe('RAG retrieval failures', () => {
       await expect(answerQuery('Who is Aria?', 'story-1', 3)).rejects.toThrow('db down');
     },
   );
+});
+
+describe('RAG answer guards', () => {
+  const FALLBACK = /risk|spoil/i;
+  const reply = (text: string) => vi.spyOn(llm, 'getModel').mockReturnValue({
+    generateContent: async () => ({ response: { text: () => text } }),
+  });
+
+  beforeEach(() => {
+    vi.spyOn(llm, 'generateJson').mockResolvedValue(null);
+    vi.spyOn(llm, 'generateEmbedding').mockResolvedValue([0.1]);
+    vi.spyOn(retrieval, 'findSimilarBlocks').mockResolvedValue([]);
+    vi.spyOn(retrieval, 'findBlocksByKeyword').mockResolvedValue([]);
+    vi.spyOn(retrieval, 'findRelevantImages').mockResolvedValue([]);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(['recall', 'theory', 'foreshadowing'] as const)(
+    'replaces a %s answer that names a future entity',
+    async (mode) => {
+      reply('Zed is the traitor.');
+      const check = vi.spyOn(guard, 'checkFutureEntityMentions').mockResolvedValueOnce(true);
+      const result = await answerQuery('Who is Zed?', 'story-1', 3, mode);
+      expect(check).toHaveBeenCalledWith('Zed is the traitor.', 'story-1', 3);
+      expect(result.answer).toMatch(FALLBACK);
+      expect(result.answer).not.toContain('Zed');
+      expect(result.confidence).toBe('low');
+    },
+  );
+
+  it('fails closed when the payoff lookup throws, even with no seeds in the prompt', async () => {
+    reply('Raw unguarded answer');
+    vi.spyOn(graph, 'getForeshadowLinks').mockRejectedValueOnce(new Error('seeds down'));
+    vi.spyOn(graph, 'getLivePayoffSummaries').mockRejectedValueOnce(new Error('db down'));
+    const result = await answerQuery('Any hints?', 'story-1', 3, 'foreshadowing');
+    expect(result.answer).toMatch(FALLBACK);
+    expect(result.answer).not.toContain('Raw unguarded');
+  });
+
+  it('fails closed when the payoff guard throws', async () => {
+    reply('Raw unguarded answer');
+    vi.spyOn(graph, 'getLivePayoffSummaries').mockResolvedValueOnce(['secret']);
+    vi.spyOn(guard, 'checkPayoffLeak').mockRejectedValueOnce(new Error('boom'));
+    const result = await answerQuery('Any hints?', 'story-1', 3, 'foreshadowing');
+    expect(result.answer).not.toContain('Raw unguarded');
+  });
+
+  it('generates the chat answer on the main tier', async () => {
+    const generateContent = vi.fn().mockResolvedValue({ response: { text: () => 'ok' } });
+    vi.spyOn(llm, 'getModel').mockReturnValue({ generateContent });
+    await answerQuery('Who?', 'story-1', 3);
+    expect(generateContent.mock.calls[0][1]).toMatchObject({ tier: 'main' });
+  });
+
+  it('summarizes a standalone story that belongs to no series', async () => {
+    vi.spyOn(llm, 'generateJson').mockResolvedValue({ standaloneQuery: 'recap', intent: 'summary' });
+    vi.spyOn(db, 'getStoriesInSeries').mockResolvedValueOnce([]);
+    const summarize = vi.spyOn(summaries, 'summarizeStory').mockResolvedValueOnce('So far, so good.');
+    const result = await answerQuery('recap', 'story-1', 3);
+    expect(summarize).toHaveBeenCalledWith('story-1', 3);
+    expect(result.answer).toBe('So far, so good.');
+  });
 });

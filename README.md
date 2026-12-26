@@ -185,7 +185,7 @@ of a story, and `--volume-number` / `--series-title` set series grouping.
 | GET | `/api/stories/:id` | Get story by ID |
 | GET | `/api/stories/:storyId/chapters` | Get chapters (filters front-matter) |
 | GET | `/api/chapters/:id` | Get chapter with content blocks |
-| POST | `/api/chat` | RAG-powered Q&A (spoiler-aware; recall/foreshadowing/theory) |
+| POST | `/api/chat` | RAG-powered Q&A (spoiler-aware; recall/foreshadowing/theory; `storyId` required) |
 | POST | `/api/stories/:storyId/summarize` | Generate chapter summary |
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap (`?upToChapter=N&foreshadow=1`) |
 | GET | `/api/stories/:storyId/graph` · `/entities/:id` · `/threads` | Spoiler-gated knowledge graph (M15) |

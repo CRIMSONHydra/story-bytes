@@ -14,8 +14,7 @@ vi.mock('../db/pool', () => ({
   closePool: vi.fn(),
 }));
 
-vi.mock('../services/rag', () => ({
-  answerQuery: vi.fn(),
+vi.mock('../services/summaryService', () => ({
   summarizeStory: vi.fn(),
 }));
 
@@ -30,7 +29,7 @@ vi.mock('../services/db', () => ({
   getSeriesChapters: vi.fn(),
 }));
 
-import { summarizeStory } from '../services/rag';
+import { summarizeStory } from '../services/summaryService';
 
 const TEST_UUID = '123e4567-e89b-12d3-a456-426614174000';
 

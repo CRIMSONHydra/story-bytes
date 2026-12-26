@@ -9,7 +9,7 @@
  */
 
 import { pool } from '../db/pool';
-import { summarizeStory } from './rag';
+import { summarizeStory } from './summaryService';
 import { logger } from './logger';
 import {
   storyHasGraph,

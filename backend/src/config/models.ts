@@ -15,12 +15,17 @@ export const MAIN_MODEL = process.env.GEMINI_MAIN_MODEL || 'gemini-3.8-flash';
 /** Cheap/fast model: answer-guard, rewrite/judge, other JSON helpers. */
 export const LITE_MODEL = process.env.GEMINI_LITE_MODEL || 'gemini-3.5-flash-lite';
 
+/** Which of the two models a call is for. Callers state it; it is never inferred from a model id. */
+export type ModelTier = 'main' | 'lite';
+
+export const modelFor = (tier: ModelTier): string => (tier === 'lite' ? LITE_MODEL : MAIN_MODEL);
+
 /**
  * Thinking config for a call: minimal for the lite tier (short classification-style JSON), the
- * model's own default (undefined) for anything else.
+ * model's own default (undefined) for the main tier.
  */
-export const thinkingConfigFor = (model: string): ThinkingConfig | undefined =>
-  model === LITE_MODEL ? { thinkingLevel: ThinkingLevel.MINIMAL } : undefined;
+export const thinkingConfigFor = (tier: ModelTier): ThinkingConfig | undefined =>
+  tier === 'lite' ? { thinkingLevel: ThinkingLevel.MINIMAL } : undefined;
 
 /**
  * Embedding model. Migrated to gemini-embedding-2 (MRL, multimodal, 8192-token input, better MTEB):

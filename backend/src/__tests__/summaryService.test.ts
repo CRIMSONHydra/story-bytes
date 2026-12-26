@@ -1,0 +1,89 @@
+/** Summary generation: prompts, cache key, clamp and the fail-closed entity guard. */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../db/pool', () => ({ pool: { query: vi.fn() } }));
+
+import * as llm from '../services/llm';
+import * as db from '../services/db';
+import * as guard from '../services/answerGuard';
+import * as scope from '../services/spoilerScope';
+import { SUMMARY_CACHE_KEY } from '../services/promptBuilder';
+import { summarizeStory } from '../services/summaryService';
+import { MAIN_MODEL } from '../config/models';
+
+const chapter = (order: number, text = 'Aria walked.') => ({
+  chapter_order: order, title: `C${order}`, aggregated_text: text,
+});
+
+describe('summarizeStory', () => {
+  const generateContent = vi.fn();
+
+  beforeEach(() => {
+    generateContent.mockReset().mockResolvedValue({ response: { text: () => 'A summary.' } });
+    vi.spyOn(llm, 'getModel').mockReturnValue({ generateContent });
+    vi.spyOn(scope, 'clampToStory').mockImplementation(async (_id, n) => Math.min(n, 12));
+    vi.spyOn(db, 'getCachedSummary').mockResolvedValue(null);
+    vi.spyOn(db, 'saveSummary').mockResolvedValue();
+    vi.spyOn(db, 'getChapterTexts').mockResolvedValue([chapter(1)]);
+    vi.spyOn(guard, 'checkFutureEntityMentions').mockResolvedValue(false);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const prompts = (): string[] => generateContent.mock.calls.map((c) => c[0] as string);
+  const expectStorySoFar = (prompt: string) => {
+    expect(prompt).toContain('ending where the text ends');
+    expect(prompt).toContain('unpublished manuscript');
+    expect(prompt).not.toMatch(/conflict, and outcome|cover[^.]*outcome/i);
+  };
+
+  it('asks only for the story so far, on the main tier', async () => {
+    await summarizeStory('s', 4);
+    expect(prompts()).toHaveLength(1);
+    expectStorySoFar(prompts()[0]);
+    expect(generateContent.mock.calls[0][1]).toMatchObject({ tier: 'main', usageContext: 'summary' });
+  });
+
+  it('uses the same instruction for chunk and combine prompts', async () => {
+    const long = 'x'.repeat(20000);
+    vi.mocked(db.getChapterTexts).mockResolvedValue([chapter(1, long), chapter(2, long)]);
+    await summarizeStory('s', 4);
+    expect(prompts()).toHaveLength(3);
+    prompts().forEach(expectStorySoFar);
+  });
+
+  it('keys the cache on the clamped boundary and the prompt version', async () => {
+    await summarizeStory('s', 999);
+    expect(SUMMARY_CACHE_KEY).not.toBe(MAIN_MODEL);
+    expect(db.getCachedSummary).toHaveBeenCalledWith('s', 12, SUMMARY_CACHE_KEY);
+    expect(db.getChapterTexts).toHaveBeenCalledWith('s', 12);
+    expect(db.saveSummary).toHaveBeenCalledWith('s', 12, 'A summary.', SUMMARY_CACHE_KEY);
+  });
+
+  it('returns a fallback and caches nothing when the guard trips', async () => {
+    vi.mocked(guard.checkFutureEntityMentions).mockResolvedValue(true);
+    const summary = await summarizeStory('s', 4);
+    expect(summary).not.toContain('A summary.');
+    expect(summary).toMatch(/spoil/i);
+    expect(db.saveSummary).not.toHaveBeenCalled();
+  });
+
+  it('guards cached summaries too, since the graph may be newer than the cache', async () => {
+    vi.mocked(db.getCachedSummary).mockResolvedValue('Zed did it.');
+    vi.mocked(guard.checkFutureEntityMentions).mockResolvedValue(true);
+    expect(await summarizeStory('s', 4)).not.toContain('Zed');
+    expect(generateContent).not.toHaveBeenCalled();
+  });
+
+  it('serves a clean cached summary without generating', async () => {
+    vi.mocked(db.getCachedSummary).mockResolvedValue('Cached.');
+    expect(await summarizeStory('s', 4)).toBe('Cached.');
+    expect(generateContent).not.toHaveBeenCalled();
+  });
+
+  it('generates nothing when no chapter is visible', async () => {
+    vi.mocked(db.getChapterTexts).mockResolvedValue([]);
+    expect(await summarizeStory('s', -1)).toBe('No chapters found for this story.');
+    expect(generateContent).not.toHaveBeenCalled();
+  });
+});

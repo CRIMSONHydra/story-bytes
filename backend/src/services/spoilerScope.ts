@@ -3,9 +3,10 @@
  *
  * Every boundary-bounded surface (chat, recap, graph, foreshadowing) resolves the reader's
  * spoiler boundary here rather than trusting a raw client parameter. Resolution order:
- *   explicit requestedChapter  ->  reading_progress.last_chapter_order  ->  0.
- * NULL/absent NEVER means "everything" — the default is the front of the book (0), so a forgotten
- * parameter fails safe. Prior volumes are ordered by volume_number (not lexicographic title), so
+ *   explicit requestedChapter  ->  reading_progress.last_chapter_order  ->  -1.
+ * NULL/absent NEVER means "everything" — the default is -1 (nothing of this volume visible; chapter
+ * order 0 is real content), so a forgotten parameter fails safe. The result is clamped to the story's
+ * last chapter, which keeps boundary-keyed caches bounded. Prior volumes are ordered by volume_number (not lexicographic title), so
  * "Vol. 10" sorts after "Vol. 2".
  */
 
@@ -23,12 +24,21 @@ export interface SpoilerScope {
   boundaryKey: string;
 }
 
+/** `chapterOrder`, capped at the story's last non-front-matter chapter (-1 if it has none). */
+export const clampToStory = async (storyId: string, chapterOrder: number): Promise<number> => {
+  const result = await pool.query(
+    'SELECT MAX(chapter_order) AS max FROM chapters WHERE story_id = $1 AND is_front_matter = false',
+    [storyId],
+  );
+  return Math.min(chapterOrder, result.rows[0]?.max ?? -1);
+};
+
 /**
  * Resolve the spoiler boundary for a reader.
  * @param storyId the current volume
  * @param requestedChapter explicit boundary from the client (optional). When provided and
  *   non-negative it is used directly as the boundary — the deliberate "peek ahead" path. When
- *   absent, resolution falls back to reading_progress.last_chapter_order, then 0 (default-deny).
+ *   absent, resolution falls back to reading_progress.last_chapter_order, then -1 (default-deny).
  * @param userId reader identity (falls back to the default single-user id)
  */
 export const resolveSpoilerScope = async (
@@ -45,9 +55,10 @@ export const resolveSpoilerScope = async (
       'SELECT last_chapter_order FROM reading_progress WHERE user_id = $1 AND story_id = $2',
       [userId, storyId],
     );
-    maxChapterOrder = progress.rows[0]?.last_chapter_order ?? 0;
+    maxChapterOrder = progress.rows[0]?.last_chapter_order ?? -1;
   }
 
+  maxChapterOrder = await clampToStory(storyId, maxChapterOrder);
   const priorVolumeIds = await getPriorVolumeIds(storyId);
 
   return {

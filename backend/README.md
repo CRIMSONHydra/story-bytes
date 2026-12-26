@@ -50,7 +50,7 @@ Answer a user question based on the story context.
 ```json
 {
   "query": "Who is the protagonist?",
-  "storyId": "optional-uuid",
+  "storyId": "required-story-uuid",
   "currentChapter": 5
 }
 ```
