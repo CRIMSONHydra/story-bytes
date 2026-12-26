@@ -8,6 +8,7 @@ from typing import Optional
 from google.genai import errors
 
 from ingestion.load_to_db import parse_args, run_load
+from ingestion.tests.conftest import _MIGRATIONS, up_sql
 from ingestion.tests.helpers import PNG
 
 
@@ -84,3 +85,10 @@ def value(conn, sql: str, *params):
 
 def chapters_of(conn, story_id: str) -> list:
     return rows(conn, "SELECT chapter_order, title FROM chapters WHERE story_id = %s ORDER BY 1", story_id)
+
+
+def backfill_origin(conn) -> None:
+    """Re-run migration 011, as an upgrade does over rows written before origin marking."""
+    migration = next(_MIGRATIONS.glob("1700000000011_*.sql"))
+    with conn, conn.cursor() as cur:
+        cur.execute(up_sql(migration))

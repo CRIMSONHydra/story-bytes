@@ -5,7 +5,7 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from google.genai import errors, types as genai_types
 from psycopg2 import Binary
@@ -53,6 +53,20 @@ def guess_media_type(path: Path) -> str:
     return MEDIA_TYPES.get(path.suffix.lower(), "image/jpeg")
 
 
+def _inside(json_dir: Path, source: Path) -> bool:
+    return source.is_relative_to(json_dir.resolve()) and source.is_file()
+
+
+def missing_images(json_dir: Path, chapters: list) -> List[str]:
+    """`src` of every image block that should be storable (supported type) but has no file."""
+    missing = []
+    for block in (b for c in chapters for b in c.get("content", []) if b.get("type") == "image"):
+        src = block.get("src")
+        if src and Path(src).suffix.lower() in MEDIA_TYPES and not _inside(json_dir, (json_dir / src).resolve()):
+            missing.append(src)
+    return missing
+
+
 def store_image(json_dir: Path, src: Optional[str], target_dir: Path) -> Optional[StoredImage]:
     """Copy one extracted image into the story's store. None (and a warning) if it cannot be stored."""
     if not src:
@@ -63,7 +77,7 @@ def store_image(json_dir: Path, src: Optional[str], target_dir: Path) -> Optiona
     if suffix not in MEDIA_TYPES:
         logging.warning("Skipping image with unsupported type: %s", src)
         return None
-    if not source.is_relative_to(json_dir.resolve()) or not source.is_file():
+    if not _inside(json_dir, source):
         logging.warning("Skipping missing or out-of-tree image: %s", src)
         return None
     data = source.read_bytes()

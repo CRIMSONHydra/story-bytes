@@ -80,6 +80,34 @@ describe('runIngestPipeline', () => {
     expect(completed?.message).toBe('3 of 9 text blocks have no embedding');
   });
 
+  it('records a partial event with the counts when blocks are left without embeddings', async () => {
+    vi.mocked(recordJobEvent).mockClear();
+    vi.mocked(runPythonJson)
+      .mockReset()
+      .mockResolvedValueOnce({ result: null, events: [], stderrTail: '' })
+      .mockResolvedValueOnce({
+        result: { event: 'result', story_id: 's-1', partial: true, embedded: 100, text_blocks: 150 },
+        events: [], stderrTail: '',
+      });
+
+    await runIngestPipeline('j6', data);
+
+    const events = vi.mocked(recordJobEvent).mock.calls.map((c) => c[1]);
+    expect(events.find((e) => e.event === 'partial')?.payload).toEqual({ embedded: 100, textBlocks: 150 });
+    expect(events.some((e) => e.event === 'completed')).toBe(true);
+  });
+
+  it('records no partial event for a complete load', async () => {
+    vi.mocked(recordJobEvent).mockClear();
+    vi.mocked(runPythonJson)
+      .mockReset()
+      .mockResolvedValue({ result: { event: 'result', story_id: 's-1', partial: false }, events: [], stderrTail: '' });
+
+    await runIngestPipeline('j7', data);
+
+    expect(vi.mocked(recordJobEvent).mock.calls.map((c) => c[1].event)).not.toContain('partial');
+  });
+
   it('rejects unsupported file types and marks the job failed', async () => {
     await expect(runIngestPipeline('j2', { ...data, ext: '.xyz' })).rejects.toThrow(/Unsupported/);
     expect(setIngestStatus).toHaveBeenCalledWith('j2', 'failed', expect.objectContaining({ error: expect.any(String) }));

@@ -11,10 +11,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from psycopg2.extras import Json
 
 from ingestion.jsonl import emit_event
-from ingestion.loader.assets import StoredImage, anchor_assets, store_image, upsert_asset
+from ingestion.loader.assets import (
+    StoredImage, anchor_assets, missing_images, store_image, upsert_asset,
+)
 
-# Where a chapter came from: 'file' chapters follow their source file; 'append' chapters were added
-# to a story afterwards and a re-ingest of the original file must never remove them.
+# Where a chapter came from: 'file' chapters follow their source file. Anything else ('append', added
+# to the story afterwards) is protected: a diff re-ingest never overwrites or removes it.
 ORIGIN_FILE = "file"
 ORIGIN_APPEND = "append"
 
@@ -157,23 +159,27 @@ def _existing_chapters(cursor, story_id: str) -> Dict[int, Tuple[str, Optional[s
     return {r[0]: (r[1], r[2], r[3]) for r in cursor.fetchall()}
 
 
-def _check_orders(chapters: List[Dict[str, Any]]) -> None:
+def validate_input(json_dir: Path, chapters: List[Dict[str, Any]]) -> None:
+    """Reject input that would destroy data. Call before anything is written."""
     orders = [c.get("order") for c in chapters]
     if not orders or any(not isinstance(o, int) for o in orders) or len(set(orders)) != len(orders):
         raise LoadError("The JSON needs at least one chapter and a unique integer order for each")
+    missing = missing_images(json_dir, chapters)
+    if missing:
+        raise LoadError(f"{len(missing)} image file(s) named by the JSON are missing, e.g. "
+                        f"{', '.join(missing[:3])}. Re-run the extractor; nothing was changed.")
 
 
 def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: ImageSources,
-                  mode: str) -> Dict[str, int]:
+                  mode: str) -> Dict[str, Any]:
     """Make the story's chapters match the file, committing chapter by chapter."""
-    _check_orders(chapters)
     with conn, conn.cursor() as cur:
         existing = _existing_chapters(cur, story_id)
     new_orders = {c["order"] for c in chapters}
     if mode == "diff":
-        clashes = sorted(o for o, row in existing.items() if row[2] == ORIGIN_APPEND and o in new_orders)
+        clashes = sorted(o for o, row in existing.items() if row[2] != ORIGIN_FILE and o in new_orders)
         if clashes:
-            raise LoadError(f"This file would overwrite appended chapter(s) at order {clashes}; "
+            raise LoadError(f"This file would overwrite appended (protected) chapter(s) at order {clashes}; "
                             "delete or reorder them, or use --mode replace")
 
     counts = {"written": 0, "skipped": 0, "removed": 0}
@@ -200,28 +206,31 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
         emit_event("progress", stage="chapter", title=chapter.get("title"), index=index + 1,
                    total=total, action=action)
 
-    counts["removed"] = _remove_stale(conn, story_id, existing, new_orders, mode)
+    counts["removed"], counts["kept"] = _remove_stale(conn, story_id, existing, new_orders, mode)
     return counts
 
 
-def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set, mode: str) -> int:
-    """Delete chapters the file no longer has. diff only removes chapters known to come from a file."""
-    if mode == "append":
-        return 0
+def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
+                  mode: str) -> Tuple[int, List[int]]:
+    """Delete chapters the file no longer has; diff only removes 'file' chapters.
+    Returns (number removed, orders kept although the file does not contain them)."""
     gone = [o for o in sorted(existing) if o not in new_orders]
-    removable = gone if mode == "replace" else [o for o in gone if existing[o][2] == ORIGIN_FILE]
-    if len(removable) < len(gone):
-        logging.warning("Keeping chapters not in this file (appended or of unknown origin): %s",
-                        [o for o in gone if o not in removable])
+    if mode == "replace":
+        removable = gone
+    else:
+        removable = [o for o in gone if mode == "diff" and existing[o][2] == ORIGIN_FILE]
+    kept = [o for o in gone if o not in removable]
+    if kept:
+        logging.warning("Keeping chapters not in this file, at order %s", kept)
     with conn, conn.cursor() as cur:
         for order in removable:
             cur.execute("DELETE FROM chapters WHERE chapter_id = %s", (existing[order][0],))
             _invalidate(cur, story_id, order)
         anchor_assets(cur, story_id)
-    return len(removable)
+    return len(removable), kept
 
 
-def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSources) -> Dict[str, int]:
+def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSources) -> Dict[str, Any]:
     """Add one chapter after the story's last one. Re-running with the same chapter adds nothing."""
     rows, stored = plan_blocks(chapter, images)
     with conn, conn.cursor() as cur:
@@ -232,7 +241,7 @@ def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSo
         duplicate = cur.fetchone()
         if duplicate:
             logging.info("Chapter already present at order %s", duplicate[0])
-            return {"written": 0, "skipped": 1, "removed": 0}
+            return {"written": 0, "skipped": 1, "removed": 0, "kept": []}
         cur.execute("SELECT COALESCE(MAX(chapter_order), 0) + 1 FROM chapters WHERE story_id = %s",
                     (story_id,))
         order = cur.fetchone()[0]
@@ -244,4 +253,4 @@ def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSo
         cur.execute("UPDATE stories SET updated_at = NOW() WHERE story_id = %s", (story_id,))
     emit_event("progress", stage="chapter", title=chapter.get("title"), index=1, total=1,
                action="write", order=order)
-    return {"written": 1, "skipped": 0, "removed": 0}
+    return {"written": 1, "skipped": 0, "removed": 0, "kept": []}

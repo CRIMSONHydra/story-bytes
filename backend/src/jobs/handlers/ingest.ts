@@ -55,6 +55,10 @@ export const runIngestPipeline = async (jobId: string, data: IngestJobData): Pro
     await setIngestStatus(jobId, 'completed', { storyId: storyId ?? undefined });
     // The loader explains here when some blocks were saved without embeddings.
     const warning = typeof load.result?.message === 'string' ? load.result.message : null;
+    if (load.result?.partial === true) {
+      const { embedded, text_blocks: textBlocks } = load.result;
+      await ev('partial', 'load', warning ?? 'Some text blocks have no embedding', { embedded, textBlocks });
+    }
     await ev('completed', 'load',
       warning ?? (storyId ? 'Loaded; enrichment queued' : 'Loaded (no story_id returned)'),
       storyId ? { storyId } : undefined);

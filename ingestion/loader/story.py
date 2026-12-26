@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 HASH_PREFIX = "sha256:"
+# Shorter texts (title pages, notices) are too easily identical between different works.
+MIN_EVIDENCE_CHARS = 500
 
 
 @dataclass
@@ -52,18 +54,25 @@ def compute_series_title(title: str) -> str:
 
 
 def _shares_chapter_text(cursor, story_id: str, data: Dict[str, Any]) -> bool:
-    texts = [c["text"] for c in data.get("chapters", []) if (c.get("text") or "").strip()]
+    """True if a substantial story chapter (not front matter) is word for word in both."""
+    texts = [c["text"] for c in data.get("chapters", [])
+             if not c.get("is_front_matter") and len((c.get("text") or "").strip()) >= MIN_EVIDENCE_CHARS]
     if not texts:
         return False
     cursor.execute(
-        "SELECT 1 FROM chapters WHERE story_id = %s AND aggregated_text = ANY(%s) LIMIT 1",
+        """SELECT 1 FROM chapters
+           WHERE story_id = %s AND NOT is_front_matter AND aggregated_text = ANY(%s) LIMIT 1""",
         (story_id, texts),
     )
     return cursor.fetchone() is not None
 
 
 def _find_legacy_story(cursor, data: Dict[str, Any], source_stem: str) -> Optional[str]:
-    """A pre-hash row under the extractor's identifier, if it is demonstrably the same work."""
+    """A pre-hash row under the extractor's identifier, if it is demonstrably the same work.
+
+    Shared chapter text is always required: publishers and tools reuse identifiers and titles. A real
+    embedded identifier (not just the file name) must also carry the same title.
+    """
     identifier = data.get("identifier")
     if not identifier or str(identifier).startswith(HASH_PREFIX):
         return None
@@ -72,11 +81,8 @@ def _find_legacy_story(cursor, data: Dict[str, Any], source_stem: str) -> Option
     if not row:
         return None
     story_id, title = row
-    # An identifier that is just the file name says nothing about the contents: require shared text.
-    if identifier == source_stem:
-        same = _shares_chapter_text(cursor, story_id, data)
-    else:
-        same = title == data.get("title")
+    same = ((identifier == source_stem or title == data.get("title"))
+            and _shares_chapter_text(cursor, story_id, data))
     if not same:
         logging.warning("A story with identifier %r exists but looks like a different work; "
                         "loading this file as a new story", identifier)

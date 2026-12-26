@@ -27,7 +27,7 @@ from ingestion import db  # noqa: E402
 from ingestion.jsonl import emit_event  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir, tag_assets  # noqa: E402
 from ingestion.loader.chapters import (  # noqa: E402
-    ImageSources, LoadError, append_chapter, sync_chapters,
+    ImageSources, LoadError, append_chapter, sync_chapters, validate_input,
 )
 from ingestion.loader.embed import block_coverage, embed_assets, embed_blocks  # noqa: E402
 from ingestion.loader.story import (  # noqa: E402
@@ -45,6 +45,7 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
     chapters = data.get("chapters", [])
     data_dir = resolve_data_dir(args.data_dir)
     json_dir = args.input.resolve().parent
+    validate_input(json_dir, chapters)
 
     if args.append_to_story:
         if len(chapters) != 1:
@@ -104,14 +105,15 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
         chapters=len(chapters), blocks=total_blocks,
         mode="append-to-story" if args.append_to_story else args.mode,
         chapters_written=counts["written"], chapters_skipped=counts["skipped"],
-        chapters_removed=counts["removed"], images_stored=images.stored,
+        chapters_removed=counts["removed"], chapters_kept=counts["kept"], images_stored=images.stored,
         images_skipped=images.skipped, text_blocks=text_blocks, embedded=embedded,
+        partial=embedded < text_blocks,
     )
-    if embedded < text_blocks:
+    if result["partial"]:
         reason = ("Gemini rate limit reached" if rate_limited
                   else "no GEMINI_API_KEY" if not client else "some blocks failed to embed")
         result["message"] = (f"{text_blocks - embedded} of {text_blocks} text blocks have no embedding "
-                             f"({reason}). Content is saved; load the same file again to finish.")
+                             f"({reason}). Content is saved; upload or load the same file again to finish.")
         logging.warning(result["message"])
     return result
 

@@ -1,4 +1,4 @@
-"""The loader against a real, migrated Postgres (set TEST_DATABASE_URL)."""
+"""The loader against a real, migrated Postgres (set TEST_DATABASE_URL). See also test_loader_legacy."""
 
 import psycopg2
 import pytest
@@ -102,52 +102,6 @@ class TestIdentity:
         assert rows(pg, query, story) == [(5, "The Saga")]
         load(pg, book, tmp_path)  # a hint never overrides what is already there
         assert rows(pg, query, story) == [(5, "The Saga")]
-
-
-class TestPreChunkingStory:
-    """Review Focus 1: a legacy row is adopted, re-chunked, and ends with one vector per block."""
-
-    def _legacy(self, pg, body, content_hash):
-        with pg, pg.cursor() as cur:
-            cur.execute("INSERT INTO stories (external_id, title, epub_path) "
-                        "VALUES ('chapter1', 'chapter1', 'dataset/old.epub') RETURNING story_id")
-            story = cur.fetchone()[0]
-            cur.execute("INSERT INTO chapters (story_id, chapter_order, title, aggregated_text, content_hash) "
-                        "VALUES (%s, 0, 'Chapter 0', %s, %s) RETURNING chapter_id",
-                        (story, body, content_hash))
-            chapter_id = cur.fetchone()[0]
-            cur.execute("INSERT INTO chapter_blocks (chapter_id, block_index, block_type, text_content) "
-                        "VALUES (%s, 0, 'text', %s) RETURNING block_id", (chapter_id, body))
-            cur.execute("INSERT INTO block_embeddings (block_id, model, dimensions, vector) "
-                        "VALUES (%s, %s, 1536, %s)",
-                        (cur.fetchone()[0], gemini.EMBEDDING_MODEL + "/1536", str([0.1] * 1536)))
-        return str(story)
-
-    @pytest.mark.parametrize("stored_hash", [None, "matching"])
-    def test_rechunked_with_exactly_one_vector_per_block(self, pg, tmp_path, stored_hash):
-        body = "\n\n".join(f"Paragraph {i} " + "word " * 80 for i in range(12))
-        chap = chapter(0, text(body))
-        if stored_hash:  # an unchanged hash must not hide over-long blocks
-            from ingestion.loader.chapters import chapter_content_hash
-            stored_hash = chapter_content_hash(chap)
-        legacy = self._legacy(pg, body, stored_hash)
-
-        result = load(pg, Book(tmp_path, "a", body, [chap]), tmp_path, client=FakeGemini())
-
-        assert result["story_id"] == legacy
-        blocks = value(pg, "SELECT COUNT(*) FROM chapter_blocks WHERE block_type = 'text'")
-        assert blocks > 1
-        assert result["text_blocks"] == result["embedded"] == blocks
-        assert value(pg, "SELECT COUNT(*) FROM block_embeddings") == blocks
-        assert value(pg, "SELECT COUNT(DISTINCT block_id) FROM block_embeddings") == blocks
-        assert value(pg, "SELECT MAX(length(text_content)) FROM chapter_blocks") <= 1600
-        assert value(pg, "SELECT epub_path FROM stories") == "dataset/old.epub"
-
-    def test_a_different_file_with_the_same_stem_does_not_touch_it(self, pg, tmp_path):
-        legacy = self._legacy(pg, PROSE, None)
-        result = load(pg, Book(tmp_path, "a", "new", [chapter(0, text(LATER))]), tmp_path)
-        assert result["story_id"] != legacy
-        assert value(pg, "SELECT aggregated_text FROM chapters WHERE story_id = %s", legacy) == PROSE
 
 
 class TestImages:
@@ -286,13 +240,14 @@ class TestEmbeddingResume:
         limited = FakeGemini(fail_with=429, succeed_first=1)
         result = load(pg, book, tmp_path, client=limited)
         assert (result["embedded"], result["text_blocks"]) == (100, 150)
-        assert "rate limit" in result["message"]
+        assert "rate limit" in result["message"] and result["partial"] is True
         assert limited.calls == 1 + gemini.MAX_ATTEMPTS  # one good batch, one batch's retries
 
         healthy = FakeGemini()
         resumed = load(pg, book, tmp_path, client=healthy)
         assert resumed["embedded"] == resumed["text_blocks"] == 150
         assert len(healthy.embedded) == 50 and "message" not in resumed
+        assert resumed["partial"] is False
 
     def test_other_errors_fall_back_to_single_blocks(self, pg, tmp_path):
         client = FakeGemini(fail_with=400, succeed_first=0)
