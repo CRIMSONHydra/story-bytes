@@ -13,9 +13,8 @@ import {
   deleteChapterWithCount,
   reorderChapters,
 } from '../services/chapters';
-import { appendChapter, estimateAppendCost } from '../services/chapterAppend';
-import { enqueueEmbedChapter } from '../jobs/queue';
-import { setIngestStatus } from '../jobs/progress';
+import { estimateAppendCost } from '../services/chapterAppend';
+import { appendAndQueue } from '../services/appendSubmit';
 
 const uuidSchema = z.string().uuid();
 const parseId = (v: unknown): string => {
@@ -73,22 +72,9 @@ export const handleAppendChapter = asyncHandler(async (req: Request, res: Respon
   const parsed = appendSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
   const { title, text, isFrontMatter } = parsed.data;
-  const appended = await appendChapter(storyId, title, text, isFrontMatter ?? false);
+  const appended = await appendAndQueue(storyId, title, text, isFrontMatter ?? false);
   if (!appended) throw notFound('Story not found');
-
-  const { needsEmbedding, ...result } = appended;
-  if (needsEmbedding) {
-    try {
-      await enqueueEmbedChapter(result.jobId, { storyId, chapterId: result.chapterId });
-    } catch (error) {
-      // Marking the job dead lets a retry of this request queue a new one.
-      await setIngestStatus(result.jobId, 'failed', { error: 'Could not queue embedding' });
-      throw error;
-    }
-  } else {
-    await setIngestStatus(result.jobId, 'completed');
-  }
-  res.status(202).json(result);
+  res.status(202).json(appended);
 });
 
 export const handleEstimateAppend = asyncHandler(async (req: Request, res: Response) => {

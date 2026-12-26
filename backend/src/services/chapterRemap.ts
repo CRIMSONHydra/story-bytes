@@ -128,13 +128,14 @@ const remapUnlocks = async (client: PoolClient, storyId: string): Promise<void> 
      WHERE k.story_id = $1 AND k.max_chapter_order IS NOT NULL`,
     [storyId],
   );
-  // Progress becomes the longest run from the start made only of chapters already read.
+  // Progress becomes the longest run from the start made only of chapters already read, floored at
+  // -1 ("nothing", as in spoilerScope: 0 is a real chapter) and never above the stored value.
   // Task 15: apply the same translation to current_chapter_order.
   await client.query(
     `UPDATE reading_progress p
-     SET last_chapter_order = GREATEST(0, COALESCE(
+     SET last_chapter_order = LEAST(p.last_chapter_order, GREATEST(-1, COALESCE(
        (SELECT MIN(m.new_order) - 1 FROM chapter_remap m WHERE m.old_order > p.last_chapter_order),
-       (SELECT MAX(m.new_order) FROM chapter_remap m)))
+       (SELECT MAX(m.new_order) FROM chapter_remap m))))
      WHERE p.story_id = $1`,
     [storyId],
   );
@@ -192,7 +193,7 @@ const DELETE_CHAPTER_ROWS = [
 /** Deleting the last chapter frees its number for the next append, which nobody has read yet. */
 const relockTail = async (client: PoolClient, storyId: string, order: number): Promise<void> => {
   const { rows } = await client.query<{ last: number }>(
-    'SELECT COALESCE(MAX(chapter_order), 0) AS last FROM chapters WHERE story_id = $1',
+    'SELECT COALESCE(MAX(chapter_order), -1) AS last FROM chapters WHERE story_id = $1',
     [storyId],
   );
   const last = rows[0].last;

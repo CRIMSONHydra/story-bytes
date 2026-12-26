@@ -11,7 +11,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { insertRow } from './inserts';
 import { setupIntegrationDb, teardownIntegrationDb } from './setup';
 
-vi.mock('../services/llm', () => import('./llmMock.js'));
+vi.mock('../services/llm', async () => {
+  const mock = await import('./llmMock.js');
+  return { ...mock, generateEmbedding: vi.fn(mock.generateEmbedding) };
+});
 vi.mock('../services/generator', () => ({ generateImage: vi.fn() }));
 vi.mock('../jobs/queue', () => ({
   enqueueEmbedChapter: vi.fn().mockResolvedValue(undefined),
@@ -32,6 +35,7 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
   let app: Express;
   let queue: typeof import('../jobs/queue');
   let embed: typeof import('../jobs/handlers/embedChapter');
+  let llm: typeof import('../services/llm');
   let storyId: string;
   /** chapters[n] is the chapter that starts at order n (1..6). */
   let chapters: string[];
@@ -43,6 +47,7 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
     ({ pool } = await setupIntegrationDb());
     queue = await import('../jobs/queue.js');
     embed = await import('../jobs/handlers/embedChapter.js');
+    llm = await import('../services/llm.js');
     const { createApp } = await import('../app.js');
     app = createApp();
   });
@@ -242,6 +247,48 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
     });
   });
 
+  describe('reorder progress floor (numbering from 0)', () => {
+    /** Chapters 0..3, ids[n] being the chapter that starts at number n. */
+    let ids: string[];
+    beforeEach(async () => {
+      await pool.query('UPDATE chapters SET chapter_order = chapter_order - 1 WHERE story_id = $1', [storyId]);
+      await pool.query('DELETE FROM chapters WHERE story_id = $1 AND chapter_order > 3', [storyId]);
+      ids = chapters.slice(1, 5);
+    });
+    const lastToFront = () => request(app).post(`/api/stories/${storyId}/chapters/reorder`)
+      .send({ order: [ids[3], ids[0], ids[1], ids[2]] }).expect(200);
+    const progress = () => numbers('SELECT last_chapter_order AS n FROM reading_progress WHERE story_id = $1');
+
+    it.each([
+      [0, -1], // only the old opening was read, and an unread chapter now precedes it
+      [-1, -1],
+      [3, 3],
+    ])('progress %i becomes %i when the last chapter moves to the front', async (before, after) => {
+      await setProgress(before);
+      await lastToFront();
+      expect(await progress()).toEqual([after]);
+    });
+
+    it('serves the floored value from the progress endpoint', async () => {
+      await setProgress(0);
+      await lastToFront();
+      const res = await request(app).get(`/api/stories/${storyId}/progress`).expect(200);
+      expect(res.body.lastChapterOrder).toBe(-1);
+    });
+
+    it('never raises a stored -1, even where the first chapter is numbered 1', async () => {
+      // Highest first, so renumbering 0..3 to 1..4 never collides.
+      for (const order of [3, 2, 1, 0]) {
+        await pool.query(
+          'UPDATE chapters SET chapter_order = $2 + 1 WHERE story_id = $1 AND chapter_order = $2', [storyId, order],
+        );
+      }
+      await setProgress(-1);
+      await lastToFront();
+      expect(await progress()).toEqual([-1]);
+    });
+  });
+
   describe('delete', () => {
     it('removes what the chapter contributed and keeps what later chapters re-established', async () => {
       await seedDerived();
@@ -342,6 +389,22 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       vi.mocked(queue.enqueueEmbedChapter).mockClear();
       expect((await append().expect(202)).body.jobId).toBe(body.jobId);
       expect(queue.enqueueEmbedChapter).not.toHaveBeenCalled();
+    });
+
+    it('a failed embedding job is replaced on retry and the new one embeds', async () => {
+      const first = await append().expect(202);
+      const data = vi.mocked(queue.enqueueEmbedChapter).mock.calls[0][1];
+      vi.mocked(llm.generateEmbedding).mockRejectedValueOnce(new Error('embedding API down'));
+
+      await expect(embed.runEmbedChapter(first.body.jobId, data)).rejects.toThrow('embedding API down');
+      expect((await request(app).get(`/api/jobs/${first.body.jobId}`)).body.job.status).toBe('failed');
+
+      const second = await append().expect(202);
+      expect(second.body.chapterId).toBe(first.body.chapterId);
+      expect(second.body.jobId).not.toBe(first.body.jobId);
+      await embed.runEmbedChapter(second.body.jobId, data);
+      expect(await vectors()).toEqual([1]);
+      expect((await request(app).get(`/api/jobs/${second.body.jobId}`)).body.job.status).toBe('completed');
     });
 
     it('a retry after a failed enqueue gets a fresh job for the same chapter', async () => {
