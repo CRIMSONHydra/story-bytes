@@ -52,7 +52,8 @@ story-bytes/
 - **Database:** PostgreSQL 18+ on port 5433, with pgvector 0.8+ (HNSW cosine similarity); Docker/CI run
   `pgvector/pgvector:1.0.0-pg19` (the local dev cluster is upgraded separately)
 - **LLM:** Google Gemini via @google/genai 3.x SDK — `gemini-3.8-flash` (main), `gemini-3.5-flash-lite`
-  (lite, minimal thinking), `gemini-nano-banana-3` (image generation). Model IDs centralized in
+  (lite, minimal thinking), `gemini-nano-banana-3` (image generation). Graph extraction: `gemini-4-helium`,
+  chosen from `docs/model-trial-2026-12.md` (`GEMINI_GRAPH_MODEL`; unpriced in usage reports). Model IDs centralized in
   `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`
   (results: `docs/model-trial-2026-12.md`).
@@ -167,7 +168,7 @@ GOOGLE_CX=...
 
 Optional (M1): `ADMIN_TOKEN` (when set, `/api/admin/*` requires `Authorization: Bearer <token>`;
 unset ⇒ open with a boot warning), `LOG_LEVEL` (pino level, default `info`), `NODE_ENV`. Model
-overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_EMBEDDING_MODEL` /
+overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `GEMINI_EMBEDDING_MODEL` /
 `GEMINI_EMBEDDING_DIMS` / `EMBEDDING_MODEL_TAG` / `GEMINI_JUDGE_MODEL` (see `.env.example`).
 
 ## API Conventions (M1)
@@ -193,6 +194,8 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_EMBEDDING_MODEL` 
   → 202 + `jobId`; poll `GET /api/jobs/:jobId`. Workers are serial (localConcurrency 1) since
   ingest/enrich mutate the same story. Python scripts speak the M3 JSONL stdout contract to the
   `pythonRunner`. The queue starts at boot and drains on shutdown.
+- **Ingestion Gemini calls:** go through `ingestion/gemini.py` (429/5xx retry, one `Content` per embedded
+  text, usage rows on its own autocommit connection). Never call the SDK directly from a script.
 - **Cost (M6):** every Gemini call records raw token counts via `services/usage.ts`
   (fire-and-forget); dollars are computed at read time from `services/pricing.ts`. Never block a
   request on usage writes. `GET /api/admin/usage` reports it.

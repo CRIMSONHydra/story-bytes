@@ -20,15 +20,16 @@ from typing import Any, Dict, List, Optional
 
 import psycopg2
 from google import genai
-from google.genai import types as genai_types
 from dotenv import load_dotenv
 
 # Allow running both as a module (uv run -m) and as a bare script.
 try:
     from . import prompts, writer
+    from ..gemini import generate_json
 except ImportError:  # pragma: no cover - script execution fallback
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from graph import prompts, writer  # type: ignore
+    from gemini import generate_json  # type: ignore
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -57,32 +58,6 @@ def is_front_matter(title: Optional[str]) -> bool:
     return any(p in t for p in FRONT_MATTER_PATTERNS)
 
 
-def _parse_json(text: str) -> Optional[dict]:
-    t = (text or "").strip()
-    if t.startswith("```"):
-        t = t.split("\n", 1)[1] if "\n" in t else t[3:]
-        if t.endswith("```"):
-            t = t[:-3]
-    try:
-        return json.loads(t.strip())
-    except (json.JSONDecodeError, ValueError):
-        return None
-
-
-def _retry(fn, description: str, max_retries: int = 3, base_delay: float = 5.0):
-    for attempt in range(max_retries + 1):
-        try:
-            return fn()
-        except Exception as e:  # noqa: BLE001
-            err = str(e).lower()
-            is_rate = any(k in err for k in ("429", "resource", "quota", "rate"))
-            if attempt == max_retries or not is_rate:
-                raise
-            delay = base_delay * (3 ** attempt)
-            logging.warning(f"Rate limited during {description}; waiting {delay:.0f}s (attempt {attempt+1})")
-            time.sleep(delay)
-
-
 def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> str:
     """A compact list of already-known entities to seed the chapter prompt.
 
@@ -109,21 +84,13 @@ def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> 
     return "\n".join(lines)
 
 
-def extract_chapter(client: genai.Client, title: str, order: int, digest: str, text: str) -> Optional[Dict[str, Any]]:
+def extract_chapter(client: genai.Client, title: str, order: int, digest: str, text: str,
+                    story_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     prompt = prompts.build_graph_prompt(title, order, digest, text[:MAX_CHUNK_CHARS])
-
-    def _call():
-        return client.models.generate_content(
-            model=prompts.GRAPH_MODEL,
-            contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-            config=genai_types.GenerateContentConfig(
-                system_instruction=prompts.GRAPH_SYSTEM,
-                response_mime_type="application/json",
-            ),
-        )
-
-    response = _retry(_call, f"graph extraction ch{order}")
-    return _parse_json(response.text or "")
+    return generate_json(
+        client, prompts.GRAPH_MODEL, prompt, tier="main", story_id=story_id, context="graph-extract",
+        system_instruction=prompts.GRAPH_SYSTEM,
+    )
 
 
 def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any]) -> Dict[str, int]:
@@ -233,7 +200,7 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
                     continue
                 digest = build_digest(cur, story_id, order)
             try:
-                data = extract_chapter(client, title or f"Chapter {order}", order, digest, text)
+                data = extract_chapter(client, title or f"Chapter {order}", order, digest, text, story_id)
                 if data is None:
                     raise ValueError("unparseable extraction output")
                 with conn.cursor() as cur:

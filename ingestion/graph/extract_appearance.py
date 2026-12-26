@@ -20,10 +20,10 @@ from typing import List, Optional, Tuple
 
 import psycopg2
 from google import genai
-from google.genai import types as genai_types
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from ingestion.gemini import generate_text  # noqa: E402
 from ingestion.models import GRAPH_MODEL  # noqa: E402
 
 load_dotenv()
@@ -87,11 +87,10 @@ def extract_for_story(conn, client, story_id: str, max_chapter: int) -> dict:
         context = f"Character: {name}\nFirst appears: chapter {first_ch}\nDescription: {description}\n"
         context += "Quotes:\n" + "\n".join(f"[ch {c}] {q}" for c, q in quotes) if quotes else ""
         try:
-            resp = client.models.generate_content(
-                model=GRAPH_MODEL, contents=_PROMPT + "\n\n" + context,
-                config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
-            )
-            facts = parse_appearance_facts(resp.text or "", max_chapter)
+            raw = generate_text(
+                client, GRAPH_MODEL, _PROMPT + "\n\n" + context, tier="main", story_id=story_id,
+                context="graph-appearance", json_mode=True)
+            facts = parse_appearance_facts(raw, max_chapter)
         except Exception as e:  # noqa: BLE001
             logging.warning(f"Appearance extraction failed for {name}: {e}")
             facts = []

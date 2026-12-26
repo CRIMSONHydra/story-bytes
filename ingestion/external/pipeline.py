@@ -20,13 +20,13 @@ from typing import List, Optional, Tuple
 
 import psycopg2
 from google import genai
-from google.genai import types as genai_types
 from dotenv import load_dotenv
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # project root (for ingestion.*)
+from ingestion.gemini import embed_documents  # noqa: E402
 from ingestion.load_to_db import split_into_chunks  # noqa: E402
 from ingestion.models import (  # noqa: E402
-    EMBEDDING_MODEL, EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, GUARD_MODEL, embedding_input,
+    EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, GUARD_MODEL,
 )
 from ingestion.external.classify import classify_chunk  # noqa: E402
 
@@ -79,16 +79,13 @@ def run_pipeline(conn, client, story_id: str, text: str, source_url: Optional[st
             if cur.fetchone():
                 continue  # dedup
 
-            max_chapter = classify_chunk(client, GUARD_MODEL, body, chapters)
+            max_chapter = classify_chunk(client, GUARD_MODEL, body, chapters, story_id)
             if max_chapter is None:
                 denied += 1  # DEFAULT-DENY: not stored, not embedded
                 continue
 
-            resp = client.models.embed_content(
-                model=EMBEDDING_MODEL, contents=[embedding_input(body, "document")],
-                config=genai_types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIMENSIONS),
-            )
-            vector = "[" + ",".join(str(v) for v in resp.embeddings[0].values) + "]"
+            embedding = embed_documents(client, [body], story_id=story_id, context="embed-documents")[0]
+            vector = "[" + ",".join(str(v) for v in embedding) + "]"
 
             cur.execute(
                 """INSERT INTO external_knowledge

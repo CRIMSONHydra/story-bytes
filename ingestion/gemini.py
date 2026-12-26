@@ -1,0 +1,172 @@
+"""Shared Gemini helpers for the ingestion scripts: retry, parsing, and usage accounting.
+
+Every Gemini call in `ingestion/` goes through this module. The SDK does not retry by default, so
+rate limits (429) and server errors (5xx) are retried here, and each successful call records its raw
+token counts in `llm_usage` (mirrors backend/src/services/usage.ts).
+"""
+
+import json
+import logging
+import math
+import os
+import random
+import time
+from typing import Any, Callable, List, Literal, Optional, TypeVar
+
+import psycopg2
+from dotenv import load_dotenv
+from google.genai import errors, types as genai_types
+
+# Dual import: package run mode (pytest / `python -m`) and standalone CLI.
+try:
+    from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, embedding_input, thinking_config
+except ImportError:  # pragma: no cover - standalone CLI
+    from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, embedding_input, thinking_config
+
+load_dotenv()
+
+MAX_ATTEMPTS = 5
+BASE_DELAY = 2.0
+
+Tier = Literal["main", "lite"]
+Sleep = Optional[Callable[[float], None]]
+T = TypeVar("T")
+
+_usage_conn = None
+
+
+class EmbeddingCountMismatch(RuntimeError):
+    """The API returned a different number of vectors than texts sent."""
+
+
+def _is_retryable(error: errors.APIError) -> bool:
+    return error.code == 429 or 500 <= error.code < 600
+
+
+def with_retry(fn: Callable[[], T], description: str, *, sleep: Sleep = None) -> T:
+    """Call fn(), retrying 429/5xx with full-jitter exponential backoff."""
+    for attempt in range(MAX_ATTEMPTS - 1):
+        try:
+            return fn()
+        except errors.APIError as e:
+            if not _is_retryable(e):
+                raise
+            delay = random.uniform(0, BASE_DELAY * 2**attempt)
+            logging.warning(f"Gemini {e.code} during {description}; retrying in {delay:.1f}s "
+                            f"(attempt {attempt + 1}/{MAX_ATTEMPTS})")
+            (sleep or time.sleep)(delay)
+    return fn()
+
+
+def parse_json(text: Optional[str]) -> Any:
+    """Parse model output as JSON, tolerating markdown fences. Returns None if unparseable."""
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[1] if "\n" in t else t[3:]
+    if t.endswith("```"):
+        t = t[:-3]
+    try:
+        return json.loads(t.strip())
+    except ValueError:
+        return None
+
+
+def _connect_usage():
+    conn = psycopg2.connect(
+        host=os.getenv("DB_HOST", "localhost"), port=os.getenv("DB_PORT", "5432"),
+        dbname=os.getenv("DB_NAME", "postgres"), user=os.getenv("DB_USER", "postgres"),
+        password=os.getenv("DB_PASSWORD", "postgres"),
+        # Accounting must never stall ingestion (e.g. on a lock held by the caller's transaction).
+        connect_timeout=5, options="-c lock_timeout=2000 -c statement_timeout=5000",
+    )
+    conn.autocommit = True
+    return conn
+
+
+def _insert_usage(row: tuple) -> None:
+    with _usage_conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO llm_usage (context, model, input_tokens, output_tokens, story_id)
+               VALUES (%s, %s, %s, %s, %s)""",
+            row,
+        )
+
+
+def record_usage(model: str, context: str, input_tokens: int, output_tokens: int,
+                 story_id: Optional[str]) -> None:
+    """Best-effort usage row on this module's own autocommit connection; never raises."""
+    global _usage_conn
+    row = (context, model, input_tokens, output_tokens, str(story_id) if story_id else None)
+    try:
+        if _usage_conn is None or _usage_conn.closed:
+            _usage_conn = _connect_usage()
+        try:
+            _insert_usage(row)
+        except psycopg2.errors.ForeignKeyViolation:
+            # A story still uncommitted in the caller's transaction is invisible here.
+            _insert_usage(row[:-1] + (None,))
+    except Exception as e:  # noqa: BLE001 - accounting must never fail ingestion
+        logging.warning(f"Could not record LLM usage ({context}): {e}")
+        _usage_conn = None
+
+
+def embed_documents(client, texts: List[str], *, story_id: Optional[str], context: str,
+                    sleep: Sleep = None) -> List[List[float]]:
+    """Embed DOCUMENT texts, one vector per text.
+
+    Each text must be its own Content: gemini-embedding-2 folds a list of strings into one Content
+    with many parts and returns a single aggregated vector.
+    """
+    if not texts:
+        return []
+    inputs = [embedding_input(t) for t in texts]
+    contents = [genai_types.Content(parts=[genai_types.Part(text=i)]) for i in inputs]
+    response = with_retry(
+        lambda: client.models.embed_content(
+            model=EMBEDDING_MODEL,
+            contents=contents,
+            config=genai_types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIMENSIONS),
+        ),
+        context, sleep=sleep,
+    )
+    # The Gemini API reports no token usage for embeddings; estimate ~chars/4 like the backend.
+    record_usage(EMBEDDING_MODEL, context, sum(math.ceil(len(i) / 4) for i in inputs), 0, story_id)
+    vectors = [e.values for e in response.embeddings or []]
+    if len(vectors) != len(texts):
+        raise EmbeddingCountMismatch(f"sent {len(texts)} texts, got {len(vectors)} vectors")
+    return vectors
+
+
+def generate_text(client, model: str, prompt: Any, *, tier: Tier, story_id: Optional[str], context: str,
+                  system_instruction: Optional[str] = None, json_mode: bool = False,
+                  schema: Any = None, sleep: Sleep = None) -> str:
+    """Generate text from a prompt string or `contents` list. `tier` picks the thinking level."""
+    config = genai_types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        response_mime_type="application/json" if json_mode or schema else None,
+        response_schema=schema,
+        thinking_config=thinking_config(tier),
+    )
+    response = with_retry(
+        lambda: client.models.generate_content(model=model, contents=prompt, config=config),
+        context, sleep=sleep,
+    )
+    usage = response.usage_metadata
+    record_usage(
+        model, context,
+        getattr(usage, "prompt_token_count", None) or 0,
+        # Thinking tokens are reported separately but billed as output.
+        (getattr(usage, "candidates_token_count", None) or 0)
+        + (getattr(usage, "thoughts_token_count", None) or 0),
+        story_id,
+    )
+    return response.text or ""
+
+
+def generate_json(client, model: str, prompt: Any, *, tier: Tier, story_id: Optional[str], context: str,
+                  system_instruction: Optional[str] = None, schema: Any = None, sleep: Sleep = None) -> Any:
+    """generate_text in JSON mode, parsed. Returns None if the output is not valid JSON."""
+    return parse_json(generate_text(
+        client, model, prompt, tier=tier, story_id=story_id, context=context,
+        system_instruction=system_instruction, json_mode=True, schema=schema, sleep=sleep,
+    ))

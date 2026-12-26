@@ -39,8 +39,10 @@ try:
     from .models import (  # ingestion.load_to_db
         EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_MODEL_TAG, IMAGE_MODEL,
     )
+    from .gemini import embed_documents, generate_json
 except ImportError:  # pragma: no cover - standalone CLI
     from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_MODEL_TAG, IMAGE_MODEL
+    from gemini import embed_documents, generate_json
 EMBEDDING_BATCH_SIZE = 100  # Gemini supports up to 100 per batch
 
 
@@ -157,17 +159,6 @@ def insert_story(cursor, story_data: Dict[str, Any], content_type: str = "novel"
     )
     return cursor.fetchone()[0]
 
-def generate_embeddings_batch(client: genai.Client, texts: List[str]) -> List[List[float]]:
-    """Embed a batch of DOCUMENT texts with gemini-embedding-2 (no task_type; the instruction is
-    in the input) at EMBEDDING_DIMENSIONS (MRL, auto-normalized)."""
-    response = client.models.embed_content(
-        model=EMBEDDING_MODEL,
-        contents=[f"text: {t}" for t in texts],
-        config=genai_types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIMENSIONS),
-    )
-    return [e.values for e in response.embeddings]
-
-
 def chapter_content_hash(chapter: Dict[str, Any]) -> str:
     """Stable content hash of a source chapter (M11). Any change to title/text/blocks changes it,
     so a re-ingest can skip unchanged chapters (no re-embed → $0). Chunking is deterministic, so
@@ -216,33 +207,28 @@ def tag_image_with_vision(
     client: genai.Client,
     image_data: bytes,
     media_type: str = "image/jpeg",
+    story_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Use Gemini vision to generate visual tags for an image."""
     try:
-        response = client.models.generate_content(
-            model=IMAGE_MODEL,
-            contents=[
+        tags = generate_json(
+            client,
+            IMAGE_MODEL,
+            [
                 genai_types.Content(
                     parts=[
-                        genai_types.Part(
-                            inline_data=genai_types.Blob(
-                                mime_type=media_type,
-                                data=image_data,
-                            )
-                        ),
+                        genai_types.Part(inline_data=genai_types.Blob(mime_type=media_type, data=image_data)),
                         genai_types.Part(text=IMAGE_TAG_PROMPT),
                     ]
                 )
             ],
+            tier="main",
+            story_id=story_id,
+            context="image-tag",
         )
-        text = response.text or ""
-        text = text.strip()
-        if text.startswith("```"):
-            text = text.split("\n", 1)[1] if "\n" in text else text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        text = text.strip()
-        return json.loads(text)
+        if tags is None:
+            logging.warning("Image tagging failed: unparseable model output")
+        return tags
     except Exception as e:
         logging.warning(f"Image tagging failed: {e}")
         return None
@@ -273,7 +259,7 @@ def upsert_asset_with_tags(
 
     if client and visual_description:
         try:
-            embs = generate_embeddings_batch(client, [visual_description])
+            embs = embed_documents(client, [visual_description], story_id=story_id, context="embed-documents")
             cursor.execute(
                 """
                 INSERT INTO asset_embeddings (asset_id, model, dimensions, vector)
@@ -439,7 +425,8 @@ def insert_chapters(cursor, story_id: str, chapters: List[Dict[str, Any]], clien
         tag_start = time.time()
 
         for i, img_item in enumerate(pending_image_tags):
-            tags = tag_image_with_vision(client, img_item["image_data"], img_item["media_type"])
+            tags = tag_image_with_vision(
+                client, img_item["image_data"], img_item["media_type"], img_item["story_id"])
             if tags:
                 desc = tags.get("description", "")
                 upsert_asset_with_tags(cursor, img_item["story_id"], img_item["image_src"], desc, tags, client)
@@ -465,7 +452,6 @@ def insert_chapters(cursor, story_id: str, chapters: List[Dict[str, Any]], clien
     embed_start = time.time()
     embedded_count = 0
     skipped_count = 0
-    total_embed_chars = 0
 
     for i in range(0, total, EMBEDDING_BATCH_SIZE):
         batch = pending_embeddings[i:i + EMBEDDING_BATCH_SIZE]
@@ -473,13 +459,14 @@ def insert_chapters(cursor, story_id: str, chapters: List[Dict[str, Any]], clien
         batch_num = i // EMBEDDING_BATCH_SIZE + 1
 
         try:
-            embeddings = generate_embeddings_batch(client, texts)
+            embeddings = embed_documents(client, texts, story_id=story_id, context="embed-documents")
         except Exception as e:
             logging.error(f"Embedding batch {batch_num}/{num_batches} failed: {e}")
             logging.info(f"  Retrying {len(batch)} blocks individually...")
             for item in batch:
                 try:
-                    single = generate_embeddings_batch(client, [item["text"]])
+                    single = embed_documents(
+                        client, [item["text"]], story_id=story_id, context="embed-documents")
                     cursor.execute(
                         """
                         INSERT INTO block_embeddings (block_id, model, dimensions, vector)
@@ -488,13 +475,12 @@ def insert_chapters(cursor, story_id: str, chapters: List[Dict[str, Any]], clien
                         (item["block_id"], EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, str(single[0]))
                     )
                     embedded_count += 1
-                    total_embed_chars += len(item["text"])
                 except Exception as inner_e:
                     logging.error(f"  Skipping block {item['block_id']}: {inner_e}")
                     skipped_count += 1
             continue
 
-        for item, emb in zip(batch, embeddings):
+        for item, emb in zip(batch, embeddings, strict=True):
             cursor.execute(
                 """
                 INSERT INTO block_embeddings (block_id, model, dimensions, vector)
@@ -503,7 +489,6 @@ def insert_chapters(cursor, story_id: str, chapters: List[Dict[str, Any]], clien
                 (item["block_id"], EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, str(emb))
             )
         embedded_count += len(batch)
-        total_embed_chars += sum(len(t) for t in texts)
 
         elapsed = time.time() - embed_start
         logging.info(f"  Embedded {min(i + EMBEDDING_BATCH_SIZE, total)}/{total} blocks (batch {batch_num}/{num_batches}, {_format_duration(elapsed)} elapsed)")
@@ -512,17 +497,6 @@ def insert_chapters(cursor, story_id: str, chapters: List[Dict[str, Any]], clien
     total_elapsed = time.time() - ingest_start
     logging.info(f"Embedding complete: {embedded_count} embedded, {skipped_count} skipped ({_format_duration(embed_elapsed)})")
     logging.info(f"Total ingestion time: {_format_duration(total_elapsed)}")
-
-    # M6: record ingestion embedding usage (fire-and-forget accounting; tokens ~ chars/4).
-    if embedded_count > 0:
-        try:
-            cursor.execute(
-                """INSERT INTO llm_usage (context, model, input_tokens, output_tokens, story_id)
-                   VALUES (%s, %s, %s, %s, %s)""",
-                ("ingest-embedding", EMBEDDING_MODEL, total_embed_chars // 4, 0, story_id),
-            )
-        except Exception as e:  # noqa: BLE001 - accounting must never fail ingestion
-            logging.warning(f"Could not record embedding usage: {e}")
 
     return result_counts
 

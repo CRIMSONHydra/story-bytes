@@ -61,7 +61,7 @@ pnpm install
 | Data Pipelines     | Python 3.14+ (managed via `uv`, `pyproject.toml` + `uv.lock`)|
 | Database           | PostgreSQL 18+ with `pgvector`; migrations via node-pg-migrate |
 | Embeddings         | Google Gemini `gemini-embedding-2` (1536-dim MRL)           |
-| LLM                | Google Gemini `gemini-3.8-flash` (main), `gemini-3.5-flash-lite` (lite); override via env |
+| LLM                | Google Gemini `gemini-3.8-flash` (main), `gemini-3.5-flash-lite` (lite); graph extraction: `gemini-4-helium`, chosen from `docs/model-trial-2026-12.md`; override via env |
 | Image generation   | Google Gemini `gemini-nano-banana-3`                        |
 | Vector Search      | pgvector HNSW cosine similarity                             |
 | Async jobs         | pg-boss (background ingestion/enrichment)                   |

@@ -1,13 +1,9 @@
 """Tests for ingestion/enrich_images.py."""
 
-import time
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import MagicMock
 
 from ingestion.enrich_images import (
     _format_duration,
-    _retry_with_backoff,
     get_story_characters,
 )
 
@@ -31,80 +27,6 @@ class TestFormatDuration:
 
     def test_exactly_60(self):
         assert _format_duration(60) == "1m 0s"
-
-
-# ---------------------------------------------------------------------------
-# _retry_with_backoff
-# ---------------------------------------------------------------------------
-
-class TestRetryWithBackoff:
-    def test_succeeds_on_first_try(self):
-        fn = MagicMock(return_value="success")
-        result = _retry_with_backoff(fn, description="test", max_retries=3, base_delay=0.01)
-        assert result == "success"
-        assert fn.call_count == 1
-
-    @patch("ingestion.enrich_images.time.sleep")
-    def test_retries_on_rate_limit_then_succeeds(self, mock_sleep):
-        fn = MagicMock()
-        fn.side_effect = [
-            Exception("Error 429: rate limit exceeded"),
-            "success after retry",
-        ]
-        result = _retry_with_backoff(fn, description="test", max_retries=3, base_delay=0.01)
-        assert result == "success after retry"
-        assert fn.call_count == 2
-        mock_sleep.assert_called_once()
-
-    @patch("ingestion.enrich_images.time.sleep")
-    def test_raises_after_max_retries(self, mock_sleep):
-        fn = MagicMock()
-        fn.side_effect = Exception("Error 429: quota exceeded")
-
-        with pytest.raises(Exception, match="quota exceeded"):
-            _retry_with_backoff(fn, description="test", max_retries=2, base_delay=0.01)
-
-        # Initial attempt + 2 retries = 3 calls
-        assert fn.call_count == 3
-        assert mock_sleep.call_count == 2
-
-    def test_non_rate_limit_error_not_retried(self):
-        fn = MagicMock()
-        fn.side_effect = ValueError("some other error")
-
-        with pytest.raises(ValueError, match="some other error"):
-            _retry_with_backoff(fn, description="test", max_retries=3, base_delay=0.01)
-
-        assert fn.call_count == 1
-
-    @patch("ingestion.enrich_images.time.sleep")
-    def test_exponential_backoff_delays(self, mock_sleep):
-        fn = MagicMock()
-        fn.side_effect = [
-            Exception("429 rate limited"),
-            Exception("429 rate limited"),
-            "finally works",
-        ]
-        base = 0.1
-        _retry_with_backoff(fn, description="test", max_retries=3, base_delay=base)
-
-        assert mock_sleep.call_count == 2
-        # First retry: base * 3^0 = 0.1
-        # Second retry: base * 3^1 = 0.3
-        delays = [c[0][0] for c in mock_sleep.call_args_list]
-        assert abs(delays[0] - base * (3 ** 0)) < 0.001
-        assert abs(delays[1] - base * (3 ** 1)) < 0.001
-
-    @patch("ingestion.enrich_images.time.sleep")
-    def test_resource_error_triggers_retry(self, mock_sleep):
-        fn = MagicMock()
-        fn.side_effect = [
-            Exception("resource exhausted"),
-            "ok",
-        ]
-        result = _retry_with_backoff(fn, description="test", max_retries=2, base_delay=0.01)
-        assert result == "ok"
-        assert fn.call_count == 2
 
 
 # ---------------------------------------------------------------------------

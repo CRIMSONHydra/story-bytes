@@ -20,18 +20,18 @@ import logging
 import os
 import sys
 import time
-from typing import List
 
 import psycopg2
 from google import genai
-from google.genai import types as genai_types
 from dotenv import load_dotenv
 
 # Dual import: package run mode (`python -m`) and standalone CLI.
 try:
-    from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_MODEL_TAG
+    from .gemini import embed_documents
+    from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
 except ImportError:  # pragma: no cover - standalone CLI
-    from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_MODEL_TAG
+    from gemini import embed_documents
+    from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -46,17 +46,6 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 def get_db_connection():
     return psycopg2.connect(**DB)
-
-
-def embed_documents(client: genai.Client, texts: List[str]) -> List[List[float]]:
-    """Embed DOCUMENT texts with gemini-embedding-2: no task_type (the instruction is in the
-    input), auto-normalized at the truncated MRL dimensionality."""
-    response = client.models.embed_content(
-        model=EMBEDDING_MODEL,
-        contents=[f"text: {t}" for t in texts],
-        config=genai_types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIMENSIONS),
-    )
-    return [e.values for e in response.embeddings]
 
 
 def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, batch_size: int) -> dict:
@@ -91,7 +80,7 @@ def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, ba
             batch = rows[i:i + batch_size]
             texts = [r[1] for r in batch]
             try:
-                vectors = embed_documents(client, texts)
+                vectors = embed_documents(client, texts, story_id=story_id, context="backfill-embed")
             except Exception as e:  # noqa: BLE001
                 logging.error(f"Embedding batch failed for chapter {chapter_id}: {e}")
                 raise

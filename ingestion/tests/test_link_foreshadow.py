@@ -18,28 +18,28 @@ def client():
 
 class TestBuildLinkValidation:
     def test_rejects_payoff_not_after_setup(self, client, monkeypatch):
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: "hint")
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: False)
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: "hint")
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: False)
         raw = {"setup_chapter": 5, "payoff_chapter": 5, "setup_summary": "s", "payoff_summary": "p"}
         assert lf.build_link(client, raw) is None
         raw["payoff_chapter"] = 3
         assert lf.build_link(client, raw) is None
 
     def test_rejects_missing_summaries(self, client, monkeypatch):
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: "hint")
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: False)
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: "hint")
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: False)
         assert lf.build_link(client, {"setup_chapter": 1, "payoff_chapter": 4, "setup_summary": "", "payoff_summary": "p"}) is None
         assert lf.build_link(client, {"setup_chapter": 1, "payoff_chapter": 4, "setup_summary": "s", "payoff_summary": ""}) is None
 
     def test_rejects_non_integer_chapters(self, client, monkeypatch):
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: "hint")
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: False)
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: "hint")
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: False)
         assert lf.build_link(client, {"setup_chapter": "x", "payoff_chapter": 4, "setup_summary": "s", "payoff_summary": "p"}) is None
 
     def test_rejects_gap_below_minimum(self, client, monkeypatch):
         # Adjacent chapters (gap 1) are not genuine foreshadowing — rejected.
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: "hint")
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: False)
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: "hint")
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: False)
         assert lf.MIN_FORESHADOW_GAP == 2
         assert lf.build_link(client, {"setup_chapter": 5, "payoff_chapter": 6, "setup_summary": "s", "payoff_summary": "p"}) is None
         # Gap == MIN_FORESHADOW_GAP is accepted.
@@ -51,8 +51,8 @@ class TestBuildLinkGuardFlow:
            "payoff_summary": "The door hides the villain's lair.", "significance": "major", "confidence": 0.9}
 
     def test_clean_hint_passes(self, client, monkeypatch):
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: "An odd locked door, easy to overlook.")
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: False)
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: "An odd locked door, easy to overlook.")
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: False)
         link = lf.build_link(client, self.RAW)
         assert link is not None
         assert link["guard_status"] == "clean"
@@ -64,24 +64,24 @@ class TestBuildLinkGuardFlow:
 
     def test_leaky_hint_regenerated_to_flagged(self, client, monkeypatch):
         hints = iter(["The door hides the villain's lair!", "Just an odd locked door."])
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: next(hints))
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: next(hints))
         # First hint leaks, second is clean.
         leaks = iter([True, False])
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: next(leaks))
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: next(leaks))
         link = lf.build_link(client, self.RAW)
         assert link["guard_status"] == "flagged"
         assert link["emphasis_hint"] == "Just an odd locked door."
 
     def test_persistently_leaky_hint_blocked_with_generic_fallback(self, client, monkeypatch):
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: "The villain lives behind it!")
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: True)  # always leaks
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: "The villain lives behind it!")
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: True)  # always leaks
         link = lf.build_link(client, self.RAW)
         assert link["guard_status"] == "blocked"
         assert link["emphasis_hint"] == lf.GENERIC_HINT
 
     def test_no_hint_generated_blocks(self, client, monkeypatch):
-        monkeypatch.setattr(lf, "generate_hint", lambda c, s: None)
-        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p: False)
+        monkeypatch.setattr(lf, "generate_hint", lambda c, s, *_: None)
+        monkeypatch.setattr(lf.guard, "check_payoff_leak", lambda c, h, p, *_: False)
         link = lf.build_link(client, self.RAW)
         assert link["guard_status"] == "blocked"
         assert link["emphasis_hint"] == lf.GENERIC_HINT
