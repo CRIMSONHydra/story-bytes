@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 # IMAGE_MODEL is centralized in ingestion/models.py. Dual import supports the package run mode
 # (pytest / `python -m`) and the standalone CLI (`uv run python ingestion/enrich_images.py`).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root, for `ingestion.*`
+from ingestion.graph.prompts import MANUSCRIPT_CLAUSE  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir  # noqa: E402
 
 try:
@@ -60,7 +61,9 @@ def _format_duration(seconds: float) -> str:
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-ENRICHMENT_PROMPT = """You are analyzing an image from a story. You have:
+ENRICHMENT_PROMPT = MANUSCRIPT_CLAUSE + """
+
+You are analyzing an image from a story. You have:
 1. The image itself
 2. Surrounding text context (before and after in the chapter)
 3. A list of known characters from the story
@@ -69,7 +72,6 @@ Based on ALL of this information, return a JSON object with:
 - "characters": Array of full character names identified in the image
 - "location": Specific location name from the story
 - "scene": Brief description of the scene
-- "plot_significance": One sentence on why this scene matters to the story
 
 If you can't determine a field with confidence, use null.
 Return ONLY valid JSON, no markdown formatting.
@@ -86,25 +88,27 @@ def get_db_connection():
     return db.connect()
 
 
-def get_story_characters(cursor, story_id: str) -> List[str]:
-    """Return the story's character names.
+def get_story_characters(cursor, story_id: str, max_chapter: Optional[int]) -> List[str]:
+    """Return the character names a reader knows by `max_chapter` (none if it is unknown).
 
     Prefers the extracted knowledge graph (kg_entities) — the canonical character list with
     aliases — and falls back to the capitalized-name frequency heuristic only when the story has
     no graph yet (M15: this replaces the old regex-only approach).
     """
+    if max_chapter is None:
+        return []
     try:
         cursor.execute(
             """
             SELECT e.canonical_name,
                    COALESCE(array_agg(DISTINCT a.alias) FILTER (WHERE a.alias IS NOT NULL), '{}')
             FROM kg_entities e
-            LEFT JOIN kg_entity_aliases a ON a.entity_id = e.entity_id
-            WHERE e.story_id = %s AND e.entity_type = 'character'
+            LEFT JOIN kg_entity_aliases a ON a.entity_id = e.entity_id AND a.first_chapter_order <= %s
+            WHERE e.story_id = %s AND e.entity_type = 'character' AND e.first_chapter_order <= %s
             GROUP BY e.canonical_name
             ORDER BY e.canonical_name
             """,
-            (story_id,),
+            (max_chapter, story_id, max_chapter),
         )
         rows = cursor.fetchall()
         if rows:
@@ -118,8 +122,8 @@ def get_story_characters(cursor, story_id: str) -> List[str]:
 
     # Fallback heuristic: frequent capitalized multi-word names from the text.
     cursor.execute(
-        "SELECT aggregated_text FROM chapters WHERE story_id = %s ORDER BY chapter_order",
-        (story_id,),
+        "SELECT aggregated_text FROM chapters WHERE story_id = %s AND chapter_order <= %s ORDER BY chapter_order",
+        (story_id, max_chapter),
     )
     all_text = " ".join(row[0] or "" for row in cursor.fetchall())
 
@@ -138,8 +142,8 @@ def get_story_characters(cursor, story_id: str) -> List[str]:
     return [name for name, count in sorted(candidates.items(), key=lambda x: -x[1]) if count >= 3][:50]
 
 
-def get_surrounding_text(cursor, story_id: str, href: str) -> str:
-    """Get text blocks surrounding an image in its chapter."""
+def get_surrounding_text(cursor, story_id: str, href: str, chapter_order: int) -> str:
+    """Text blocks surrounding the image in the chapter where it first appears."""
     cursor.execute(
         """
         SELECT cb2.text_content
@@ -147,6 +151,7 @@ def get_surrounding_text(cursor, story_id: str, href: str) -> str:
         JOIN chapters c ON cb1.chapter_id = c.chapter_id
         JOIN chapter_blocks cb2 ON cb2.chapter_id = cb1.chapter_id
         WHERE c.story_id = %s
+          AND c.chapter_order = %s
           AND cb1.image_src = %s
           AND cb2.block_type = 'text'
           AND cb2.text_content IS NOT NULL
@@ -154,7 +159,7 @@ def get_surrounding_text(cursor, story_id: str, href: str) -> str:
         ORDER BY cb2.block_index
         LIMIT 6
         """,
-        (story_id, href),
+        (story_id, chapter_order, href),
     )
     return "\n".join(row[0] for row in cursor.fetchall())
 
@@ -163,17 +168,19 @@ def get_assets_to_enrich(cursor, story_id: str) -> List[Dict[str, Any]]:
     """Get assets that have visual_description but no enriched_metadata."""
     cursor.execute(
         """
-        SELECT asset_id, href, visual_description, visual_tags
+        SELECT asset_id, href, visual_description, visual_tags, first_chapter_order
         FROM assets
         WHERE story_id = %s
           AND visual_description IS NOT NULL
+          AND first_chapter_order IS NOT NULL
           AND (enriched_metadata IS NULL OR enriched_metadata = '{}')
         ORDER BY href
         """,
         (story_id,),
     )
     return [
-        {"asset_id": r[0], "href": r[1], "visual_description": r[2], "visual_tags": r[3]}
+        {"asset_id": r[0], "href": r[1], "visual_description": r[2], "visual_tags": r[3],
+         "first_chapter_order": r[4]}
         for r in cursor.fetchall()
     ]
 
@@ -240,9 +247,6 @@ def enrich_story(story_id: str, client: genai.Client):
     try:
         with conn:
             with conn.cursor() as cursor:
-                characters = get_story_characters(cursor, story_id)
-                logging.info(f"Found {len(characters)} candidate character names")
-
                 assets = get_assets_to_enrich(cursor, story_id)
                 asset_total = len(assets)
                 if asset_total == 0:
@@ -263,7 +267,9 @@ def enrich_story(story_id: str, client: genai.Client):
                     for i, asset in enumerate(batch):
                         global_idx = batch_idx + i
                         item_start = time.time()
-                        context = get_surrounding_text(cursor, story_id, asset["href"])
+                        chapter = asset["first_chapter_order"]
+                        context = get_surrounding_text(cursor, story_id, asset["href"], chapter)
+                        characters = get_story_characters(cursor, story_id, chapter)
 
                         enriched = enrich_image(
                             client, asset["href"], asset["visual_description"] or "", context,

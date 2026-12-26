@@ -6,7 +6,7 @@ entity already known from earlier chapters.
 """
 
 import re
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 # Honorifics / titles stripped before comparing names.
 _HONORIFICS = {
@@ -56,50 +56,65 @@ class EntityIndex:
     """In-memory index of known entities for a story, keyed by normalized name/alias.
 
     Maps a normalized string -> canonical_name. Built from entities already written for
-    earlier chapters; consulted to merge repeat mentions.
+    earlier chapters; consulted to merge repeat mentions. A name or token that two entities
+    share never resolves: a duplicate entity is recoverable, merging two people is not.
     """
 
     def __init__(self) -> None:
-        self._by_norm: Dict[str, str] = {}
         self._canonical: Dict[str, str] = {}  # normalized canonical -> canonical display
+        self._names: Dict[str, Set[str]] = {}  # normalized full name/alias -> canonicals
+        self._tokens: Dict[str, Set[str]] = {}  # given name / surname -> canonicals
 
     def add(self, canonical_name: str, aliases: Iterable[str] = ()) -> None:
         canon_norm = normalize_name(canonical_name)
         if canon_norm:
             self._canonical[canon_norm] = canonical_name
-            self._by_norm.setdefault(canon_norm, canonical_name)
-            for v in name_variants(canonical_name):
-                self._by_norm.setdefault(v, canonical_name)
-        for alias in aliases:
-            for v in name_variants(alias):
-                self._by_norm.setdefault(v, canonical_name)
+        for name in (canonical_name, *aliases):
+            variants = name_variants(name)
+            if not variants:
+                continue
+            self._names.setdefault(variants[0], set()).add(canonical_name)
+            for token in variants[1:] or variants:
+                self._tokens.setdefault(token, set()).add(canonical_name)
+
+    def _full_name(self, norm: str) -> Optional[str]:
+        if norm in self._canonical:
+            return self._canonical[norm]
+        return _only(self._names.get(norm))
+
+    def _single_token(self, token: str) -> Optional[str]:
+        return _only(self._tokens.get(token))
 
     def resolve(self, name: str, llm_known_entity: Optional[str] = None) -> Optional[str]:
         """Return the canonical name this mention refers to, or None if it's new.
 
         Order: (a) exact normalized match on the full name; (b) the LLM's own
-        known_entity hint (it saw the digest); (c) single-token (surname/given) match
-        only when unambiguous.
+        known_entity hint (it saw the digest); (c) a single token carried by exactly one
+        entity. A multi-word mention never matches on its surname, and matches on its given
+        name only an entity known by that name alone ("Paul" -> "Paul Greyrat").
         """
-        norm = normalize_name(name)
-        if norm and norm in self._by_norm:
-            return self._by_norm[norm]
-        if llm_known_entity:
-            kn = normalize_name(llm_known_entity)
-            if kn in self._canonical:
-                return self._canonical[kn]
-            if kn in self._by_norm:
-                return self._by_norm[kn]
-        # Single-token fallback: match on last-name/given-name only if exactly one candidate.
-        tokens = norm.split()
+        for candidate in (name, llm_known_entity):
+            norm = normalize_name(candidate or "")
+            if not norm:
+                continue
+            found = self._full_name(norm)
+            if found is None and " " not in norm:
+                found = self._single_token(norm)
+            if found:
+                return found
+        tokens = normalize_name(name).split()
         if len(tokens) > 1:
-            for tok in (tokens[-1], tokens[0]):
-                if tok in self._by_norm:
-                    return self._by_norm[tok]
+            found = self._single_token(tokens[0])
+            if found and normalize_name(found) == tokens[0]:
+                return found
         return None
 
     def canonical_names(self) -> List[str]:
         return sorted(set(self._canonical.values()))
+
+
+def _only(owners: Optional[Set[str]]) -> Optional[str]:
+    return next(iter(owners)) if owners and len(owners) == 1 else None
 
 
 def choose_canonical(existing: Optional[str], candidate: str) -> str:

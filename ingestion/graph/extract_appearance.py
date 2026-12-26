@@ -1,8 +1,8 @@
 """Appearance-fact extraction (M16 population, run by M-Backfill).
 
 Per character entity, mine chapter-versioned VISUAL traits (hair/eyes/build/attire/age/distinguishing)
-from its evidence quotes + description and store them in `entity_appearance_facts`, tagged with the
-chapter each is established. These feed `buildCanon` (backend) → the spoiler-safe image prompt.
+from its evidence quotes and store them in `entity_appearance_facts`, tagged with the chapter of the
+quote that states them. These feed `buildCanon` (backend) → the spoiler-safe image prompt.
 
 Usage:
     uv run --project ingestion python ingestion/graph/extract_appearance.py --story-id <uuid> [-v]
@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ingestion import db  # noqa: E402
 from ingestion.gemini import generate_text  # noqa: E402
+from ingestion.graph.prompts import MANUSCRIPT_CLAUSE  # noqa: E402
 from ingestion.jsonl import emit_result  # noqa: E402
 from ingestion.models import GRAPH_MODEL  # noqa: E402
 
@@ -32,16 +33,21 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 
 _ALLOWED = {"hair", "eyes", "build", "attire", "age", "distinguishing", "height", "skin"}
 
-_PROMPT = """Extract STABLE, physically VISIBLE appearance traits for the character below, using ONLY
-the quotes/description provided. Do NOT invent or infer beyond the text. Tag each trait with the
-EARLIEST chapter (from the quotes) it is established.
+_PROMPT = MANUSCRIPT_CLAUSE + """
 
-Return STRICT JSON: [{{"chapter_order": <int>, "fact_type": <one of hair|eyes|build|attire|age|distinguishing|height|skin>, "value": "<short phrase>"}}]
-Return [] if the text states no visible appearance details."""
+Extract STABLE, physically VISIBLE appearance traits for the character below, using ONLY the
+numbered quotes. Do NOT invent or infer beyond them. For each trait give the number of the FIRST
+quote that states it.
+
+Return STRICT JSON: [{"quote": <quote number>, "fact_type": <one of hair|eyes|build|attire|age|distinguishing|height|skin>, "value": "<short phrase>"}]
+Return [] if the quotes state no visible appearance details."""
 
 
-def parse_appearance_facts(raw: str, max_chapter: int) -> List[Tuple[int, str, str]]:
-    """Pure, tolerant parse of the extractor JSON → validated (chapter, fact_type, value) tuples."""
+def parse_appearance_facts(raw: str, quote_chapters: List[int]) -> List[Tuple[int, str, str]]:
+    """Pure, tolerant parse of the extractor JSON → validated (chapter, fact_type, value) tuples.
+
+    The chapter is that of the cited quote (1-based); the model never chooses it.
+    """
     try:
         match = re.search(r"\[.*\]", raw, re.S)
         items = json.loads(match.group(0)) if match else []
@@ -51,19 +57,19 @@ def parse_appearance_facts(raw: str, max_chapter: int) -> List[Tuple[int, str, s
     for it in items if isinstance(items, list) else []:
         if not isinstance(it, dict):
             continue
-        ch, ft, val = it.get("chapter_order"), it.get("fact_type"), it.get("value")
-        if not isinstance(ch, int) or isinstance(ch, bool) or ch < 0 or ch > max_chapter:
+        number, ft, val = it.get("quote"), it.get("fact_type"), it.get("value")
+        if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= len(quote_chapters):
             continue
         if ft not in _ALLOWED or not isinstance(val, str) or not val.strip():
             continue
-        facts.append((ch, ft, val.strip()[:200]))
+        facts.append((quote_chapters[number - 1], ft, val.strip()[:200]))
     return facts
 
 
 def _entities(cur, story_id: str):
     cur.execute(
-        """SELECT entity_id, canonical_name, COALESCE(description, ''), first_chapter_order
-           FROM kg_entities WHERE story_id = %s AND entity_type = 'character' ORDER BY first_chapter_order""",
+        """SELECT entity_id, canonical_name FROM kg_entities
+           WHERE story_id = %s AND entity_type = 'character' ORDER BY first_chapter_order""",
         (story_id,),
     )
     return cur.fetchall()
@@ -72,37 +78,44 @@ def _entities(cur, story_id: str):
 def _quotes(cur, entity_id: str) -> List[Tuple[int, str]]:
     cur.execute(
         """SELECT chapter_order, quote FROM kg_evidence
-           WHERE subject_type = 'entity' AND subject_id = %s ORDER BY chapter_order LIMIT 12""",
-        (entity_id,),
+           WHERE quote IS NOT NULL AND (
+                 (subject_type = 'entity' AND subject_id = %s)
+              OR (subject_type = 'state' AND subject_id IN
+                    (SELECT state_id FROM kg_entity_states WHERE entity_id = %s)))
+           ORDER BY chapter_order LIMIT 100""",
+        (entity_id, entity_id),
     )
     return [(r[0], r[1]) for r in cur.fetchall()]
 
 
-def extract_for_story(conn, client, story_id: str, max_chapter: int) -> dict:
+def extract_for_story(conn, client, story_id: str) -> dict:
     total_facts = 0
     with conn.cursor() as cur:
         entities = _entities(cur, story_id)
-    for entity_id, name, description, first_ch in entities:
+    for entity_id, name in entities:
         with conn.cursor() as cur:
             quotes = _quotes(cur, entity_id)
-        context = f"Character: {name}\nFirst appears: chapter {first_ch}\nDescription: {description}\n"
-        context += "Quotes:\n" + "\n".join(f"[ch {c}] {q}" for c, q in quotes) if quotes else ""
+        conn.commit()  # no transaction held open across model calls
+        if not quotes:
+            continue
+        context = f"Character: {name}\nQuotes:\n" + "\n".join(f"[{i}] {q}" for i, (_, q) in enumerate(quotes, 1))
         try:
             raw = generate_text(
                 client, GRAPH_MODEL, _PROMPT + "\n\n" + context, tier="main", story_id=story_id,
                 context="graph-appearance", json_mode=True)
-            facts = parse_appearance_facts(raw, max_chapter)
+            facts = parse_appearance_facts(raw, [chapter for chapter, _ in quotes])
         except Exception as e:  # noqa: BLE001
             logging.warning(f"Appearance extraction failed for {name}: {e}")
             facts = []
         if not facts:
             continue
         with conn.cursor() as cur:
+            cur.execute("DELETE FROM entity_appearance_facts WHERE entity_id = %s", (entity_id,))
             for ch, ft, val in facts:
                 cur.execute(
                     """INSERT INTO entity_appearance_facts (entity_id, chapter_order, fact_type, value)
                        VALUES (%s, %s, %s, %s) ON CONFLICT (entity_id, chapter_order, fact_type) DO NOTHING""",
-                    (entity_id, max(ch, first_ch), ft, val),
+                    (entity_id, ch, ft, val),
                 )
         conn.commit()
         total_facts += len(facts)
@@ -112,11 +125,6 @@ def extract_for_story(conn, client, story_id: str, max_chapter: int) -> dict:
 
 def _db():
     return db.connect()
-
-
-def _max_chapter(cur, story_id: str) -> int:
-    cur.execute("SELECT COALESCE(MAX(chapter_order), 0) FROM chapters WHERE story_id = %s", (story_id,))
-    return cur.fetchone()[0]
 
 
 def main() -> None:
@@ -138,9 +146,7 @@ def main() -> None:
             story_ids = [args.story_id]
         results = {}
         for sid in story_ids:
-            with conn.cursor() as cur:
-                mc = _max_chapter(cur, sid)
-            results[sid] = extract_for_story(conn, client, sid, mc)
+            results[sid] = extract_for_story(conn, client, sid)
         if args.all:
             emit_result(stories=results)
         else:

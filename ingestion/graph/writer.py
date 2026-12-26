@@ -13,14 +13,15 @@ VALID_ENTITY_TYPES = {"character", "faction", "location", "item", "concept"}
 VALID_BEAT_KINDS = {"setup", "development", "foreshadowing", "payoff", "resolution"}
 
 
-def load_entity_index(cursor, story_id: str) -> Tuple[EntityIndex, Dict[str, str]]:
-    """Build an EntityIndex from entities already written for this story, plus a map
+def load_entity_index(cursor, story_id: str, chapter_order: int) -> Tuple[EntityIndex, Dict[str, str]]:
+    """Build an EntityIndex from what is known by `chapter_order`, plus a map
     canonical_name -> entity_id for FK wiring."""
     index = EntityIndex()
     name_to_id: Dict[str, str] = {}
     cursor.execute(
-        "SELECT entity_id, canonical_name FROM kg_entities WHERE story_id = %s",
-        (story_id,),
+        """SELECT entity_id, canonical_name FROM kg_entities
+           WHERE story_id = %s AND first_chapter_order <= %s""",
+        (story_id, chapter_order),
     )
     rows = cursor.fetchall()
     for entity_id, canonical in rows:
@@ -30,8 +31,8 @@ def load_entity_index(cursor, story_id: str) -> Tuple[EntityIndex, Dict[str, str
         cursor.execute(
             """SELECT e.canonical_name, a.alias
                FROM kg_entities e JOIN kg_entity_aliases a ON a.entity_id = e.entity_id
-               WHERE e.story_id = %s""",
-            (story_id,),
+               WHERE e.story_id = %s AND e.first_chapter_order <= %s AND a.first_chapter_order <= %s""",
+            (story_id, chapter_order, chapter_order),
         )
         alias_map: Dict[str, List[str]] = {}
         for canonical, alias in cursor.fetchall():
@@ -49,7 +50,10 @@ def upsert_entity(
     description: Optional[str],
     chapter_order: int,
 ) -> str:
-    """Insert or fetch an entity; keep the earliest first_chapter_order. Returns entity_id."""
+    """Insert or fetch an entity; keep the earliest first_chapter_order. Returns entity_id.
+
+    Moving an entity earlier replaces its description: the old one came from a later chapter.
+    """
     if entity_type not in VALID_ENTITY_TYPES:
         entity_type = "character"
     cursor.execute(
@@ -58,7 +62,9 @@ def upsert_entity(
         VALUES (%s, %s, %s, %s, %s)
         ON CONFLICT (story_id, entity_type, canonical_name) DO UPDATE
           SET first_chapter_order = LEAST(kg_entities.first_chapter_order, EXCLUDED.first_chapter_order),
-              description = COALESCE(kg_entities.description, EXCLUDED.description),
+              description = CASE
+                  WHEN EXCLUDED.first_chapter_order < kg_entities.first_chapter_order THEN EXCLUDED.description
+                  ELSE COALESCE(kg_entities.description, EXCLUDED.description) END,
               updated_at = NOW()
         RETURNING entity_id
         """,
@@ -83,16 +89,38 @@ def add_aliases(cursor, entity_id: str, aliases: List[str], chapter_order: int) 
         )
 
 
-def add_state(cursor, entity_id: str, chapter_order: int, description: str, status: Optional[str]) -> None:
+def add_state(cursor, entity_id: str, chapter_order: int, description: str, status: Optional[str]) -> str:
     cursor.execute(
         """
         INSERT INTO kg_entity_states (entity_id, chapter_order, description, status)
         VALUES (%s, %s, %s, %s)
         ON CONFLICT (entity_id, chapter_order) DO UPDATE
           SET description = EXCLUDED.description, status = EXCLUDED.status
+        RETURNING state_id
         """,
         (entity_id, chapter_order, description, status),
     )
+    return str(cursor.fetchone()[0])
+
+
+def add_evidence(cursor, story_id: str, subject_type: str, subject_id: str, chapter_order: int,
+                 block_id: Optional[str], quote: str) -> None:
+    cursor.execute(
+        """INSERT INTO kg_evidence (subject_type, subject_id, story_id, chapter_order, block_id, quote)
+           VALUES (%s, %s, %s, %s, %s, %s)""",
+        (subject_type, subject_id, story_id, chapter_order, block_id, quote),
+    )
+
+
+def chapter_blocks(cursor, story_id: str, chapter_order: int) -> List[Tuple[str, str]]:
+    cursor.execute(
+        """SELECT b.block_id, b.text_content FROM chapter_blocks b
+           JOIN chapters c ON c.chapter_id = b.chapter_id
+           WHERE c.story_id = %s AND c.chapter_order = %s AND b.text_content IS NOT NULL
+           ORDER BY b.block_index""",
+        (story_id, chapter_order),
+    )
+    return [(str(r[0]), r[1]) for r in cursor.fetchall()]
 
 
 def add_relationship(
@@ -112,8 +140,8 @@ def add_relationship(
     cursor.execute(
         """SELECT rel_id, rel_type FROM kg_relationships
            WHERE story_id = %s AND source_entity_id = %s AND target_entity_id = %s
-             AND valid_to_chapter IS NULL""",
-        (story_id, source_id, target_id),
+             AND valid_to_chapter IS NULL AND valid_from_chapter <= %s""",
+        (story_id, source_id, target_id, chapter_order),
     )
     open_edges = cursor.fetchall()
 
@@ -139,6 +167,13 @@ def add_relationship(
                 "UPDATE kg_relationships SET valid_to_chapter = %s WHERE rel_id = %s",
                 (chapter_order, rel_id),
             )
+    # A re-extracted earlier chapter supersedes the same edge first recorded later.
+    cursor.execute(
+        """DELETE FROM kg_relationships
+           WHERE story_id = %s AND source_entity_id = %s AND target_entity_id = %s AND rel_type = %s
+             AND valid_to_chapter IS NULL AND valid_from_chapter > %s""",
+        (story_id, source_id, target_id, rel_type, chapter_order),
+    )
     cursor.execute(
         """
         INSERT INTO kg_relationships
@@ -201,30 +236,97 @@ def add_thread_beat(cursor, thread_id: str, chapter_order: int, beat_kind: str, 
 
 
 # ---------------------------------------------------------------------------
+# Re-extraction: remove what one chapter contributed
+# ---------------------------------------------------------------------------
+
+_STORY_ENTITIES = "(SELECT entity_id FROM kg_entities WHERE story_id = %(story)s)"
+_DELETE_CHAPTER = (
+    "DELETE FROM kg_evidence WHERE story_id = %(story)s AND chapter_order = %(order)s",
+    f"DELETE FROM kg_entity_states WHERE chapter_order = %(order)s AND entity_id IN {_STORY_ENTITIES}",
+    f"DELETE FROM entity_appearance_facts WHERE chapter_order = %(order)s AND entity_id IN {_STORY_ENTITIES}",
+    f"DELETE FROM kg_entity_aliases WHERE first_chapter_order = %(order)s AND entity_id IN {_STORY_ENTITIES}",
+    "DELETE FROM kg_relationships WHERE story_id = %(story)s AND valid_from_chapter = %(order)s",
+    "UPDATE kg_relationships SET valid_to_chapter = NULL "
+    "WHERE story_id = %(story)s AND valid_to_chapter = %(order)s",
+    "DELETE FROM kg_events WHERE story_id = %(story)s AND chapter_order = %(order)s",
+    "DELETE FROM kg_thread_beats WHERE chapter_order = %(order)s AND thread_id IN "
+    "(SELECT thread_id FROM kg_plot_threads WHERE story_id = %(story)s)",
+    # An entity or thread that later chapters also established moves there; otherwise it goes.
+    """UPDATE kg_entities e SET first_chapter_order = later.first_order, description = NULL
+       FROM (SELECT subject_id, MIN(chapter_order) AS first_order FROM kg_evidence
+             WHERE story_id = %(story)s AND subject_type = 'entity' AND chapter_order > %(order)s
+             GROUP BY subject_id) later
+       WHERE e.entity_id = later.subject_id AND e.first_chapter_order = %(order)s""",
+    "DELETE FROM kg_entities WHERE story_id = %(story)s AND first_chapter_order = %(order)s",
+    """UPDATE kg_plot_threads t SET first_chapter_order = later.first_order
+       FROM (SELECT thread_id, MIN(chapter_order) AS first_order FROM kg_thread_beats GROUP BY thread_id) later
+       WHERE t.thread_id = later.thread_id AND t.story_id = %(story)s AND t.first_chapter_order = %(order)s""",
+    "DELETE FROM kg_plot_threads WHERE story_id = %(story)s AND first_chapter_order = %(order)s",
+)
+
+
+def delete_chapter_rows(cursor, story_id: str, chapter_order: int) -> None:
+    for statement in _DELETE_CHAPTER:
+        cursor.execute(statement, {"story": story_id, "order": chapter_order})
+
+
+def delete_chapter_links(cursor, story_id: str, chapter_order: int) -> None:
+    cursor.execute(
+        """DELETE FROM kg_foreshadow_links
+           WHERE story_id = %s AND (setup_chapter_order = %s OR payoff_chapter_order = %s)""",
+        (story_id, chapter_order, chapter_order),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Extraction-run bookkeeping (idempotency / resume)
 # ---------------------------------------------------------------------------
 
-def run_already_succeeded(cursor, story_id: str, chapter_order: int, phase: str, prompt_version: int) -> bool:
+def run_already_succeeded(cursor, story_id: str, chapter_order: int, phase: str, prompt_version: int,
+                          content_hash: str) -> bool:
     cursor.execute(
         """SELECT 1 FROM kg_extraction_runs
            WHERE story_id = %s AND chapter_order = %s AND phase = %s AND prompt_version = %s
-             AND status = 'succeeded'""",
-        (story_id, chapter_order, phase, prompt_version),
+             AND content_hash = %s AND status = 'succeeded'""",
+        (story_id, chapter_order, phase, prompt_version, content_hash),
     )
     return cursor.fetchone() is not None
 
 
+def extracted_hash(cursor, story_id: str, chapter_order: int, phase: str) -> Optional[str]:
+    """Content hash of the text the chapter's current rows came from, if recorded."""
+    cursor.execute(
+        """SELECT content_hash FROM kg_extraction_runs
+           WHERE story_id = %s AND chapter_order = %s AND phase = %s AND content_hash IS NOT NULL
+           ORDER BY prompt_version DESC LIMIT 1""",
+        (story_id, chapter_order, phase),
+    )
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def delete_runs(cursor, story_id: str, chapter_order: int, phase: str) -> None:
+    cursor.execute(
+        "DELETE FROM kg_extraction_runs WHERE story_id = %s AND chapter_order = %s AND phase = %s",
+        (story_id, chapter_order, phase),
+    )
+
+
 def mark_run(cursor, story_id: str, chapter_order: int, phase: str, model: str, prompt_version: int,
-             status: str, error: Optional[str] = None) -> None:
+             status: str, error: Optional[str] = None, content_hash: Optional[str] = None) -> None:
+    """`content_hash` is passed on success only, so a failure keeps the hash of the rows still stored."""
     cursor.execute(
         """
-        INSERT INTO kg_extraction_runs (story_id, chapter_order, phase, model, prompt_version, status, error, finished_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, CASE WHEN %s IN ('succeeded','failed') THEN NOW() ELSE NULL END)
+        INSERT INTO kg_extraction_runs
+          (story_id, chapter_order, phase, model, prompt_version, status, error, content_hash, finished_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s,
+                CASE WHEN %s IN ('succeeded','failed') THEN NOW() ELSE NULL END)
         ON CONFLICT (story_id, chapter_order, phase, prompt_version) DO UPDATE
           SET status = EXCLUDED.status, error = EXCLUDED.error, model = EXCLUDED.model,
+              content_hash = COALESCE(EXCLUDED.content_hash, kg_extraction_runs.content_hash),
               finished_at = EXCLUDED.finished_at
         """,
-        (story_id, chapter_order, phase, model, prompt_version, status, error, status),
+        (story_id, chapter_order, phase, model, prompt_version, status, error, content_hash, status),
     )
 
 
@@ -249,11 +351,9 @@ def load_thread_beats(cursor, story_id: str) -> List[Dict[str, Any]]:
     ]
 
 
-def clear_foreshadow_links(cursor, story_id: str, prompt_version: int) -> None:
-    cursor.execute(
-        "DELETE FROM kg_foreshadow_links WHERE story_id = %s AND prompt_version = %s",
-        (story_id, prompt_version),
-    )
+def clear_foreshadow_links(cursor, story_id: str) -> None:
+    """Every prompt version: readers are served all of a story's links."""
+    cursor.execute("DELETE FROM kg_foreshadow_links WHERE story_id = %s", (story_id,))
 
 
 def find_thread_id(cursor, story_id: str, thread_name: Optional[str]) -> Optional[str]:

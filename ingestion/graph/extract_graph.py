@@ -2,8 +2,8 @@
 
 Processes a story chapter-by-chapter in order. Each chapter sees only its own text plus a digest
 of entities known from EARLIER chapters (chapter-local — good spoiler hygiene). Writes entities,
-aliases, states, relationships, events, and plot-thread beats, one transaction per chapter, with
-resume via kg_extraction_runs.
+aliases, states, evidence quotes, relationships, events, and plot-thread beats, one transaction per
+chapter. Resume and change detection go through kg_extraction_runs (content hash per chapter).
 
 Usage:
     uv run python ingestion/graph/extract_graph.py --story-id <uuid> [--from-chapter N] [--rebuild] [-v]
@@ -11,6 +11,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import logging
 import os
 import sys
@@ -23,14 +24,14 @@ from dotenv import load_dotenv
 # Allow running both as a module (uv run -m) and as a bare script.
 try:
     from .. import db
-    from . import prompts, writer
+    from . import evidence, prompts, writer
     from ..front_matter import is_front_matter
     from ..gemini import generate_json
     from ..jsonl import emit_result
 except ImportError:  # pragma: no cover - script execution fallback
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import db  # type: ignore
-    from graph import prompts, writer  # type: ignore
+    from graph import evidence, prompts, writer  # type: ignore
     from front_matter import is_front_matter  # type: ignore
     from gemini import generate_json  # type: ignore
     from jsonl import emit_result  # type: ignore
@@ -41,7 +42,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 CALL_DELAY = 2.0
-MAX_CHUNK_CHARS = 30000
+_LIST_KEYS = ("entities", "relationships", "events", "thread_beats")
 
 def get_db_connection():
     return db.connect()
@@ -75,22 +76,43 @@ def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> 
 
 def extract_chapter(client: genai.Client, title: str, order: int, digest: str, text: str,
                     story_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    prompt = prompts.build_graph_prompt(title, order, digest, text[:MAX_CHUNK_CHARS])
-    return generate_json(
-        client, prompts.GRAPH_MODEL, prompt, tier="main", story_id=story_id, context="graph-extract",
-        system_instruction=prompts.GRAPH_SYSTEM,
-    )
+    """Extract every window of the chapter; None if any window is unusable."""
+    merged: Dict[str, Any] = {key: [] for key in _LIST_KEYS}
+    for index, window in enumerate(evidence.split_windows(text)):
+        if index:
+            time.sleep(CALL_DELAY)
+        data = generate_json(
+            client, prompts.GRAPH_MODEL, prompts.build_graph_prompt(title, order, digest, window),
+            tier="main", story_id=story_id, context="graph-extract",
+            system_instruction=prompts.GRAPH_SYSTEM,
+        )
+        if not isinstance(data, dict):
+            return None
+        for key in _LIST_KEYS:
+            merged[key].extend(item for item in data.get(key) or [] if isinstance(item, dict))
+    return merged
 
 
-def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any]) -> Dict[str, int]:
-    index, name_to_id = writer.load_entity_index(cursor, story_id)
-    counts = {"entities": 0, "relationships": 0, "events": 0, "beats": 0}
+def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any], text: str) -> Dict[str, int]:
+    """Write one chapter's extraction. An entity or state change without a quote that really is in
+    the chapter is dropped: it is the model's own knowledge, not this chapter's."""
+    index, name_to_id = writer.load_entity_index(cursor, story_id, order)
+    blocks = writer.chapter_blocks(cursor, story_id, order)
+    counts = {"entities": 0, "relationships": 0, "events": 0, "beats": 0, "dropped": 0}
+
+    def add_evidence(subject_type: str, subject_id: str, quote: str) -> None:
+        block_id = next((b for b, block in blocks if evidence.valid_quote(quote, block)), None)
+        writer.add_evidence(cursor, story_id, subject_type, subject_id, order, block_id, quote)
 
     # Entities first (so relationships/events can resolve names to ids).
     resolved: Dict[str, str] = {}  # extracted name -> entity_id
     for ent in data.get("entities", []) or []:
         name = (ent.get("name") or "").strip()
         if not name:
+            continue
+        quote = evidence.valid_quote(ent.get("evidence_quote"), text)
+        if not quote:
+            counts["dropped"] += 1
             continue
         canonical = index.resolve(name, ent.get("known_entity"))
         canonical = canonical or name
@@ -103,6 +125,7 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any])
             name_to_id[canonical] = entity_id
             index.add(canonical)
         resolved[name] = entity_id
+        add_evidence("entity", entity_id, quote)
         # Aliases: the mention name itself (if different) + explicit new_aliases.
         aliases = list(ent.get("new_aliases") or [])
         if name != canonical:
@@ -111,7 +134,12 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any])
         index.add(canonical, aliases)
         sc = ent.get("state_change")
         if isinstance(sc, dict) and sc.get("description"):
-            writer.add_state(cursor, entity_id, order, sc["description"], sc.get("status"))
+            state_quote = evidence.valid_quote(sc.get("evidence_quote"), text)
+            if state_quote:
+                state_id = writer.add_state(cursor, entity_id, order, sc["description"], sc.get("status"))
+                add_evidence("state", state_id, state_quote)
+            else:
+                counts["dropped"] += 1
         counts["entities"] += 1
 
     def resolve_id(nm: str) -> Optional[str]:
@@ -131,10 +159,12 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any])
             )
             counts["relationships"] += 1
 
+    seen_events = set()  # windows of one chapter can report the same event
     for ev in data.get("events", []) or []:
         title = (ev.get("title") or "").strip()
-        if not title:
+        if not title or title.casefold() in seen_events:
             continue
+        seen_events.add(title.casefold())
         pids = [resolve_id(n) for n in (ev.get("participant_names") or [])]
         pids = [p for p in pids if p]
         writer.add_event(cursor, story_id, order, title, ev.get("type"), ev.get("description"), pids)
@@ -152,66 +182,99 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any])
     return counts
 
 
+def _wipe_story_graph(cursor, story_id: str) -> None:
+    cursor.execute("DELETE FROM kg_extraction_runs WHERE story_id = %s AND phase = 'graph'", (story_id,))
+    # Beats, states, aliases, participants and appearance facts cascade from their parents.
+    for table in ("kg_foreshadow_links", "kg_evidence", "kg_plot_threads", "kg_events",
+                  "kg_relationships", "kg_entities"):
+        cursor.execute(f"DELETE FROM {table} WHERE story_id = %s", (story_id,))
+
+
+def _extract_and_store(conn, client: genai.Client, story_id: str, order: int, title: str,
+                       text: str, content_hash: str) -> Optional[Dict[str, int]]:
+    """One chapter in one transaction. Returns None (and records the failure) if it failed."""
+    run = (story_id, order, "graph", prompts.GRAPH_MODEL, prompts.PROMPT_VERSION)
+    try:
+        with conn.cursor() as cur:
+            digest = build_digest(cur, story_id, order)
+        conn.commit()  # no transaction held open across model calls
+        data = extract_chapter(client, title, order, digest, text, story_id)
+        if data is None:
+            raise ValueError("unparseable extraction output")
+        with conn.cursor() as cur:
+            previous = writer.extracted_hash(cur, story_id, order, "graph")
+            if previous and previous != content_hash:
+                writer.delete_chapter_links(cur, story_id, order)
+            writer.delete_chapter_rows(cur, story_id, order)
+            counts = write_chapter_graph(cur, story_id, order, data, text)
+            writer.mark_run(cur, *run, "succeeded", content_hash=content_hash)
+        conn.commit()
+        return counts
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        with conn.cursor() as cur:
+            writer.mark_run(cur, *run, "failed", str(e)[:500])
+        conn.commit()
+        logging.error(f"  ch{order} failed: {e}")
+        return None
+
+
 def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, rebuild: bool = False) -> Dict[str, Any]:
     conn = get_db_connection()
-    totals = {"entities": 0, "relationships": 0, "events": 0, "beats": 0, "chapters": 0, "skipped": 0}
+    totals = {"entities": 0, "relationships": 0, "events": 0, "beats": 0, "dropped": 0,
+              "chapters": 0, "skipped": 0, "failed": 0}
     try:
         with conn.cursor() as cur:
             if rebuild:
-                cur.execute("DELETE FROM kg_extraction_runs WHERE story_id = %s AND phase = 'graph'", (story_id,))
-                # Entity/edge/etc rows cascade-clear via a full graph wipe on rebuild.
-                for tbl in ("kg_foreshadow_links", "kg_thread_beats", "kg_plot_threads", "kg_events",
-                            "kg_relationships", "kg_entity_states", "kg_entity_aliases", "kg_entities"):
-                    if tbl == "kg_thread_beats":
-                        cur.execute("DELETE FROM kg_thread_beats WHERE thread_id IN "
-                                    "(SELECT thread_id FROM kg_plot_threads WHERE story_id = %s)", (story_id,))
-                    elif tbl in ("kg_entity_states", "kg_entity_aliases"):
-                        cur.execute(f"DELETE FROM {tbl} WHERE entity_id IN "
-                                    f"(SELECT entity_id FROM kg_entities WHERE story_id = %s)", (story_id,))
-                    else:
-                        cur.execute(f"DELETE FROM {tbl} WHERE story_id = %s", (story_id,))
+                _wipe_story_graph(cur, story_id)
                 conn.commit()
 
             cur.execute(
-                "SELECT chapter_order, title, aggregated_text FROM chapters "
+                "SELECT chapter_order, title, aggregated_text, is_front_matter FROM chapters "
                 "WHERE story_id = %s AND chapter_order >= %s ORDER BY chapter_order",
                 (story_id, from_chapter),
             )
             chapters = cur.fetchall()
 
-        for order, title, text in chapters:
-            if is_front_matter(title, text or "") or not (text or "").strip():
+        for order, title, text, flagged in chapters:
+            # Chapters loaded before the flag existed are all FALSE, so the detector still runs.
+            if flagged or is_front_matter(title, text or "") or not (text or "").strip():
+                with conn.cursor() as cur:
+                    writer.delete_chapter_rows(cur, story_id, order)
+                    writer.delete_runs(cur, story_id, order, "graph")
+                conn.commit()
                 totals["skipped"] += 1
                 continue
+            title = title or f"Chapter {order}"
+            content_hash = hashlib.sha256(f"{title}\0{text}".encode()).hexdigest()
             with conn.cursor() as cur:
-                if not rebuild and writer.run_already_succeeded(cur, story_id, order, "graph", prompts.PROMPT_VERSION):
+                if not rebuild and writer.run_already_succeeded(
+                        cur, story_id, order, "graph", prompts.PROMPT_VERSION, content_hash):
                     totals["skipped"] += 1
                     continue
-                digest = build_digest(cur, story_id, order)
-            try:
-                data = extract_chapter(client, title or f"Chapter {order}", order, digest, text, story_id)
-                if data is None:
-                    raise ValueError("unparseable extraction output")
-                with conn.cursor() as cur:
-                    counts = write_chapter_graph(cur, story_id, order, data)
-                    writer.mark_run(cur, story_id, order, "graph", prompts.GRAPH_MODEL, prompts.PROMPT_VERSION, "succeeded")
-                conn.commit()
+            counts = _extract_and_store(conn, client, story_id, order, title, text, content_hash)
+            if counts is None:
+                totals["failed"] += 1
+            else:
                 for k in counts:
                     totals[k] += counts[k]
                 totals["chapters"] += 1
                 logging.info(f"  ch{order}: +{counts['entities']}e +{counts['relationships']}r "
-                             f"+{counts['events']}ev +{counts['beats']}b — {title}")
-            except Exception as e:  # noqa: BLE001
-                conn.rollback()
-                with conn.cursor() as cur:
-                    writer.mark_run(cur, story_id, order, "graph", prompts.GRAPH_MODEL, prompts.PROMPT_VERSION,
-                                    "failed", str(e)[:500])
-                conn.commit()
-                logging.error(f"  ch{order} failed: {e}")
+                             f"+{counts['events']}ev +{counts['beats']}b "
+                             f"({counts['dropped']} unsupported dropped) — {title}")
             time.sleep(CALL_DELAY)
     finally:
         conn.close()
     return totals
+
+
+def _finish(all_totals, **result) -> None:
+    """Emit the result line; exit 1 when chapters were attempted and every one failed."""
+    failed = sum(t.get("failed", 0) for t in all_totals)
+    if failed and not any(t.get("chapters", 0) for t in all_totals):
+        emit_result(status="error", error=f"all {failed} attempted chapter(s) failed", **result)
+        sys.exit(1)
+    emit_result(**result)
 
 
 def main():
@@ -244,11 +307,11 @@ def main():
         for sid, title in stories:
             logging.info(f"=== Graph extraction: {title} ({sid}) ===")
             results[str(sid)] = extract_story(str(sid), client, args.from_chapter, args.rebuild)
-        emit_result(stories=results)
+        _finish(results.values(), stories=results)
     else:
         totals = extract_story(args.story_id, client, args.from_chapter, args.rebuild)
         logging.info(f"Done: {totals}")
-        emit_result(story_id=args.story_id, **totals)
+        _finish([totals], story_id=args.story_id, **totals)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ from ingestion.loader.chapters import split_into_chunks  # noqa: E402
 from ingestion.models import (  # noqa: E402
     EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, GUARD_MODEL,
 )
-from ingestion.external.classify import classify_chunk  # noqa: E402
+from ingestion.external.classify import EXCERPT_CHARS, classify_chunk  # noqa: E402
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -42,10 +42,12 @@ def _db():
     return db.connect()
 
 
-def _chapters(cur, story_id: str) -> List[Tuple[int, str]]:
-    cur.execute("SELECT chapter_order, COALESCE(title, '') FROM chapters WHERE story_id = %s ORDER BY chapter_order",
-                (story_id,))
-    return [(r[0], r[1]) for r in cur.fetchall()]
+def _chapters(cur, story_id: str) -> List[Tuple[int, str, str]]:
+    cur.execute(
+        """SELECT chapter_order, COALESCE(title, ''), LEFT(COALESCE(aggregated_text, ''), %s)
+           FROM chapters WHERE story_id = %s ORDER BY chapter_order""",
+        (EXCERPT_CHARS, story_id))
+    return [(r[0], r[1], r[2]) for r in cur.fetchall()]
 
 
 def run_pipeline(conn, client, story_id: str, text: str, source_url: Optional[str], user_id: Optional[str]) -> dict:

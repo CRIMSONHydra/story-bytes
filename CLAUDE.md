@@ -118,6 +118,10 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
   Every graph row is chapter-versioned; `kg_foreshadow_links.payoff_summary` is server-side-only and must
   never be selected for a link whose payoff is ahead of the reader (see `docs/IMPROVEMENT_PLAN.md` §2.14).
+  Extraction rules: every entity/state needs a verbatim quote found in that chapter (stored in
+  `kg_evidence`, else the fact is dropped); appearance facts and image enrichment use only what is known
+  by that chapter; a chapter is re-extracted when its content hash changes; extraction/linking prompts
+  treat the text as an unpublished manuscript; links are replaced only when a new set passes the leak guard.
 - Vector search uses HNSW indexes on `block_embeddings`, `asset_embeddings`, and `knowledge_embeddings`
 - Front-matter chapters (ToC, credits, etc.) are filtered from API responses
 - Ingest data: `uv run python ingestion/load_to_db.py processed/<file>.json --source-path <original>`

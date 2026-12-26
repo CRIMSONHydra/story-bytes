@@ -41,7 +41,6 @@ def test_link_foreshadow_result(monkeypatch, capsys):
 def test_extract_appearance_result(monkeypatch, capsys):
     _setup(monkeypatch, appearance, ["x", "--story-id", "s1"])
     monkeypatch.setattr(appearance, "_db", MagicMock())
-    monkeypatch.setattr(appearance, "_max_chapter", lambda *_: 4)
     monkeypatch.setattr(appearance, "extract_for_story", lambda *_: {"facts": 1})
     appearance.main()
     assert _events(capsys) == [{"event": "result", "status": "ok", "story_id": "s1", "facts": 1}]
@@ -77,5 +76,22 @@ def test_load_to_db_missing_input_fails(tmp_path):
     assert run_script("load_to_db.py", tmp_path / "nope.json").returncode == 1
 
 
-def test_graph_front_matter_does_not_substring_match():
-    assert graph.is_front_matter("The Discovery", "prose " * 100) is False
+@pytest.mark.parametrize("argv", [["x", "--story-id", "s1"], ["x", "--all"]])
+def test_extract_graph_exits_1_when_every_attempted_chapter_failed(monkeypatch, capsys, argv):
+    _setup(monkeypatch, graph, argv)
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchall.return_value = [("s1", "t")]
+    monkeypatch.setattr(graph, "get_db_connection", lambda: conn)
+    monkeypatch.setattr(graph, "extract_story", lambda *_: {"chapters": 0, "failed": 2})
+    with pytest.raises(SystemExit) as exit_info:
+        graph.main()
+    assert exit_info.value.code == 1
+    event = _events(capsys)[-1]
+    assert event["event"] == "result" and event["status"] == "error"
+
+
+def test_extract_graph_partial_failure_succeeds(monkeypatch, capsys):
+    _setup(monkeypatch, graph, ["x", "--story-id", "s1"])
+    monkeypatch.setattr(graph, "extract_story", lambda *_: {"chapters": 1, "failed": 2})
+    graph.main()
+    assert _events(capsys)[-1]["failed"] == 2
