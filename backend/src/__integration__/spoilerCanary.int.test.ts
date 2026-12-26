@@ -112,9 +112,25 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
   });
 
   describe('POST /chat', () => {
-    it.each(['recall', 'theory', 'foreshadowing'])('%s mode leaks nothing beyond the known findings', async (mode) => {
+    // Positive controls. rag.ts only logs graph and foreshadowing query errors, so without these a
+    // broken query would make the matching canary checks pass without testing anything.
+    const BLOCKS = [`${PAST_MARKER}_vol2`, `${PAST_MARKER}_asset_description`];
+    // Entity alias, state and relationship.
+    const GRAPH = ['The Scout', 'Exhausted but travelling', 'travels_with', 'They share a boat'];
+    // Foreshadow seed (setup + hint) and open thread with its latest visible beat.
+    const FORESHADOW = ['Aria notices soot on the lantern', 'Keep an eye on the soot', 'The Lantern: The lantern flickers'];
+    const EXTERNAL = [`${PAST_MARKER}_theory`];
+    const expectVisible = (answer: string, strings: string[]) => {
+      for (const text of strings) expect(answer).toContain(text);
+    };
+
+    it.each([
+      ['recall', [...BLOCKS, ...GRAPH]],
+      ['theory', [...BLOCKS, ...GRAPH, ...EXTERNAL]],
+      ['foreshadowing', [...BLOCKS, ...GRAPH, ...FORESHADOW]],
+    ])('%s mode leaks nothing beyond the known findings', async (mode, visible) => {
       const body = await chat({ mode });
-      expect(body.answer).toContain(`${PAST_MARKER}_vol2`);
+      expectVisible(body.answer, visible);
       expect(body.sources.length).toBeGreaterThan(0);
       expect(except(leaks(body), S5_NULL, S5_UNLINKED, S6, S7)).toEqual([]);
     });
@@ -127,7 +143,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
 
     it('falls back to saved progress when currentChapter is omitted', async () => {
       const body = await chat({ currentChapter: undefined });
-      expect(body.answer).toContain(`${PAST_MARKER}_vol2`);
+      expectVisible(body.answer, [...BLOCKS, ...GRAPH]);
       expect(except(leaks(body), S5_NULL, S5_UNLINKED, S6)).toEqual([]);
     });
 
