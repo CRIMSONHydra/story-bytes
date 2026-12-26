@@ -63,7 +63,7 @@ def classify_chunk(client, model: str, chunk: str, chapters: List[Tuple[int, str
     contents = f"Final chapter: {num_chapters}\nCHAPTER LIST:\n{chapter_list}\n\nCHUNK:\n{chunk}"
     try:
         raw = generate_text(
-            client, model, contents, tier="lite", story_id=story_id, context="classify",
+            client, model, contents, tier="main", story_id=story_id, context="classify",
             system_instruction=_SYSTEM, json_mode=True)
         return parse_classification(raw, num_chapters)
     except Exception as e:  # noqa: BLE001 - any failure is a DENY, never a leak

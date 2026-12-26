@@ -10,6 +10,8 @@ _TITLES = frozenset({
     # Illustration inserts sit at the front but depict later scenes.
     "color insert", "color inserts", "colour insert", "colour inserts",
     "insert illustration", "insert illustrations", "illustrations", "frontispiece",
+    "color illustrations", "colour illustrations", "color gallery", "colour gallery",
+    "color pages", "colour pages", "insert", "inserts", "illustration gallery",
     # Character pages introduce people who only appear later.
     "characters", "main characters", "cast of characters", "dramatis personae",
     "character introduction", "character introductions", "character profiles",

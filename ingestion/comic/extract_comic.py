@@ -34,13 +34,16 @@ Output JSON structure (matches EPUB extraction):
 """
 
 import argparse
+import io
 import logging
 import posixpath
 import re
 import sys
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, List, Optional, Tuple
+
+from PIL import Image
 
 try:  # dual import: package (pytest / -m) vs standalone CLI
     from ingestion.extractor_common import ImageWriter, run_extraction, volume_hint, write_output
@@ -52,7 +55,7 @@ except ImportError:  # pragma: no cover - standalone CLI
 
 logger = logging.getLogger(__name__)
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 
 
 def natural_sort_key(name: str) -> List:
@@ -187,10 +190,11 @@ def build_chapter_data(
     for page_name, page_data in chapter_pages:
         source_names.append(page_name)
 
+        stored_data, stored_name = _viewable(page_data, page_name)
         # Image block
         content_blocks.append({
             "type": "image",
-            "src": writer.write(page_data, page_name),
+            "src": writer.write(stored_data, stored_name),
             "archive_path": page_name,
             "alt": None,
         })
@@ -215,6 +219,16 @@ def build_chapter_data(
         "text": aggregated_text,
         "raw_html": [],
     }
+
+
+def _viewable(data: bytes, name: str) -> Tuple[bytes, str]:
+    """TIFF pages become PNG: browsers cannot show TIFF, and the image store does not take it."""
+    if PurePosixPath(name).suffix.lower() not in (".tif", ".tiff"):
+        return data, name
+    png = io.BytesIO()
+    with Image.open(io.BytesIO(data)) as page:
+        page.convert("RGB").save(png, format="PNG")
+    return png.getvalue(), str(PurePosixPath(name).with_suffix(".png"))
 
 
 def _run_ocr(image_data: bytes, lang: str = "eng", manga: bool = False) -> Optional[str]:

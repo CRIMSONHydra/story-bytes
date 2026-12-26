@@ -64,7 +64,7 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
         return story_id, title, content_type, counts, images
 
     if args.source_path and not args.source_path.is_file():
-        raise LoadError(f"Source file not found: {args.source_path}")
+        raise LoadError(f"Source file not found: {args.source_path.name}")
     options = StoryOptions(
         content_type=resolve_content_type(data, args.format),
         # Without the original file, the extracted JSON is the best stand-in; never the file name.
@@ -110,12 +110,13 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
         chapters=len(chapters), blocks=total_blocks,
         mode="append-to-story" if args.append_to_story else args.mode,
         chapters_written=counts["written"], chapters_skipped=counts["skipped"],
-        chapters_removed=counts["removed"], chapters_kept=counts["kept"], images_stored=images.stored,
+        chapters_removed=counts["removed"], chapters_kept=counts["kept"],
+        chapters_moved_kept=counts["moved_kept"], images_stored=images.stored,
         images_skipped=images.skipped, text_blocks=text_blocks, embedded=embedded,
         partial=embedded < text_blocks,
     )
     if result["partial"]:
-        reason = ("Gemini rate limit reached" if rate_limited
+        reason = ("Gemini is rate limited, unavailable or refused the key" if rate_limited
                   else "no GEMINI_API_KEY" if not client else "some blocks failed to embed")
         next_step = ("the chapter's embeddings will finish when you resume, or re-upload the same file "
                      "to the same story." if args.append_to_story
@@ -175,6 +176,8 @@ def main() -> None:
         emit_event("result", **run_load(conn, client, args))
     except LoadError as e:
         logging.error("%s", e)
+        # The backend shows this as the job's error.
+        emit_event("result", status="error", message=str(e))
         sys.exit(1)
     finally:
         conn.close()

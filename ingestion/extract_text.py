@@ -1,7 +1,7 @@
 """Extract plain-text / Markdown into the processed-JSON shape (M13).
 
 Splits on Markdown headings (`#`/`##`/`###`) or a standalone short line after a blank line that starts
-with Chapter / Ch. / Part / Prologue / Epilogue / Interlude; if none are found the whole file becomes one chapter. `--single-chapter` forces one chapter (paste/append).
+with a capitalised Chapter / Ch. / Part and a number, or Prologue / Epilogue / Interlude; if none are found the whole file becomes one chapter. `--single-chapter` forces one chapter (paste/append).
 Output matches the EPUB/comic extractors so `load_to_db.py` consumes it unchanged.
 
 Usage:
@@ -17,15 +17,19 @@ from pathlib import Path
 from typing import List, Tuple
 
 try:  # dual import: package (pytest / -m) vs standalone (ingestion/ on sys.path)
-    from ingestion.extractor_common import run_extraction, volume_hint, write_output
+    from ingestion.extractor_common import (
+        ABBREVIATED_HEADING, NAMED_HEADING, NUMBERED_HEADING, run_extraction, volume_hint, write_output,
+    )
     from ingestion.front_matter import is_front_matter
 except ImportError:  # pragma: no cover - standalone CLI
-    from extractor_common import run_extraction, volume_hint, write_output
+    from extractor_common import (
+        ABBREVIATED_HEADING, NAMED_HEADING, NUMBERED_HEADING, run_extraction, volume_hint, write_output,
+    )
     from front_matter import is_front_matter
 
 _HEADING = re.compile(r"^\s{0,3}#{1,3}\s+(.*\S)\s*$")
-_CHAPTER = re.compile(r"^(?:(?:chapter|part|prologue|epilogue|interlude)\b|ch\.)", re.IGNORECASE)
 _MAX_HEADING_CHARS = 80
+_HEADINGS = (NUMBERED_HEADING, ABBREVIATED_HEADING, NAMED_HEADING)
 
 
 def split_chapters(text: str) -> List[Tuple[str, str]]:
@@ -48,7 +52,7 @@ def split_chapters(text: str) -> List[Tuple[str, str]]:
         if heading:
             flush()
             cur_title, cur_lines[:] = heading.group(1).strip(), []
-        elif standalone and _CHAPTER.match(stripped):
+        elif standalone and any(pattern.match(stripped) for pattern in _HEADINGS):
             flush()
             cur_title, cur_lines[:] = stripped, []
         else:

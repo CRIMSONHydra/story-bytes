@@ -55,7 +55,7 @@ def test_illustration_inserts_are_front_matter(title):
 
 
 @pytest.mark.parametrize("title", [
-    "The Illustrator's Daughter", "The Insert", "Insert", "Color", "Illustrations of Grief",
+    "The Illustrator's Daughter", "The Insert", "Color", "Illustrations of Grief",
     "A Frontispiece for Murder",
 ])
 def test_story_titles_near_insert_names_are_not_front_matter(title):
@@ -75,3 +75,11 @@ def test_character_pages_are_front_matter(title):
 @pytest.mark.parametrize("title", ["The Characters We Become", "Character", "A Gallery of Characters Lost"])
 def test_story_titles_about_characters_are_not_front_matter(title):
     assert is_front_matter(title, LONG_PROSE) is False
+
+
+@pytest.mark.parametrize("title", [
+    "Color Illustrations", "Colour Illustrations", "Color Gallery", "Colour Gallery", "Color Pages",
+    "Colour Pages", "Insert", "Inserts", "Illustration Gallery",
+])
+def test_illustration_insert_titles_are_front_matter(title):
+    assert is_front_matter(title, LONG_PROSE) is True

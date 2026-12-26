@@ -38,14 +38,15 @@ _INSERT = """
 
 
 class RateLimited(Exception):
-    """Retries on 429 are exhausted; stop calling and leave the rest for a later run."""
+    """The API will not serve further calls (429 or 5xx after retries, or the key is refused); stop
+    calling and leave the rest for a later run."""
 
 
 def _embed(client, texts: List[str], story_id: str) -> List[List[float]]:
     try:
         return embed_documents(client, texts, story_id=story_id, context="embed-documents")
     except errors.APIError as e:
-        if e.code == 429:
+        if e.code in (401, 403, 429) or e.code >= 500:
             raise RateLimited from e
         raise
 
@@ -78,7 +79,7 @@ def _store(conn, sql: str, pairs: list) -> None:
 
 def _embed_pending(conn, client, story_id: str, query: str, sql: str,
                    to_input: Callable[..., str] = str) -> bool:
-    """Returns False if a rate limit stopped the run."""
+    """Returns False if the API stopped serving the run."""
     with conn, conn.cursor() as cur:
         cur.execute(query, (story_id, EMBEDDING_MODEL_TAG))
         pending = [(row[0], to_input(*row[1:])) for row in cur.fetchall()]
@@ -86,7 +87,7 @@ def _embed_pending(conn, client, story_id: str, query: str, sql: str,
         try:
             _embed_batch(conn, client, story_id, sql, pending[start:start + EMBEDDING_BATCH_SIZE])
         except RateLimited:
-            logging.error("Rate limited: embedding stopped with %d items left", len(pending) - start)
+            logging.error("Gemini is not serving requests: embedding stopped with %d items left", len(pending) - start)
             return False
         logging.info("  Embedded %d/%d", min(start + EMBEDDING_BATCH_SIZE, len(pending)), len(pending))
     return True

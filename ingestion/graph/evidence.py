@@ -27,7 +27,9 @@ def _occurs(needle: str, text: str) -> bool:
 
 def contains_name(name: str, text: str) -> bool:
     """True if the name or alias is written in `text` (case-insensitive, whole words)."""
-    return _occurs(normalize_text(name).casefold(), normalize_text(text).casefold())
+    needle = normalize_text(name).casefold()
+    # Punctuation alone names nobody.
+    return bool(re.search(r"\w", needle)) and _occurs(needle, normalize_text(text).casefold())
 
 
 def valid_quote(quote: Any, text: str) -> Optional[str]:

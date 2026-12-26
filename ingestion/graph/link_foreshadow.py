@@ -114,6 +114,19 @@ def validate_link(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+_SETUP_KINDS = ("setup", "foreshadowing", "development")
+
+
+def grounded_in_beats(link: Dict[str, Any], thread: Optional[str], beats: List[Dict[str, Any]]) -> bool:
+    """Both ends must be beats that extraction recorded (in the named thread, when one is named):
+    the model cannot place a setup or a payoff in a chapter of its own choosing."""
+    ours = [b for b in beats if not thread or b["thread"] == thread]
+    return (
+        any(b["chapter_order"] == link["setup_chapter_order"] and b["beat_kind"] in _SETUP_KINDS for b in ours)
+        and any(b["chapter_order"] == link["payoff_chapter_order"] for b in ours)
+    )
+
+
 def build_link(client: genai.Client, raw: Dict[str, Any],
                story_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Validate a raw link, guard its setup summary and hint. None if invalid or unsafe."""
@@ -175,7 +188,11 @@ def link_story(story_id: str, client: genai.Client, rebuild: bool = False) -> Di
 
         built: List[Tuple[Dict[str, Any], Optional[str]]] = []
         for raw in raw_links:
-            if not validate_link(raw):
+            fields = validate_link(raw)
+            if not fields:
+                continue
+            if not grounded_in_beats(fields, raw.get("thread"), beats):
+                stats["blocked"] += 1
                 continue
             link = build_link(client, raw, story_id)
             time.sleep(CALL_DELAY)

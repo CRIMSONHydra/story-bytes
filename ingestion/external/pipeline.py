@@ -26,7 +26,7 @@ from ingestion import db  # noqa: E402
 from ingestion.gemini import embed_documents  # noqa: E402
 from ingestion.loader.chapters import split_into_chunks  # noqa: E402
 from ingestion.models import (  # noqa: E402
-    EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, GUARD_MODEL,
+    EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, MAIN_MODEL,
 )
 from ingestion.external.classify import EXCERPT_CHARS, classify_chunk  # noqa: E402
 
@@ -77,7 +77,7 @@ def run_pipeline(conn, client, story_id: str, text: str, source_url: Optional[st
             if cur.fetchone():
                 continue  # dedup
 
-            max_chapter = classify_chunk(client, GUARD_MODEL, body, chapters, story_id)
+            max_chapter = classify_chunk(client, MAIN_MODEL, body, chapters, story_id)
             if max_chapter is None:
                 denied += 1  # DEFAULT-DENY: not stored, not embedded
                 continue

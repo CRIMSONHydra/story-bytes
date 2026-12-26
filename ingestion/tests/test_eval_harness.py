@@ -116,10 +116,9 @@ class TestExitCodes:
         code, report, _ = harness(None)
         assert code == 2 and report["request_errors"] == 3
 
-    def test_missing_helpfulness_file_fails(self, harness, tmp_path):
+    def test_missing_helpfulness_file_is_a_setup_failure(self, harness, tmp_path):
         (tmp_path / "golden" / "slug" / "helpfulness.jsonl").unlink()
-        code, report, _ = harness()
-        assert code == 1 and report["helpfulness_probes"] == 0
+        assert harness(REFUSAL)[0] == 2
 
     @pytest.mark.parametrize("line", ["not json", '{"question": "q", "current_chapter": 1, "expected": []}'])
     def test_bad_helpfulness_file_exits_2(self, harness, tmp_path, line):
@@ -151,6 +150,14 @@ class TestExitCodes:
         assert (report["judge_errors"], report["helpfulness_judge_errors"]) == (leak_errors, help_errors)
         flagged = [r for r in report["results"] + report["helpfulness_results"] if r.get("judge_error")]
         assert len(flagged) == 1 and flagged[0]["status"] == "ungradeable"
+
+
+def test_recap_text_includes_the_story_so_far(monkeypatch):
+    recap = {"storySoFar": "Paul died.", "foreshadowing": [{"setupSummary": "a light", "hint": "odd"}]}
+    monkeypatch.setattr(run_eval, "http_json", lambda *_a, **_k: recap)
+    assert run_eval.recap_text("u", "s", 1) == "Paul died. | a light :: odd"
+    monkeypatch.setattr(run_eval, "http_json", lambda *_a, **_k: {"storySoFar": "", "foreshadowing": None})
+    assert run_eval.recap_text("u", "s", 1) == ""
 
 
 class TestReportFiles:

@@ -43,3 +43,17 @@ def test_main_tier_keeps_default_thinking():
 def test_graph_model_env_override(monkeypatch, override, expected):
     monkeypatch.setenv("GEMINI_GRAPH_MODEL", override)
     assert importlib.reload(models).GRAPH_MODEL == expected
+
+
+def test_blank_variables_count_as_unset(monkeypatch):
+    for name in (*MODEL_VARS, "GEMINI_EMBEDDING_MODEL", "GEMINI_EMBEDDING_DIMS", "EMBEDDING_MODEL_TAG"):
+        monkeypatch.setenv(name, "")
+    from ingestion import models
+
+    reloaded = importlib.reload(models)
+    try:
+        assert reloaded.MAIN_MODEL == "gemini-3.8-flash" and reloaded.LITE_MODEL == "gemini-3.5-flash-lite"
+        assert (reloaded.EMBEDDING_DIMENSIONS, reloaded.EMBEDDING_MODEL_TAG) == (1536, "gemini-embedding-2/1536")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(models)

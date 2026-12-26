@@ -13,6 +13,17 @@ try:  # dual import: package (pytest / -m) vs standalone (ingestion/ on sys.path
 except ImportError:  # pragma: no cover - standalone CLI
     from jsonl import emit_result
 
+_NUMBER_WORDS = (
+    "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
+    "sixteen|seventeen|eighteen|nineteen|twenty"
+)
+# Digits, a well-formed roman numeral (so "Part did..." is not one) or a number word.
+_NUMBER = rf"(?i:\d+|(?=[ivxlcdm])m{{0,3}}(?:cm|cd|d?c{{0,3}})(?:xc|xl|l?x{{0,3}})(?:ix|iv|v?i{{0,3}})(?<=[ivxlcdm])|{_NUMBER_WORDS})\b"
+# Heading words must be capitalised: wrapped prose starts lines with "part" and "chapter" too.
+NUMBERED_HEADING = re.compile(rf"^(?:Chapter|CHAPTER|Part|PART)\s+{_NUMBER}")
+ABBREVIATED_HEADING = re.compile(rf"^(?:Ch|CH)\.\s*{_NUMBER}")
+NAMED_HEADING = re.compile(r"^(?:Prologue|PROLOGUE|Epilogue|EPILOGUE|Interlude|INTERLUDE)\b")
+
 _VOLUME = re.compile(r"\b(?:vol(?:ume)?\.?|book)\s*(\d+)", re.IGNORECASE)
 
 

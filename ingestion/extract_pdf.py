@@ -9,24 +9,19 @@ Usage:
 
 import argparse
 import logging
-import re
 import sys
 from pathlib import Path
 from typing import List, Tuple
 
 try:  # dual import: package (pytest / -m) vs standalone (ingestion/ on sys.path)
     from ingestion.extract_text import build_chapters, chapters_from_pairs, story_data, story_title
-    from ingestion.extractor_common import run_extraction, write_output
+    from ingestion.extractor_common import (
+        NAMED_HEADING, NUMBERED_HEADING, run_extraction, write_output,
+    )
 except ImportError:  # pragma: no cover
     from extract_text import build_chapters, chapters_from_pairs, story_data, story_title
-    from extractor_common import run_extraction, write_output
+    from extractor_common import NAMED_HEADING, NUMBERED_HEADING, run_extraction, write_output
 
-_NUMBER_WORDS = (
-    "one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|"
-    "sixteen|seventeen|eighteen|nineteen|twenty"
-)
-_NUMBERED = re.compile(rf"^(?:chapter|part)\s+(?:\d+|[ivxlcdm]+|{_NUMBER_WORDS})\b", re.IGNORECASE)
-_NAMED = re.compile(r"^(?:prologue|epilogue|interlude)\b", re.IGNORECASE)
 _MAX_HEADING_CHARS = 80
 
 
@@ -35,7 +30,7 @@ def _normalise(line: str) -> str:
 
 
 def _is_heading(line: str) -> bool:
-    return len(line) <= _MAX_HEADING_CHARS and bool(_NUMBERED.match(line) or _NAMED.match(line))
+    return len(line) <= _MAX_HEADING_CHARS and bool(NUMBERED_HEADING.match(line) or NAMED_HEADING.match(line))
 
 
 def split_pages(pages: List[str]) -> List[Tuple[str, str]]:
@@ -62,7 +57,7 @@ def split_pages(pages: List[str]) -> List[Tuple[str, str]]:
             if not _is_heading(stripped):
                 lines.append(line)
                 continue
-            repeats_current = top == _normalise(title) and bool(_NUMBERED.match(stripped))
+            repeats_current = top == _normalise(title) and bool(NUMBERED_HEADING.match(stripped))
             if is_top and (top == previous_top or repeats_current):
                 continue
             flush()

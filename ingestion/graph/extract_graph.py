@@ -58,13 +58,14 @@ def get_db_connection():
 def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> str:
     """A compact list of already-known entities to seed the chapter prompt.
 
-    Bounded to entities first seen in EARLIER chapters (first_chapter_order < order) so a
-    resume/reprocess run can never seed an earlier chapter with later-chapter entities.
+    Bounded to entities and aliases first seen in EARLIER chapters (first_chapter_order < order) so a
+    resume/reprocess run can never seed an earlier chapter with later-chapter names.
     """
     cursor.execute(
         """
         SELECT e.canonical_name, e.entity_type,
-               COALESCE(array_agg(DISTINCT a.alias) FILTER (WHERE a.alias IS NOT NULL), '{}')
+               COALESCE(array_agg(DISTINCT a.alias) FILTER (
+                   WHERE a.alias IS NOT NULL AND a.first_chapter_order < %s), '{}')
         FROM kg_entities e
         LEFT JOIN kg_entity_aliases a ON a.entity_id = e.entity_id
         WHERE e.story_id = %s AND e.first_chapter_order < %s
@@ -72,13 +73,20 @@ def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> 
         ORDER BY e.canonical_name
         LIMIT %s
         """,
-        (story_id, order, max_entities),
+        (order, story_id, order, max_entities),
     )
     lines = []
     for name, etype, aliases in cursor.fetchall():
         alias_str = f" (aka {', '.join(aliases)})" if aliases else ""
         lines.append(f"- {name} [{etype}]{alias_str}")
     return "\n".join(lines)
+
+
+def _preferred(by_type: Dict[str, str]) -> Optional[str]:
+    """Which of the same-named entities a bare name means: the character, else the only one."""
+    if "character" in by_type:
+        return by_type["character"]
+    return next(iter(by_type.values())) if len(by_type) == 1 else None
 
 
 def extract_chapter(client: genai.Client, title: str, order: int, digest: str, text: str,
@@ -129,7 +137,7 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
         writer.add_evidence(cursor, story_id, subject_type, subject_id, order, block_id, quote)
 
     # Entities first (so relationships/events can resolve names to ids).
-    resolved: Dict[str, str] = {}  # extracted name -> entity_id
+    resolved: Dict[str, Dict[str, str]] = {}  # extracted name -> type -> entity_id
     for ent in data.get("entities", []) or []:
         name = (ent.get("name") or "").strip()
         if not name:
@@ -142,15 +150,15 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
             continue
         canonical = index.resolve(name, ent.get("known_entity"))
         canonical = canonical or name
-        entity_id = name_to_id.get(canonical)
+        entity_type = writer.entity_type_of(ent.get("type"))
+        entity_id = name_to_id.get((entity_type, canonical))
         if entity_id is None:
             entity_id = writer.upsert_entity(
-                cursor, story_id, canonical, (ent.get("type") or "character"),
-                ent.get("description"), order,
+                cursor, story_id, canonical, entity_type, ent.get("description"), order,
             )
-            name_to_id[canonical] = entity_id
+            name_to_id[(entity_type, canonical)] = entity_id
             index.add(canonical)
-        resolved[name] = entity_id
+        resolved.setdefault(name, {})[entity_type] = entity_id
         add_evidence("entity", entity_id, quote)
         # Aliases: the mention name itself (if different) + explicit new_aliases.
         aliases = written_aliases(ent.get("new_aliases"))
@@ -169,9 +177,11 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
     def resolve_id(nm: str) -> Optional[str]:
         nm = (nm or "").strip()
         if nm in resolved:
-            return resolved[nm]
+            return _preferred(resolved[nm])
         canonical = index.resolve(nm)
-        return name_to_id.get(canonical) if canonical else None
+        if not canonical:
+            return None
+        return _preferred({kind: eid for (kind, known), eid in name_to_id.items() if known == canonical})
 
     for rel in data.get("relationships", []) or []:
         sid = resolve_id(rel.get("source_name", ""))

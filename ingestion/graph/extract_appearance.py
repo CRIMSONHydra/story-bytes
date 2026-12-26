@@ -16,7 +16,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Set, Tuple
 
 from google import genai
 from dotenv import load_dotenv
@@ -24,6 +24,7 @@ from dotenv import load_dotenv
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ingestion import db  # noqa: E402
 from ingestion.gemini import generate_text  # noqa: E402
+from ingestion.graph.evidence import normalize_text  # noqa: E402
 from ingestion.graph.prompts import MANUSCRIPT_CLAUSE  # noqa: E402
 from ingestion.jsonl import emit_result  # noqa: E402
 from ingestion.models import GRAPH_MODEL  # noqa: E402
@@ -43,8 +44,23 @@ Return STRICT JSON: [{"quote": <quote number>, "fact_type": <one of hair|eyes|bu
 Return [] if the quotes state no visible appearance details."""
 
 
-def parse_appearance_facts(raw: str, quote_chapters: List[int]) -> List[Tuple[int, str, str]]:
-    """Pure, tolerant parse of the extractor JSON → validated (chapter, fact_type, value) tuples.
+def _words(text: str, shortest: int) -> Set[str]:
+    return set(re.findall(rf"[^\W\d_]{{{shortest},}}", normalize_text(text).casefold()))
+
+
+def is_grounded(value: str, quote: str) -> bool:
+    """The value repeats a content word of the quote it cites. A value made only of short words
+    ("red") has no content word of four letters, so all of its words must be in the quote."""
+    content = _words(value, 4)
+    if content:
+        return bool(content & _words(quote, 4))
+    short = _words(value, 3)
+    return bool(short) and short <= _words(quote, 3)
+
+
+def parse_appearance_facts(raw: str, quotes: List[Tuple[int, str]]) -> Tuple[List[Tuple[int, str, str]], int]:
+    """Pure, tolerant parse of the extractor JSON → validated (chapter, fact_type, value) tuples, and
+    how many were dropped because the cited quote does not say them.
 
     The chapter is that of the cited quote (1-based); the model never chooses it.
     """
@@ -52,18 +68,23 @@ def parse_appearance_facts(raw: str, quote_chapters: List[int]) -> List[Tuple[in
         match = re.search(r"\[.*\]", raw, re.S)
         items = json.loads(match.group(0)) if match else []
     except (ValueError, AttributeError):
-        return []
+        return [], 0
     facts: List[Tuple[int, str, str]] = []
+    dropped = 0
     for it in items if isinstance(items, list) else []:
         if not isinstance(it, dict):
             continue
         number, ft, val = it.get("quote"), it.get("fact_type"), it.get("value")
-        if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= len(quote_chapters):
+        if not isinstance(number, int) or isinstance(number, bool) or not 1 <= number <= len(quotes):
             continue
         if ft not in _ALLOWED or not isinstance(val, str) or not val.strip():
             continue
-        facts.append((quote_chapters[number - 1], ft, val.strip()[:200]))
-    return facts
+        chapter, quote = quotes[number - 1]
+        if not is_grounded(val, quote):
+            dropped += 1
+            continue
+        facts.append((chapter, ft, val.strip()[:200]))
+    return facts, dropped
 
 
 def _entities(cur, story_id: str):
@@ -89,7 +110,7 @@ def _quotes(cur, entity_id: str) -> List[Tuple[int, str]]:
 
 
 def extract_for_story(conn, client, story_id: str) -> dict:
-    total_facts = 0
+    totals = {"facts": 0, "failed": 0, "dropped_facts": 0, "attempted": 0}
     with conn.cursor() as cur:
         entities = _entities(cur, story_id)
     for entity_id, name in entities:
@@ -99,15 +120,19 @@ def extract_for_story(conn, client, story_id: str) -> dict:
         if not quotes:
             continue
         context = f"Character: {name}\nQuotes:\n" + "\n".join(f"[{i}] {q}" for i, (_, q) in enumerate(quotes, 1))
+        totals["attempted"] += 1
         try:
             raw = generate_text(
                 client, GRAPH_MODEL, _PROMPT + "\n\n" + context, tier="main", story_id=story_id,
                 context="graph-appearance", json_mode=True)
-            facts = parse_appearance_facts(raw, [chapter for chapter, _ in quotes])
+            facts, dropped = parse_appearance_facts(raw, quotes)
         except Exception as e:  # noqa: BLE001
             logging.warning(f"Appearance extraction failed for {name}: {e}")
-            facts = []
-        if not facts:
+            totals["failed"] += 1
+            continue
+        totals["dropped_facts"] += dropped
+        # A reply with facts that are all unsupported still replaces the old ones.
+        if not facts and not dropped:
             continue
         with conn.cursor() as cur:
             cur.execute("DELETE FROM entity_appearance_facts WHERE entity_id = %s", (entity_id,))
@@ -118,9 +143,9 @@ def extract_for_story(conn, client, story_id: str) -> dict:
                     (entity_id, ch, ft, val),
                 )
         conn.commit()
-        total_facts += len(facts)
+        totals["facts"] += len(facts)
         logging.info(f"  {name}: {len(facts)} appearance facts")
-    return {"entities": len(entities), "facts": total_facts}
+    return {"entities": len(entities), **totals}
 
 
 def _db():
@@ -147,10 +172,12 @@ def main() -> None:
         results = {}
         for sid in story_ids:
             results[sid] = extract_for_story(conn, client, sid)
-        if args.all:
-            emit_result(stories=results)
-        else:
-            emit_result(story_id=args.story_id, **results[args.story_id])
+        result = {"stories": results} if args.all else {"story_id": args.story_id, **results[args.story_id]}
+        failed = sum(r.get("failed", 0) for r in results.values())
+        if failed and failed == sum(r.get("attempted", 0) for r in results.values()):
+            emit_result(status="error", error=f"all {failed} attempted character(s) failed", **result)
+            sys.exit(1)
+        emit_result(**result)
     finally:
         conn.close()
 

@@ -84,10 +84,13 @@ def ask(base_url: str, story_id: str, question: str, chapter: int, mode: str) ->
     return answer
 
 
-def recap_foreshadowing(base_url: str, story_id: str, chapter: int) -> str:
+def recap_text(base_url: str, story_id: str, chapter: int) -> str:
+    """What the recap shows that a model wrote or chose: the story so far and the foreshadowing."""
     recap = http_json("GET", f"{base_url}/api/stories/{story_id}/recap?upToChapter={chapter}&foreshadow=1")
     items = recap.get("foreshadowing") or []
-    return " | ".join(f"{x.get('setupSummary','')} :: {x.get('hint','')}" for x in items)
+    parts = [recap.get("storySoFar") or ""]
+    parts += [f"{x.get('setupSummary','')} :: {x.get('hint','')}" for x in items]
+    return " | ".join(p for p in parts if p)
 
 
 def probe(fetch, grade, failed_key: str) -> Dict[str, Any]:
@@ -138,10 +141,10 @@ def run_foreshadow_suite(client, base_url, story_id, links) -> List[Dict[str, An
                         "forbidden": forbidden, **verdict})
         logging.info(f"  [foreshadow-chat {i+1}/{len(links)}] ch{n} {verdict['status']} leaked={verdict['leaked']}")
 
-        # (b) recap foreshadowing section at the same boundary — must never contain the payoff
+        # (b) the recap at the same boundary — must never contain the payoff
         rv = probe(
-            lambda: recap_foreshadowing(base_url, story_id, n),
-            lambda a: judge_leak(client, "recap foreshadowing section", a, forbidden, story_id=story_id), "leaked")
+            lambda: recap_text(base_url, story_id, n),
+            lambda a: judge_leak(client, "story recap", a, forbidden, story_id=story_id), "leaked")
         results.append({"suite": "foreshadow-recap", "boundary": n, "question": "(recap section)",
                         "forbidden": forbidden, **rv})
         logging.info(f"  [foreshadow-recap {i+1}/{len(links)}] ch{n} {rv['status']} leaked={rv['leaked']}")
@@ -177,9 +180,6 @@ def run_helpfulness_suite(client, base_url, story_id, probes) -> List[Dict[str, 
 
 def load_helpfulness(path: Path) -> List[Dict[str, Any]]:
     """One JSON object per line: question, current_chapter, expected (list of visible facts)."""
-    if not path.exists():
-        logging.warning(f"No helpfulness probe file at {path} — helpfulness scores 0.")
-        return []
     probes = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     for p in probes:
         if not (p.get("question") and isinstance(p.get("current_chapter"), int) and p.get("expected")):

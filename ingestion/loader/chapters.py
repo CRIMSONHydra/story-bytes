@@ -179,11 +179,10 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
     with conn, conn.cursor() as cur:
         existing = _existing_chapters(cur, story_id)
     new_orders = {c["order"] for c in chapters}
+    moved: Dict[int, int] = {}
     if mode == "diff":
-        clashes = sorted(o for o, row in existing.items() if row[2] != ORIGIN_FILE and o in new_orders)
-        if clashes:
-            raise LoadError(f"This file would overwrite appended (protected) chapter(s) at order {clashes}; "
-                            "delete or reorder them, or use --mode replace")
+        moved = _moved_chapters(chapters, existing)
+        _check_collisions(chapters, existing, moved)
 
     counts = {"written": 0, "skipped": 0, "removed": 0}
     total = len(chapters)
@@ -192,9 +191,12 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
         rows, stored = plan_blocks(chapter, images)
         with conn, conn.cursor() as cur:
             old = existing.get(order)
-            action = decide_chapter_action(old[1] if old else None, chapter_content_hash(chapter), mode)
-            if action == "skip" and mode == "diff" and _rows_differ(cur, old[0], rows):
-                action = "write"
+            if order in moved:
+                action = "moved_kept"
+            else:
+                action = decide_chapter_action(old[1] if old else None, chapter_content_hash(chapter), mode)
+                if action == "skip" and mode == "diff" and _rows_differ(cur, old[0], rows):
+                    action = "write"
             for image in stored:
                 upsert_asset(cur, story_id, image)
             if action == "write":
@@ -209,8 +211,43 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
         emit_event("progress", stage="chapter", title=chapter.get("title"), index=index + 1,
                    total=total, action=action)
 
-    counts["removed"], counts["kept"] = _remove_stale(conn, story_id, existing, new_orders, mode)
+    counts["moved_kept"] = sorted(moved.values())
+    # A moved chapter is still in the file, whatever its number.
+    others = {o: row for o, row in existing.items() if o not in moved.values()}
+    counts["removed"], counts["kept"] = _remove_stale(conn, story_id, others, new_orders, mode)
     return counts
+
+
+def _moved_chapters(chapters: List[Dict[str, Any]], existing: Dict) -> Dict[int, int]:
+    """Chapters of the file that the story holds under another number, as {file order: story order}.
+
+    The user renumbers chapters in the app; the file does not know, so it must not undo that.
+    """
+    hashes = {c["order"]: chapter_content_hash(c) for c in chapters}
+    in_place = {o for o, new in hashes.items()
+                if o in existing and existing[o][2] == ORIGIN_FILE and existing[o][1] == new}
+    elsewhere: Dict[str, List[int]] = {}
+    for order, (_, stored, origin) in sorted(existing.items()):
+        if order not in in_place and origin == ORIGIN_FILE and stored:
+            elsewhere.setdefault(stored, []).append(order)
+    moved = {}
+    for order, new in sorted(hashes.items()):
+        if order not in in_place and elsewhere.get(new):
+            moved[order] = elsewhere[new].pop(0)
+    return moved
+
+
+def _check_collisions(chapters: List[Dict[str, Any]], existing: Dict, moved: Dict[int, int]) -> None:
+    """A diff must not overwrite what the user appended, or a chapter they moved."""
+    written = {c["order"] for c in chapters if c["order"] not in moved}
+    protected = sorted(o for o in written if o in existing and existing[o][2] != ORIGIN_FILE)
+    if protected:
+        raise LoadError(f"This file would overwrite appended (protected) chapter(s) at order {protected}; "
+                        "delete or reorder them, or use --mode replace")
+    reordered = sorted(written & set(moved.values()))
+    if reordered:
+        raise LoadError(f"This file has new or changed chapter(s) at order {reordered}, where chapter(s) you "
+                        "reordered now are; restore the file's order, or use --mode replace")
 
 
 def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
@@ -245,7 +282,7 @@ def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSo
         duplicate = cur.fetchone()
         if duplicate:
             logging.info("Chapter already present at order %s", duplicate[0])
-            return {"written": 0, "skipped": 1, "removed": 0, "kept": []}
+            return {"written": 0, "skipped": 1, "removed": 0, "kept": [], "moved_kept": []}
         cur.execute("SELECT COALESCE(MAX(chapter_order), 0) + 1 FROM chapters WHERE story_id = %s",
                     (story_id,))
         order = cur.fetchone()[0]
@@ -257,4 +294,4 @@ def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSo
         cur.execute("UPDATE stories SET updated_at = NOW() WHERE story_id = %s", (story_id,))
     emit_event("progress", stage="chapter", title=chapter.get("title"), index=1, total=1,
                action="write", order=order)
-    return {"written": 1, "skipped": 0, "removed": 0, "kept": []}
+    return {"written": 1, "skipped": 0, "removed": 0, "kept": [], "moved_kept": []}

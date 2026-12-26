@@ -1,7 +1,12 @@
 """Tests for ingestion/comic/extract_comic.py."""
 
+import io
 import json
+import zipfile
 
+
+import pytest
+from PIL import Image
 
 from ingestion.comic.extract_comic import (
     group_into_chapters,
@@ -245,6 +250,22 @@ class TestProcessComic:
         data, _ = _extract(tmp_path, ["a/1.png", "a/2.png", "b/1.png"], chapter_breaks=[0, 1])
         assert [len(_pages(c)) for c in data["chapters"]] == [1, 2]
         assert data["chapter_breaks_detected"] is True
+
+
+@pytest.mark.parametrize("name", ["p1.tif", "p1.tiff"])
+def test_tiff_pages_are_stored_as_png(tmp_path, name):
+    page = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(page, format="TIFF")
+    src = tmp_path / "book.cbz"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr(name, page.getvalue())
+    out = tmp_path / "out"
+    data = json.loads(process_comic(src, out).read_text())
+
+    block = data["chapters"][0]["content"][0]
+    assert block["archive_path"] == name and block["src"].endswith(".png")
+    with Image.open(out / block["src"]) as stored:
+        assert stored.format == "PNG"
 
 
 class TestComicCli:

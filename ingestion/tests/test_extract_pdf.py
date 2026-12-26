@@ -43,14 +43,14 @@ class TestSplitPages:
         assert "later secret" not in chapters[0][1] and chapters[1][1] == "later secret"
 
     @pytest.mark.parametrize("heading", [
-        "Chapter 12", "CHAPTER XIV", "Part Two", "chapter twenty: End", "Prologue",
+        "Chapter 12", "CHAPTER XIV", "Part Two", "Chapter twenty: End", "Prologue",
         "Epilogue - Home", "Interlude",
     ])
     def test_heading_forms(self, heading):
         assert _titles([f"intro\n{heading}\nbody"]) == ["", heading]
 
     @pytest.mark.parametrize("line", [
-        "chapter of my life was over.", "Part of me knew.", "Ch. 5", "Chapter", "Chapters 1 and 2",
+        "chapter of my life was over.", "Part of me knew.", "part two of the plan", "Part did not return.", "Ch. 5", "Chapter", "Chapters 1 and 2",
         "Chapter 1 " + "long " * 20,
     ])
     def test_prose_and_loose_forms_do_not_split(self, line):

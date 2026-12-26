@@ -26,6 +26,8 @@ def _no_usage_database(monkeypatch):
     from ingestion import gemini
 
     monkeypatch.setattr(gemini, "_usage_conn", None)
+    # load_to_db.main() sets this for its process; here it must not outlive the test.
+    monkeypatch.setattr(gemini, "_account_id", None)
     monkeypatch.setattr(gemini, "_connect_usage", lambda: MagicMock(closed=0))
 
 
