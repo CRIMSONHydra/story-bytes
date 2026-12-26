@@ -17,18 +17,23 @@ vi.mock('../jobs/progress', () => ({
 }));
 vi.mock('../jobs/queue', () => ({ cancelQueuedJob: vi.fn(), enqueueIngest: vi.fn() }));
 vi.mock('../jobs/cancellation', () => ({ abortRun: vi.fn() }));
+vi.mock('../services/pendingUploads', () => ({ discardPending: vi.fn() }));
 
 import { createApp } from '../app';
 import { env } from '../config/env';
 import { abortRun } from '../jobs/cancellation';
 import { getIngestJob, listIngestJobs, getJobEvents, setIngestStatus } from '../jobs/progress';
 import { cancelQueuedJob } from '../jobs/queue';
+import { discardPending } from '../services/pendingUploads';
 
 const job = { jobId: 'j1', filename: 'x.epub', seriesTitle: null, status: 'completed', storyId: 's1', error: null, queue: 'ingest', createdAt: '', updatedAt: '' };
 const queuedJob = { ...job, status: 'queued', storyId: null };
 
 describe('job API', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(discardPending).mockResolvedValue(undefined);
+  });
 
   it('GET /api/jobs/:jobId returns the job + event stream', async () => {
     vi.mocked(getIngestJob).mockResolvedValueOnce(job as never);
@@ -90,6 +95,26 @@ describe('job API', () => {
     const res = await request(createApp()).post('/api/admin/jobs/j1/cancel');
     expect(res.status).toBe(409);
     expect(abortRun).not.toHaveBeenCalled();
+  });
+
+  it.each(['awaiting_confirmation', 'queued'])('cancelling a %s job deletes its stored upload', async (status) => {
+    vi.mocked(getIngestJob).mockResolvedValueOnce({ ...queuedJob, status } as never);
+    vi.mocked(setIngestStatus).mockResolvedValueOnce(true);
+    expect((await request(createApp()).post('/api/admin/jobs/j1/cancel')).status).toBe(200);
+    expect(discardPending).toHaveBeenCalledWith('j1');
+  });
+
+  it('shows the upload suggestion to admins only', async () => {
+    const waiting = { ...job, status: 'awaiting_confirmation', suggestion: { as: 'chapter' } };
+    vi.mocked(getIngestJob).mockResolvedValue(waiting as never);
+    vi.mocked(getJobEvents).mockResolvedValue([]);
+    expect((await request(createApp()).get('/api/jobs/j1')).body.job.suggestion).toEqual({ as: 'chapter' });
+    env.adminToken = 'secret';
+    try {
+      expect((await request(createApp()).get('/api/jobs/j1')).body.job.suggestion).toBeNull();
+    } finally {
+      env.adminToken = undefined;
+    }
   });
 
   describe('stderr tails', () => {

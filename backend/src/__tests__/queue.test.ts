@@ -14,16 +14,21 @@ vi.mock('../jobs/progress', () => ({
   INTERRUPTED: 'interrupted by restart',
   createIngestJob: vi.fn(), listQueuedJobs: vi.fn(), logJobError: vi.fn(), reconcileStaleJobs: vi.fn(),
   setIngestStatus: vi.fn(), touchJob: vi.fn(), recordJobEvent: vi.fn(), setJobStory: vi.fn(),
+  expireUnconfirmed: vi.fn(),
 }));
 vi.mock('../jobs/handlers/ingest', () => ({ runIngestPipeline: vi.fn() }));
+vi.mock('../services/pendingUploads', () => ({ sweepPendingUploads: vi.fn(), discardPending: vi.fn() }));
+vi.mock('../jobs/handlers/ingestContinue', () => ({ runIngestContinue: vi.fn() }));
 vi.mock('../jobs/handlers/theorySubmit', () => ({ runTheoryPipeline: vi.fn() }));
 
 import { env } from '../config/env';
 import { runningJobIds } from '../jobs/cancellation';
 import { runIngestPipeline } from '../jobs/handlers/ingest';
 import { runTheoryPipeline } from '../jobs/handlers/theorySubmit';
-import { createIngestJob, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
-import { cancelQueuedJob, reconcileJobs, startJobs, stopJobs } from '../jobs/queue';
+import { createIngestJob, expireUnconfirmed, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
+import { runIngestContinue } from '../jobs/handlers/ingestContinue';
+import { sweepPendingUploads } from '../services/pendingUploads';
+import { cancelQueuedJob, enqueueIngestContinue, reconcileJobs, startJobs, stopJobs } from '../jobs/queue';
 import { JOB_TIMEOUT_MS, SCRIPT_TIMEOUT_MS } from '../jobs/timeouts';
 
 const HOUR = 3600;
@@ -36,6 +41,7 @@ let reconciledAtBoot = 0;
 beforeAll(async () => {
   env.databaseUrl = 'postgresql://unused';
   vi.mocked(reconcileStaleJobs).mockResolvedValue(0);
+  vi.mocked(expireUnconfirmed).mockResolvedValue(0);
   vi.mocked(listQueuedJobs).mockResolvedValue([]);
   await startJobs();
   expiry = Object.fromEntries(boss.updateQueue.mock.calls.map(([name, o]) => [name, o.expireInSeconds]));
@@ -52,6 +58,7 @@ describe('startJobs', () => {
     expect(expiry).toEqual({
       ingest: 2.5 * HOUR + 300, 'enrich-story': 6 * HOUR + 300, backfill: 6 * HOUR + 300,
       'theory-submission': 0.5 * HOUR + 300, 'embed-chapter': 0.5 * HOUR + 300,
+      'ingest-continue': 2 * HOUR + 300,
     });
     for (const [queue, ms] of Object.entries(JOB_TIMEOUT_MS)) expect(expiry[queue] * 1000).toBeGreaterThan(ms);
     expect(Math.max(...Object.values(SCRIPT_TIMEOUT_MS))).toBe(6 * HOUR * 1000);
@@ -108,5 +115,27 @@ describe('cancelQueuedJob', () => {
     boss.getJobById.mockResolvedValueOnce({ state: 'active', data: { workDir } });
     await cancelQueuedJob('ingest', 'j2');
     await expect(stat(workDir)).resolves.toBeDefined();
+  });
+});
+
+describe('confirmed uploads', () => {
+  it('run on their own queue under the same job id, then are enriched', async () => {
+    boss.send.mockResolvedValue('j9');
+    const data = { filePath: '/f', jsonPath: '/j', target: { as: 'volume' as const } };
+    await enqueueIngestContinue('j9', data);
+    expect(boss.send).toHaveBeenCalledWith('ingest-continue', data, { id: 'j9', retryLimit: 0 });
+
+    vi.mocked(runIngestContinue).mockResolvedValue('story-9');
+    await workers['ingest-continue']([{ id: 'j9', data, signal: new AbortController().signal }]);
+    expect(runIngestContinue).toHaveBeenCalledWith('j9', data, expect.any(AbortSignal));
+    expect(createIngestJob).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ storyId: 'story-9' }));
+  });
+
+  it('expire when left unconfirmed, and their files are swept', async () => {
+    vi.mocked(expireUnconfirmed).mockClear().mockResolvedValue(1);
+    vi.mocked(sweepPendingUploads).mockClear();
+    await reconcileJobs();
+    expect(expireUnconfirmed).toHaveBeenCalled();
+    expect(sweepPendingUploads).toHaveBeenCalled();
   });
 });

@@ -595,3 +595,13 @@ UPDATE ingest_jobs j SET queue = 'embed-chapter'
 FROM chapters c WHERE j.queue = 'ingest' AND c.metadata->>'appendJobId' = j.job_id;
 CREATE INDEX IF NOT EXISTS idx_ingest_jobs_live_story ON ingest_jobs (story_id)
     WHERE status IN ('queued', 'active');
+
+-- ---------------------------------------------------------------------------
+--  Uploads awaiting confirmation (migration 1700000000016)
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE ingest_jobs DROP CONSTRAINT IF EXISTS ingest_jobs_status_check;
+ALTER TABLE ingest_jobs ADD CONSTRAINT ingest_jobs_status_check CHECK (status IN
+    ('queued', 'active', 'awaiting_confirmation', 'completed', 'failed', 'cancelled'));
+ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS extracted_json TEXT;
+ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS suggestion JSONB;

@@ -160,7 +160,8 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | PUT | `/api/stories/:storyId/progress` | Update reading progress |
 | GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |
 | GET/POST | `/api/users`, `/api/users/:id` | Profiles CRUD (M4); `x-user-id` header selects the active profile |
-| POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below |
+| POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter) |
+| POST | `/api/admin/jobs/:jobId/confirm` | Answer for a break-less upload: `{as:'chapter', storyId, title?}` or `{as:'volume', seriesTitle?, volumeNumber?}` → 202 |
 | GET | `/api/jobs/:jobId` | Ingest job status + event stream (M5) |
 | GET | `/api/admin/jobs` | Recent ingest jobs (admin) · `POST /api/admin/jobs/:jobId/cancel` |
 | PATCH | `/api/admin/stories/:storyId` | Set `{seriesTitle?, volumeNumber?}` (admin). `volume_number` is the only series order; NULL is never a prior volume (`listSeriesVolumes` in `services/spoilerScope.ts`) |
@@ -237,6 +238,13 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   the script's process group (SIGTERM, SIGKILL after 5 s). A script that exits 0 without a `result`
   event has failed. `reconcileJobs` (boot + every 5 min) fails rows nothing is running. Uploads of
   identical bytes reuse a job only if it is in flight (active within 1 h) or completed with a live story.
+- **Uploads without chapter breaks** (`chapter_breaks_detected` false, or at most one story chapter)
+  stop after extraction as `awaiting_confirmation` with a `suggestion` (admin-only on `GET /api/jobs/:jobId`);
+  the file and extraction wait in `<DATA_DIR>/pending/<jobId>/`. Confirming queues `ingest-continue` under
+  the same job id (`chapter` appends, `volume` loads a new story). Waiting does not make a story busy;
+  unconfirmed jobs are cancelled after 7 days, and reconciliation sweeps unused pending files. A
+  `targetStoryId` upload appends without asking, and so does not wait; re-uploading a file that already
+  is a story does not ask either.
 - **Shutdown** (`jobs/shutdown.ts`, SIGINT/SIGTERM/SIGHUP): running scripts are aborted and their rows
   failed ("interrupted by shutdown") before pg-boss drains; a signal more than 1 s later kills them
   outright and exits. Reconciliation never touches a job this process is running.

@@ -1,7 +1,7 @@
 /** How long each script and each queued job may run. */
 
 import {
-  QUEUE_INGEST, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER,
+  QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER,
 } from './types';
 
 const MINUTE_MS = 60 * 1000;
@@ -18,6 +18,7 @@ export const SCRIPT_TIMEOUT_MS = {
 /** Budget of a whole job: all its scripts together. */
 export const JOB_TIMEOUT_MS: Record<string, number> = {
   [QUEUE_INGEST]: SCRIPT_TIMEOUT_MS.extract + SCRIPT_TIMEOUT_MS.load,
+  [QUEUE_INGEST_CONTINUE]: SCRIPT_TIMEOUT_MS.load,
   [QUEUE_ENRICH]: SCRIPT_TIMEOUT_MS.graph,
   [QUEUE_BACKFILL]: SCRIPT_TIMEOUT_MS.graph,
   [QUEUE_THEORY]: SCRIPT_TIMEOUT_MS.theory,

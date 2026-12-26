@@ -426,6 +426,9 @@ Phase 1 (Fix embeddings)
 - [ ] Relink identities automatically after a renumber, regroup or chapter reorder/delete (links are dropped today)
 - [x] Serve images from the asset store (`DATA_DIR`); portraits persisted there, self-healing, with an atomic
   daily cap (migration 1700000000014; run `pnpm migrate:up`)
+- [x] Uploads without chapter breaks wait to be confirmed as a chapter or a volume (API; migration
+  1700000000016, run `pnpm migrate:up`)
+- [ ] Upload UI for confirming them
 
 ## Key Decisions
 

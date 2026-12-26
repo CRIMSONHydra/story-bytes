@@ -10,20 +10,43 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../services/pythonRunner', () => ({ runPythonJson: vi.fn() }));
 vi.mock('../jobs/progress', () => ({
   recordJobEvent: vi.fn(), setIngestStatus: vi.fn(), setJobStory: vi.fn(), logJobError: vi.fn(),
+  getIngestJob: vi.fn(), setAwaitingConfirmation: vi.fn(),
 }));
+vi.mock('../services/extraction', async (load) => ({
+  ...(await load<typeof import('../services/extraction')>()),
+  readExtraction: vi.fn(), writeExtraction: vi.fn(),
+}));
+vi.mock('../services/pendingUploads', () => ({ keepUpload: vi.fn(), discardPending: vi.fn() }));
+vi.mock('../services/uploadSuggestion', () => ({ suggestUploadTarget: vi.fn() }));
 vi.mock('../controllers/assets', () => ({ getProjectRoot: () => '/proj' }));
 vi.mock('fs/promises', () => ({ unlink: vi.fn().mockResolvedValue(undefined), rm: vi.fn().mockResolvedValue(undefined) }));
 
 import { runIngestPipeline } from '../jobs/handlers/ingest';
 import { runPythonJson } from '../services/pythonRunner';
-import { setIngestStatus, setJobStory, recordJobEvent, logJobError } from '../jobs/progress';
+import {
+  setIngestStatus, setJobStory, recordJobEvent, logJobError, getIngestJob, setAwaitingConfirmation,
+} from '../jobs/progress';
+import { readExtraction, writeExtraction, type Extraction } from '../services/extraction';
+import { keepUpload, discardPending } from '../services/pendingUploads';
+import { suggestUploadTarget } from '../services/uploadSuggestion';
 import { env } from '../config/env';
 import { getDataDir, getProjectRoot } from '../services/paths';
 
 const data = { filePath: '/proj/processed/j/x.epub', workDir: '/proj/processed/j', filename: 'x.epub', ext: '.epub' };
 
+const chapters = (n: number) => Array.from({ length: n }, (_, order) => ({ order, title: null, content: [] }));
+const volume: Extraction = { title: 'x', chapter_breaks_detected: true, chapters: chapters(3) };
+const flat: Extraction = { title: 'x', chapter_breaks_detected: false, chapters: chapters(1) };
+
 describe('runIngestPipeline', () => {
   beforeEach(() => {
+    vi.mocked(readExtraction).mockReset().mockResolvedValue(volume);
+    vi.mocked(writeExtraction).mockReset();
+    vi.mocked(getIngestJob).mockReset().mockResolvedValue(null);
+    vi.mocked(setAwaitingConfirmation).mockReset().mockResolvedValue(true);
+    vi.mocked(keepUpload).mockReset().mockResolvedValue('/data/pending/j1');
+    vi.mocked(discardPending).mockReset().mockResolvedValue(undefined);
+    vi.mocked(suggestUploadTarget).mockReset().mockResolvedValue([]);
     vi.mocked(runPythonJson).mockReset();
     vi.mocked(recordJobEvent).mockReset().mockResolvedValue(undefined);
     vi.mocked(setIngestStatus).mockReset().mockResolvedValue(true);
@@ -171,5 +194,99 @@ describe('runIngestPipeline', () => {
     const events = vi.mocked(recordJobEvent).mock.calls.map((c) => c[1].event);
     expect(events).not.toContain('completed');
     expect(events).not.toContain('partial');
+  });
+
+  describe('uploads without chapter breaks', () => {
+    const ran = () => vi.mocked(runPythonJson).mock.calls.map((c) => c[1][0]);
+    const extracted = () => vi.mocked(runPythonJson).mockResolvedValue({
+      result: { event: 'result', story_id: 's-1' }, events: [], stderrTail: '',
+    });
+
+    it('waits for confirmation with a suggestion, without loading anything', async () => {
+      extracted();
+      vi.mocked(readExtraction).mockResolvedValue(flat);
+      vi.mocked(suggestUploadTarget).mockResolvedValue([
+        { storyId: 's-a', title: 'X', seriesTitle: null, volumeNumber: null, lastChapterOrder: 4 },
+      ]);
+
+      expect(await runIngestPipeline('j1', { ...data, seriesTitle: 'Saga', volumeNumber: 2 })).toBeNull();
+
+      expect(ran()).toEqual(['ingestion/epub/extract_epub.py']);
+      expect(suggestUploadTarget).toHaveBeenCalledWith('x.epub', 'Saga');
+      expect(keepUpload).toHaveBeenCalledWith('j1', data.workDir);
+      const [jobId, jsonPath, suggestion] = vi.mocked(setAwaitingConfirmation).mock.calls[0];
+      expect(jobId).toBe('j1');
+      expect(jsonPath).toBe(resolve('/data/pending/j1', 'x.json'));
+      expect(suggestion).toMatchObject({
+        as: 'chapter', targetStoryId: 's-a', nextChapterOrder: 5, title: 'x', volumeNumber: 2,
+        candidates: [expect.objectContaining({ storyId: 's-a' })],
+      });
+      expect(setIngestStatus).not.toHaveBeenCalledWith('j1', 'completed', expect.anything());
+      expect(vi.mocked(recordJobEvent).mock.calls.at(-1)?.[1].event).toBe('awaiting_confirmation');
+      expect(discardPending).not.toHaveBeenCalled();
+    });
+
+    it('suggests no target in an empty library', async () => {
+      vi.mocked(readExtraction).mockResolvedValue(flat);
+      extracted();
+      await runIngestPipeline('j1', data);
+      expect(vi.mocked(setAwaitingConfirmation).mock.calls[0][2])
+        .toMatchObject({ targetStoryId: null, nextChapterOrder: null, candidates: [] });
+    });
+
+    it('deletes the stored upload when the job was cancelled meanwhile', async () => {
+      vi.mocked(readExtraction).mockResolvedValue(flat);
+      extracted();
+      vi.mocked(setAwaitingConfirmation).mockResolvedValue(false);
+      await runIngestPipeline('j1', data);
+      expect(discardPending).toHaveBeenCalledWith('j1');
+    });
+
+    it('asks about an EPUB with one story chapter among front matter', async () => {
+      vi.mocked(readExtraction).mockResolvedValue({
+        ...volume,
+        chapters: [{ order: 0, is_front_matter: true, content: [] }, { order: 1, content: [] }],
+      });
+      extracted();
+      await runIngestPipeline('j1', data);
+      expect(setAwaitingConfirmation).toHaveBeenCalled();
+    });
+
+    it('never waits for an EPUB with several chapters', async () => {
+      extracted();
+      expect(await runIngestPipeline('j1', data)).toBe('s-1');
+      expect(setAwaitingConfirmation).not.toHaveBeenCalled();
+    });
+
+    it('does not ask again about a file that already is a story', async () => {
+      vi.mocked(readExtraction).mockResolvedValue(flat);
+      vi.mocked(getIngestJob).mockResolvedValue({ storyId: 's-1' } as never);
+      extracted();
+      expect(await runIngestPipeline('j1', data)).toBe('s-1');
+      expect(setAwaitingConfirmation).not.toHaveBeenCalled();
+    });
+
+    it('appends straight away when the upload named a story', async () => {
+      vi.mocked(readExtraction).mockResolvedValue(flat);
+      extracted();
+      await runIngestPipeline('j1', { ...data, targetStoryId: 's-t' });
+      const args = vi.mocked(runPythonJson).mock.calls[1][1];
+      expect(args[args.indexOf('--append-to-story') + 1]).toBe('s-t');
+      expect(writeExtraction).toHaveBeenCalled();
+      expect(setAwaitingConfirmation).not.toHaveBeenCalled();
+    });
+
+    it('fails a targeted upload that holds several chapters', async () => {
+      extracted();
+      await expect(runIngestPipeline('j1', { ...data, targetStoryId: 's-t' })).rejects.toThrow(/3 chapters/);
+      expect(ran()).toHaveLength(1);
+    });
+
+    it('passes the volume number from the upload to the loader', async () => {
+      extracted();
+      await runIngestPipeline('j1', { ...data, volumeNumber: 3 });
+      const args = vi.mocked(runPythonJson).mock.calls[1][1];
+      expect(args[args.indexOf('--volume-number') + 1]).toBe('3');
+    });
   });
 });

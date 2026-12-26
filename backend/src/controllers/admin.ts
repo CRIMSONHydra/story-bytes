@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { unlink } from 'fs/promises';
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import { getAdminStories, deleteStory, getDistinctSeries, updateStorySeries } from '../services/admin';
@@ -22,6 +23,16 @@ const storySeriesSchema = z
     volumeNumber: z.number().int().min(1).max(MAX_VOLUME_NUMBER).nullable().optional(),
   })
   .refine((body) => Object.keys(body).length > 0, 'Provide seriesTitle and/or volumeNumber');
+
+/** Multipart fields arrive as strings, and an untouched form field as ''. */
+const formField = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((value) => (typeof value === 'string' && !value.trim() ? undefined : value), schema.optional());
+
+const uploadFieldsSchema = z.object({
+  seriesTitle: formField(z.string().trim()),
+  volumeNumber: formField(z.coerce.number().int().min(1).max(MAX_VOLUME_NUMBER)),
+  targetStoryId: formField(uuidSchema),
+});
 
 /** M9: inspect a RAG trace by id (debugging / eval). */
 export const handleGetTrace = asyncHandler(async (req: Request, res: Response) => {
@@ -92,6 +103,12 @@ export const handleAdminIngest = asyncHandler(async (req: Request, res: Response
   const ext = file.originalname.toLowerCase().slice(file.originalname.lastIndexOf('.'));
   if (!ALLOWED_EXT.includes(ext)) throw badRequest(`Unsupported file type: ${ext}. Accepted: .epub, .cbz, .cbr, .txt, .md, .pdf`);
 
-  const seriesTitle = typeof req.body?.seriesTitle === 'string' ? req.body.seriesTitle : undefined;
-  res.status(202).json(await submitIngest({ tempPath: file.path, originalName: file.originalname, ext, seriesTitle }));
+  const fields = uploadFieldsSchema.safeParse(req.body ?? {});
+  if (!fields.success) {
+    await unlink(file.path).catch(() => { /* best effort */ });
+    throw fromZod(fields.error);
+  }
+  res.status(202).json(
+    await submitIngest({ tempPath: file.path, originalName: file.originalname, ext, ...fields.data }),
+  );
 });

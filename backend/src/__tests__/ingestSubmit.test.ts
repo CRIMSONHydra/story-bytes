@@ -9,6 +9,8 @@ const paths = vi.hoisted(() => ({ root: '' }));
 
 vi.mock('../services/paths', () => ({ getProjectRoot: () => paths.root }));
 vi.mock('../jobs/queue', () => ({ enqueueIngest: vi.fn() }));
+vi.mock('../services/storyLock', () => ({ withStoryLock: vi.fn() }));
+vi.mock('../services/storyBusy', () => ({ assertStoriesIdle: vi.fn() }));
 vi.mock('../jobs/progress', () => ({
   createIngestJob: vi.fn(), findReusableJobBySha: vi.fn(), setIngestStatus: vi.fn(), logJobError: vi.fn(),
 }));
@@ -16,6 +18,8 @@ vi.mock('../jobs/progress', () => ({
 import { createIngestJob, findReusableJobBySha, setIngestStatus } from '../jobs/progress';
 import { enqueueIngest } from '../jobs/queue';
 import { submitIngest } from '../services/ingestSubmit';
+import { assertStoriesIdle } from '../services/storyBusy';
+import { withStoryLock } from '../services/storyLock';
 
 let upload: string;
 const submit = () => submitIngest({ tempPath: upload, originalName: 'Book.epub', ext: '.epub' });
@@ -62,5 +66,49 @@ describe('submitIngest', () => {
     await expect(submit()).rejects.toThrow('queue down');
     expect(setIngestStatus).toHaveBeenCalledWith(expect.any(String), 'failed', expect.anything());
     expect(await work()).toEqual([]);
+  });
+
+  describe('with a target story', () => {
+    const into = () => submitIngest({
+      tempPath: upload, originalName: 'Book.epub', ext: '.epub', targetStoryId: 's-t', volumeNumber: 2,
+    });
+    const lock = (exists: boolean) => vi.mocked(withStoryLock).mockImplementation(
+      (_id, work) => work({} as never, exists));
+
+    beforeEach(() => {
+      vi.mocked(createIngestJob).mockReset();
+      vi.mocked(assertStoriesIdle).mockReset().mockResolvedValue(undefined);
+      lock(true);
+    });
+
+    it('records the job against the story and tells the worker', async () => {
+      const { jobId } = await into();
+      expect(createIngestJob).toHaveBeenCalledWith(jobId, expect.objectContaining({ storyId: 's-t' }), {});
+      expect(enqueueIngest).toHaveBeenCalledWith(
+        jobId, expect.objectContaining({ targetStoryId: 's-t', volumeNumber: 2 }));
+    });
+
+    it('is a 404 for an unknown story and leaves nothing staged', async () => {
+      lock(false);
+      await expect(into()).rejects.toMatchObject({ status: 404 });
+      expect(await work()).toEqual([]);
+      expect(enqueueIngest).not.toHaveBeenCalled();
+    });
+
+    it('is refused while the story is busy', async () => {
+      vi.mocked(assertStoriesIdle).mockRejectedValue(Object.assign(new Error('busy'), { code: 'story_busy' }));
+      await expect(into()).rejects.toMatchObject({ code: 'story_busy' });
+      expect(await work()).toEqual([]);
+    });
+
+    it('reuses only a job of the same story', async () => {
+      vi.mocked(findReusableJobBySha).mockResolvedValue(
+        { jobId: 'old', status: 'completed', storyId: 'other' } as never);
+      expect((await into()).deduplicated).toBeUndefined();
+      await writeFile(upload, 'bytes');
+      vi.mocked(findReusableJobBySha).mockResolvedValue(
+        { jobId: 'old', status: 'completed', storyId: 's-t' } as never);
+      expect(await into()).toMatchObject({ jobId: 'old', deduplicated: true });
+    });
   });
 });

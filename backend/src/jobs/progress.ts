@@ -3,9 +3,12 @@
  * `job_events` (append-only progress stream) tables that back the polling API.
  */
 
+import type { Pool, PoolClient } from 'pg';
+
 import { pool } from '../db/pool';
 import { EMBEDDING_MODEL_TAG } from '../services/llm';
 import { logger } from '../services/logger';
+import type { UploadSuggestion } from '../services/uploadSuggestion';
 import { runningJobIds } from './cancellation';
 import { JOB_TIMEOUT_MS } from './timeouts';
 import { QUEUE_INGEST, QUEUE_THEORY, type IngestJob, type JobEvent, type JobStatus } from './types';
@@ -18,6 +21,7 @@ interface IngestJobRow {
   story_id: string | null;
   error: string | null;
   queue: string;
+  suggestion: UploadSuggestion | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -30,11 +34,12 @@ const mapJob = (r: IngestJobRow): IngestJob => ({
   storyId: r.story_id,
   error: r.error,
   queue: r.queue,
+  suggestion: r.suggestion ?? null,
   createdAt: r.created_at.toISOString(),
   updatedAt: r.updated_at.toISOString(),
 });
 
-const JOB_COLS = 'job_id, filename, series_title, status, story_id, error, queue, created_at, updated_at';
+const JOB_COLS = 'job_id, filename, series_title, status, story_id, error, queue, suggestion, created_at, updated_at';
 
 /** For fire-and-forget bookkeeping: a failed write must not take the job or the process down. */
 export const logJobError = (err: unknown): void => {
@@ -45,8 +50,9 @@ export const logJobError = (err: unknown): void => {
 export const createIngestJob = async (
   jobId: string,
   fields: { sourceSha256?: string; filename: string; seriesTitle?: string; queue?: string; storyId?: string },
+  db: Pool | PoolClient = pool,
 ): Promise<void> => {
-  await pool.query(
+  await db.query(
     `INSERT INTO ingest_jobs (job_id, source_sha256, filename, series_title, status, queue, story_id)
      VALUES ($1, $2::text, $3, $4, 'queued', $5,
              COALESCE($6::uuid, (SELECT story_id FROM stories WHERE external_id = 'sha256:' || $2::text)))`,
@@ -97,6 +103,61 @@ export const setIngestStatus = async (
     [jobId, status, fields.storyId ?? null, fields.error ?? null, INTERRUPTED_BY_SHUTDOWN],
   );
   return (rowCount ?? 0) > 0;
+};
+
+/** Park a running job until the uploader confirms it. False if it was cancelled meanwhile. */
+export const setAwaitingConfirmation = async (
+  jobId: string,
+  extractedJson: string,
+  suggestion: UploadSuggestion,
+): Promise<boolean> => {
+  const { rowCount } = await pool.query(
+    `UPDATE ingest_jobs SET status = 'awaiting_confirmation', extracted_json = $2, suggestion = $3,
+            updated_at = NOW()
+     WHERE job_id = $1 AND status = 'active'`,
+    [jobId, extractedJson, suggestion],
+  );
+  return (rowCount ?? 0) > 0;
+};
+
+/**
+ * Hand a waiting job to `queue`; only one caller wins. Returns where its extraction is, or null if
+ * it is no longer waiting.
+ */
+export const claimAwaitingJob = async (
+  jobId: string,
+  queue: string,
+  storyId: string | null,
+  db: Pool | PoolClient = pool,
+): Promise<string | null> => {
+  const { rows } = await db.query<{ extracted_json: string }>(
+    `UPDATE ingest_jobs SET status = 'queued', queue = $2, story_id = $3, updated_at = NOW()
+     WHERE job_id = $1 AND status = 'awaiting_confirmation'
+     RETURNING extracted_json`,
+    [jobId, queue, storyId],
+  );
+  return rows[0]?.extracted_json ?? null;
+};
+
+/** Undo a claim whose job could not be queued, so it can be confirmed again. */
+export const releaseClaimedJob = async (jobId: string): Promise<void> => {
+  await pool.query(
+    `UPDATE ingest_jobs SET status = 'awaiting_confirmation', queue = $2, story_id = NULL, updated_at = NOW()
+     WHERE job_id = $1 AND status = 'queued'`,
+    [jobId, QUEUE_INGEST],
+  );
+};
+
+const CONFIRMATION_DAYS = 7;
+
+/** Cancel the uploads nobody confirmed in time. Returns how many. */
+export const expireUnconfirmed = async (): Promise<number> => {
+  const { rowCount } = await pool.query(
+    `UPDATE ingest_jobs SET status = 'cancelled', error = 'confirmation expired', updated_at = NOW()
+     WHERE status = 'awaiting_confirmation' AND updated_at < NOW() - make_interval(days => $1)`,
+    [CONFIRMATION_DAYS],
+  );
+  return rowCount ?? 0;
 };
 
 /** Note which story a running job is writing to. */

@@ -14,15 +14,18 @@ import type { Job } from 'pg-boss';
 import { env } from '../config/env';
 import { logger } from '../services/logger';
 import {
-  QUEUE_INGEST, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER,
-  type IngestJobData, type EnrichJobData, type TheoryJobData, type BackfillJobData, type EmbedChapterJobData,
+  QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER,
+  type IngestJobData, type IngestContinueJobData, type EnrichJobData, type TheoryJobData, type BackfillJobData, type EmbedChapterJobData,
 } from './types';
 import { runTracked } from './cancellation';
 import {
-  INTERRUPTED, createIngestJob, listQueuedJobs, logJobError, reconcileStaleJobs, setIngestStatus, touchJob,
+  INTERRUPTED, createIngestJob, expireUnconfirmed, listQueuedJobs, logJobError, reconcileStaleJobs,
+  setIngestStatus, touchJob,
 } from './progress';
+import { sweepPendingUploads } from '../services/pendingUploads';
 import { expireInSeconds } from './timeouts';
 import { runIngestPipeline } from './handlers/ingest';
+import { runIngestContinue } from './handlers/ingestContinue';
 import { runEnrichPipeline } from './handlers/enrichStory';
 import { runTheoryPipeline } from './handlers/theorySubmit';
 import { runBackfillPipeline } from './handlers/backfill';
@@ -37,7 +40,7 @@ const requireBoss = (): PgBoss => {
 
 const SERIAL = { batchSize: 1, localConcurrency: 1 } as const;
 
-const QUEUES = [QUEUE_INGEST, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER];
+const QUEUES = [QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER];
 const RECONCILE_EVERY_MS = 5 * 60 * 1000;
 let reconcileTimer: NodeJS.Timeout | undefined;
 
@@ -59,7 +62,7 @@ const enqueueEnrich = async (storyId: string, parentJobId: string): Promise<void
   }
 };
 
-/** Fail tracking rows that no process will ever finish. */
+/** Fail tracking rows that no process will ever finish, and drop uploads nobody will load. */
 export const reconcileJobs = async (): Promise<void> => {
   let failed = await reconcileStaleJobs();
   // A `queued` row whose queue job is gone or settled (a crash between the two writes).
@@ -69,6 +72,9 @@ export const reconcileJobs = async (): Promise<void> => {
     if (await setIngestStatus(jobId, 'failed', { error: INTERRUPTED })) failed += 1;
   }
   if (failed > 0) logger.warn({ failed }, 'Marked interrupted jobs as failed');
+  const expired = await expireUnconfirmed();
+  if (expired > 0) logger.info({ expired }, 'Cancelled uploads that were never confirmed');
+  await sweepPendingUploads();
 };
 
 /** Start pg-boss, create queues, and register the serial workers. Idempotent. */
@@ -93,6 +99,11 @@ export const startJobs = async (): Promise<void> => {
     if (storyId) await enqueueEnrich(storyId, job.id);
   });
 
+  await boss.work<IngestContinueJobData>(QUEUE_INGEST_CONTINUE, SERIAL, async ([job]) => {
+    const storyId = await tracked(job, (signal) => runIngestContinue(job.id, job.data, signal));
+    if (storyId) await enqueueEnrich(storyId, job.id);
+  });
+
   await boss.work<EnrichJobData & { parentJobId?: string }>(QUEUE_ENRICH, SERIAL, async ([job]) =>
     tracked(job, (signal) => runEnrichPipeline(job.id, job.data, signal)));
   await boss.work<TheoryJobData>(QUEUE_THEORY, SERIAL, async ([job]) =>
@@ -103,7 +114,7 @@ export const startJobs = async (): Promise<void> => {
   await boss.work<EmbedChapterJobData>(QUEUE_EMBED_CHAPTER, SERIAL, async ([job]) =>
     tracked(job, (signal) => runEmbedChapter(job.id, job.data, signal)));
 
-  logger.info('Job queue started (ingest + enrich + theory + backfill + embed-chapter workers registered)');
+  logger.info('Job queue started (ingest + ingest-continue + enrich + theory + backfill + embed-chapter workers registered)');
 };
 
 /** Graceful drain — let the in-flight job finish before the process exits. */
@@ -149,4 +160,10 @@ export const cancelQueuedJob = async (queue: string, jobId: string): Promise<voi
   const job = queue === QUEUE_INGEST ? await requireBoss().getJobById<IngestJobData>(queue, jobId) : null;
   await requireBoss().cancel(queue, jobId);
   if (job?.state === 'created') await rm(job.data.workDir, { recursive: true, force: true });
+};
+
+/** Load a confirmed upload. retryLimit 0 for the same reason as ingest: the worker deletes its input. */
+export const enqueueIngestContinue = async (jobId: string, data: IngestContinueJobData): Promise<void> => {
+  const sent = await requireBoss().send(QUEUE_INGEST_CONTINUE, data, { id: jobId, retryLimit: 0 });
+  if (!sent) throw new Error('Failed to enqueue the confirmed upload');
 };
