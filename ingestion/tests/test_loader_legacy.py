@@ -125,6 +125,49 @@ class TestLegacyOrigin:
         assert load(pg, book, tmp_path)["story_id"] != legacy
 
 
+PARAGRAPHS = [f"Paragraph {i}: \u201cStay,\u201d the keeper\u2019s voice said. " + "Ships passed the point. " * 8
+              for i in range(4)]
+
+
+def _space_joined(paragraphs):
+    """The legacy extractor's shape: the whole chapter in one line, straight or curly as found."""
+    return " ".join(" ".join(paragraphs).split())
+
+
+class TestWhitespaceInsensitiveAdoption:
+    """The legacy extractor space-joined chapters; today's keeps paragraph breaks."""
+
+    @pytest.mark.parametrize("straight_quotes", [False, True])
+    def test_a_space_joined_story_is_adopted_by_a_paragraph_extraction(self, pg, tmp_path,
+                                                                        straight_quotes):
+        old = _space_joined(PARAGRAPHS)
+        if straight_quotes:
+            old = old.replace("\u201c", '"').replace("\u201d", '"').replace("\u2019", "'")
+        legacy = _legacy(pg, [(0, old, None, False)], title="Saga")
+        new = "\n\n".join(PARAGRAPHS).replace(" ", "\u00a0", 3)
+        book = Book(tmp_path, "a", "s", [chapter(0, text(new))], title="Saga")
+
+        assert load(pg, book, tmp_path, client=FakeGemini())["story_id"] == legacy
+        assert value(pg, "SELECT COUNT(*) FROM stories") == 1
+
+    def test_boilerplate_overlap_in_another_shape_does_not_adopt(self, pg, tmp_path):
+        front = _space_joined(PARAGRAPHS)
+        legacy = _legacy(pg, [(0, front, None, True), (1, "All rights reserved.", None, False),
+                              (2, f"old {LONG}", None, False)])
+        book = Book(tmp_path, "a", "s", [chapter(0, text("\n\n".join(PARAGRAPHS)), front=True),
+                                         chapter(1, text("All rights\n\nreserved.")),
+                                         chapter(2, text(f"new {LONG}"))])
+        assert load(pg, book, tmp_path)["story_id"] != legacy
+
+    def test_whitespace_does_not_make_a_short_chapter_evidence(self, pg, tmp_path):
+        words = ["The fleet was gone."] * 10
+        legacy = _legacy(pg, [(0, " ".join(words), None, False)])
+        padded = ("\n" * 40).join(words)
+        assert len(padded) > 500
+        book = Book(tmp_path, "a", "s", [chapter(0, text(padded))])
+        assert load(pg, book, tmp_path)["story_id"] != legacy
+
+
 class TestMissingImages:
     def test_a_missing_images_folder_fails_before_writing_anything(self, pg, tmp_path, monkeypatch):
         book = Book(tmp_path, "a", "s", [chapter(1, text(PROSE), image("p.png")),

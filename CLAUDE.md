@@ -257,7 +257,7 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
 - **Logging:** use the pino `logger` (`services/logger.ts`) — **never `console.*`** (ESLint `no-console`
   is an error outside `src/scripts/`). `httpLogger` assigns a correlation `req.id` echoed as `requestId`.
 - **Security/limits:** `adminAuth` gates `/api/admin/*`; rate limits — chat 20/min, ingest 6/hr, llm 30/hr
-  (shared by summarize, recap, theory submit, chapter estimate + append), api
+  (shared by summarize, recap, theory submit, chapter estimate + append, admin backfill), api
   300/min (`middleware/rateLimits.ts`, inert under test). Every response carries `X-API-Version`.
 - `validateAtBoot()` (in `server.ts`) fails fast on an unresolvable DB URL and warns on missing
   `GEMINI_API_KEY` / `ADMIN_TOKEN`.

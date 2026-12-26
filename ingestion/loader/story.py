@@ -11,10 +11,12 @@ adopted or updated from here.
 import hashlib
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ingestion.graph.evidence import normalize_text
 from ingestion.graph.series import clear_series_links
 
 HASH_PREFIX = "sha256:"
@@ -61,18 +63,22 @@ def compute_series_title(title: str) -> str:
     return result.strip()
 
 
+def _comparable(text: Optional[str]) -> str:
+    """Chapter text as compared across extractors, which differ in line breaks and quote style."""
+    return normalize_text(unicodedata.normalize("NFKC", text or ""))
+
+
 def _shares_chapter_text(cursor, story_id: str, data: Dict[str, Any]) -> bool:
-    """True if a substantial story chapter (not front matter) is word for word in both."""
-    texts = [c["text"] for c in data.get("chapters", [])
-             if not c.get("is_front_matter") and len((c.get("text") or "").strip()) >= MIN_EVIDENCE_CHARS]
+    """True if a substantial story chapter (not front matter) has the same words in both."""
+    texts = {_comparable(c.get("text")) for c in data.get("chapters", []) if not c.get("is_front_matter")}
+    texts = {t for t in texts if len(t) >= MIN_EVIDENCE_CHARS}
     if not texts:
         return False
     cursor.execute(
-        """SELECT 1 FROM chapters
-           WHERE story_id = %s AND NOT is_front_matter AND aggregated_text = ANY(%s) LIMIT 1""",
-        (story_id, texts),
+        "SELECT aggregated_text FROM chapters WHERE story_id = %s AND NOT is_front_matter",
+        (story_id,),
     )
-    return cursor.fetchone() is not None
+    return any(_comparable(stored) in texts for (stored,) in cursor.fetchall())
 
 
 def _find_legacy_story(cursor, data: Dict[str, Any], options: StoryOptions) -> Optional[str]:

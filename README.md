@@ -404,7 +404,8 @@ Exit 0 passes, 1 means a leak or too little help, 2 means the run could not be j
 
 ### CI/CD
 
-GitHub Actions (actions pinned by commit) runs on every push/PR:
+GitHub Actions (actions pinned by commit) runs on pushes to `master` and `feat/**`, on pull
+requests, and on manual dispatch:
 1. **test** — lint → build → migration replay and schema drift check → unit and integration tests →
    ruff over `ingestion/` and `eval/` → Python tests
 2. **image** — build the image once, start it with `docker compose`, assert it migrated, the job queue

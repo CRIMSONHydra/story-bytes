@@ -229,12 +229,14 @@ class TestUpsertStory:
         assert upsert_story(cursor, data, _options()) == "new-id"
 
     def test_same_identifier_and_title_but_different_text_is_a_new_story(self):
-        cursor = _cursor(None, ("old", "Saga"), None, ("new-id",))
+        cursor = _cursor(None, ("old", "Saga"), ("new-id",))
+        cursor.fetchall.return_value = [("y" * 600,)]
         data = {"identifier": "isbn-1", "title": "Saga", "chapters": [{"text": "x" * 600}]}
         assert upsert_story(cursor, data, _options()) == "new-id"
 
     def test_stem_identifier_without_shared_text_is_a_new_story(self):
-        cursor = _cursor(None, ("old", "chapter1"), None, ("new-id",))
+        cursor = _cursor(None, ("old", "chapter1"), ("new-id",))
+        cursor.fetchall.return_value = [("another " * 80,)]
         data = {"identifier": "chapter1", "title": "chapter1", "chapters": [{"text": "different " * 80}]}
         assert upsert_story(cursor, data, _options(source_stem="chapter1")) == "new-id"
 
