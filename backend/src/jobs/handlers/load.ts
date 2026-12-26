@@ -2,7 +2,10 @@
 
 import { dirname, parse, resolve } from 'path';
 
-import { readExtraction, toSingleChapter, writeExtraction, type Extraction } from '../../services/extraction';
+import {
+  defaultChapterTitle, readExtraction, toSingleChapter, writeExtraction, type Extraction,
+} from '../../services/extraction';
+import { nextChapterOrder } from '../../services/chapterOrder';
 import { getDataDir, getProjectRoot } from '../../services/paths';
 import { runPythonJson } from '../../services/pythonRunner';
 import { SCRIPT_TIMEOUT_MS } from '../timeouts';
@@ -32,7 +35,9 @@ export const appendArgs = async (
   target: { storyId: string; title?: string },
   extraction?: Extraction,
 ): Promise<string[]> => {
-  const chapter = toSingleChapter(extraction ?? await readExtraction(jsonPath), target.title);
+  // Numbered like the extractors number theirs: the chapter at order 0 is "Chapter 1".
+  const fallback = defaultChapterTitle(filePath, (await nextChapterOrder(target.storyId)) + 1);
+  const chapter = toSingleChapter(extraction ?? await readExtraction(jsonPath), target.title, fallback);
   // Beside the original, so the image paths in it still resolve.
   const appendJson = resolve(dirname(jsonPath), `${parse(jsonPath).name}.append.json`);
   await writeExtraction(appendJson, chapter);

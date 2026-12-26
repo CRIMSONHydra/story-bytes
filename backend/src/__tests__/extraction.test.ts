@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { isBreakless, toSingleChapter, type Extraction } from '../services/extraction';
+import { defaultChapterTitle, isBreakless, meaningfulTitle, toSingleChapter, type Extraction } from '../services/extraction';
 
 const chapter = (order: number, extra: Partial<Extraction['chapters'][number]> = {}) => ({
   order, title: `C${order}`, text: `text ${order}`, content: [{ type: 'text', text: `text ${order}` }], ...extra,
@@ -34,9 +34,13 @@ describe('toSingleChapter', () => {
     expect(out.chapters[0]).toMatchObject({ title: 'C1', text: 'text 1', is_front_matter: false });
   });
 
-  it('uses the given title, else the chapter title, else the document title', () => {
-    expect(toSingleChapter(doc(false, [chapter(0)]), 'Named').chapters[0].title).toBe('Named');
-    expect(toSingleChapter(doc(false, [chapter(0, { title: null })])).chapters[0].title).toBe('Book');
+  it('uses the given title, else the chapter title, else the fallback', () => {
+    expect(toSingleChapter(doc(false, [chapter(0)]), 'Named', 'F').chapters[0].title).toBe('Named');
+    expect(toSingleChapter(doc(false, [chapter(0)]), undefined, 'F').chapters[0].title).toBe('C0');
+  });
+
+  it.each([null, '', '  ', 'Chapter 1', 'Chapter 12'])('replaces the extractor default %j', (title) => {
+    expect(toSingleChapter(doc(false, [chapter(0, { title })]), undefined, 'F').chapters[0].title).toBe('F');
   });
 
   it('keeps a lone chapter that was taken for front matter, as story content', () => {
@@ -54,5 +58,21 @@ describe('toSingleChapter', () => {
   it('refuses a file with several story chapters, or none at all', () => {
     expect(() => toSingleChapter(doc(true, [chapter(0), chapter(1)]))).toThrow(/2 chapters/);
     expect(() => toSingleChapter(doc(false, []))).toThrow(/no chapter/i);
+  });
+});
+
+describe('titles', () => {
+  it('counts only a real title as one', () => {
+    expect(meaningfulTitle('Chapter 1: The Gate')).toBe('Chapter 1: The Gate');
+    expect(meaningfulTitle('Chapter 3')).toBeUndefined();
+    expect(meaningfulTitle(undefined)).toBeUndefined();
+  });
+
+  it('defaults to the file name, tidied', () => {
+    expect(defaultChapterTitle('iron_garden-ch--05.cbz', 6)).toBe('iron garden ch 05');
+  });
+
+  it('numbers the chapter when the file name says nothing', () => {
+    expect(defaultChapterTitle('__-.cbz', 6)).toBe('Chapter 6');
   });
 });

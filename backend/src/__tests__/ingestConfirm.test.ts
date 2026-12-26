@@ -7,18 +7,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../services/pythonRunner', () => ({ runPythonJson: vi.fn(), redactStderr: (m: string) => m }));
 vi.mock('../jobs/progress', () => ({
   recordJobEvent: vi.fn(), setIngestStatus: vi.fn(), setJobStory: vi.fn(), logJobError: vi.fn(),
+  getIngestJob: vi.fn(), releaseClaimedJob: vi.fn(),
 }));
 vi.mock('../services/extraction', async (load) => ({
   ...(await load<typeof import('../services/extraction')>()),
   readExtraction: vi.fn(), writeExtraction: vi.fn(),
 }));
+vi.mock('../services/chapterOrder', () => ({ nextChapterOrder: vi.fn().mockResolvedValue(5) }));
 vi.mock('../services/pendingUploads', () => ({ discardPending: vi.fn() }));
 vi.mock('../services/ingestConfirm', () => ({ confirmUpload: vi.fn() }));
 
 import { createApp } from '../app';
 import { env } from '../config/env';
 import { runIngestContinue } from '../jobs/handlers/ingestContinue';
-import { recordJobEvent, setIngestStatus } from '../jobs/progress';
+import { getIngestJob, recordJobEvent, releaseClaimedJob, setIngestStatus } from '../jobs/progress';
 import { readExtraction, writeExtraction } from '../services/extraction';
 import { confirmUpload } from '../services/ingestConfirm';
 import { discardPending } from '../services/pendingUploads';
@@ -32,6 +34,8 @@ const loaded = { result: { event: 'result', story_id: STORY }, events: [], stder
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(setIngestStatus).mockResolvedValue(true);
+  vi.mocked(releaseClaimedJob).mockResolvedValue(true);
+  vi.mocked(getIngestJob).mockResolvedValue({ status: 'completed' } as never);
   vi.mocked(recordJobEvent).mockResolvedValue(undefined);
   vi.mocked(discardPending).mockResolvedValue(undefined);
   vi.mocked(runPythonJson).mockResolvedValue(loaded);
@@ -69,10 +73,31 @@ describe('runIngestContinue', () => {
     expect(valueOf('--volume-number')).toBe('2');
   });
 
-  it('marks the job failed and still deletes the stored upload', async () => {
+  it('returns a failed load to waiting, keeping its files and the reason', async () => {
     vi.mocked(runPythonJson).mockRejectedValue(new Error('loader boom'));
+    vi.mocked(getIngestJob).mockResolvedValue({ status: 'awaiting_confirmation' } as never);
     await expect(runIngestContinue('j', { ...base, target: { as: 'volume' } })).rejects.toThrow('loader boom');
-    expect(setIngestStatus).toHaveBeenCalledWith('j', 'failed', { error: 'loader boom' });
+    expect(releaseClaimedJob).toHaveBeenCalledWith('j', 'loader boom');
+    expect(setIngestStatus).not.toHaveBeenCalledWith('j', 'failed', expect.anything());
+    expect(vi.mocked(recordJobEvent).mock.calls.at(-1)?.[1]).toMatchObject(
+      { event: 'load_failed', message: 'loader boom' });
+    expect(discardPending).not.toHaveBeenCalled();
+  });
+
+  it('keeps the files when shutdown already returned the job to waiting', async () => {
+    vi.mocked(runPythonJson).mockRejectedValue(new Error('aborted'));
+    vi.mocked(releaseClaimedJob).mockResolvedValue(false);
+    vi.mocked(getIngestJob).mockResolvedValue({ status: 'awaiting_confirmation' } as never);
+    await expect(runIngestContinue('j', { ...base, target: { as: 'volume' } })).rejects.toThrow();
+    expect(discardPending).not.toHaveBeenCalled();
+  });
+
+  it('deletes the files of a load that was cancelled', async () => {
+    vi.mocked(runPythonJson).mockRejectedValue(new Error('aborted'));
+    vi.mocked(releaseClaimedJob).mockResolvedValue(false);
+    vi.mocked(getIngestJob).mockResolvedValue({ status: 'cancelled' } as never);
+    await expect(runIngestContinue('j', { ...base, target: { as: 'volume' } })).rejects.toThrow();
+    expect(vi.mocked(recordJobEvent).mock.calls.at(-1)?.[1].event).toBe('cancelled');
     expect(discardPending).toHaveBeenCalledWith('j');
   });
 

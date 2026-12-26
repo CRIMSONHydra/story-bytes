@@ -17,6 +17,7 @@ vi.mock('../services/extraction', async (load) => ({
   readExtraction: vi.fn(), writeExtraction: vi.fn(),
 }));
 vi.mock('../services/pendingUploads', () => ({ keepUpload: vi.fn(), discardPending: vi.fn() }));
+vi.mock('../services/chapterOrder', () => ({ nextChapterOrder: vi.fn().mockResolvedValue(5) }));
 vi.mock('../services/uploadSuggestion', () => ({ suggestUploadTarget: vi.fn() }));
 vi.mock('../controllers/assets', () => ({ getProjectRoot: () => '/proj' }));
 vi.mock('fs/promises', () => ({ unlink: vi.fn().mockResolvedValue(undefined), rm: vi.fn().mockResolvedValue(undefined) }));
@@ -287,6 +288,34 @@ describe('runIngestPipeline', () => {
       await runIngestPipeline('j1', { ...data, volumeNumber: 3 });
       const args = vi.mocked(runPythonJson).mock.calls[1][1];
       expect(args[args.indexOf('--volume-number') + 1]).toBe('3');
+    });
+  });
+
+  describe('chapter titles', () => {
+    const flatComic: Extraction = {
+      title: 'iron_garden', chapter_breaks_detected: false,
+      chapters: [{ order: 0, title: 'Chapter 1', content: [] }],
+    };
+    beforeEach(() => {
+      vi.mocked(readExtraction).mockResolvedValue(flatComic);
+      vi.mocked(runPythonJson).mockResolvedValue({ result: { event: 'result' }, events: [], stderrTail: '' });
+    });
+    const comic = {
+      ...data, filename: 'iron_garden-05.cbz', filePath: '/proj/processed/j/iron_garden-05.cbz', ext: '.cbz',
+    };
+    const written = () => vi.mocked(writeExtraction).mock.calls[0][1].chapters[0].title;
+
+    it('suggests the file name rather than the extractor default', async () => {
+      await runIngestPipeline('j1', comic);
+      expect(vi.mocked(setAwaitingConfirmation).mock.calls[0][2].title).toBe('iron garden 05');
+    });
+
+    it('appends a targeted upload under the file name, or the title given with it', async () => {
+      await runIngestPipeline('j1', { ...comic, targetStoryId: 's-t' });
+      expect(written()).toBe('iron garden 05');
+      vi.mocked(writeExtraction).mockClear();
+      await runIngestPipeline('j1', { ...comic, targetStoryId: 's-t', title: 'The Gate' });
+      expect(written()).toBe('The Gate');
     });
   });
 });

@@ -605,3 +605,4 @@ ALTER TABLE ingest_jobs ADD CONSTRAINT ingest_jobs_status_check CHECK (status IN
     ('queued', 'active', 'awaiting_confirmation', 'completed', 'failed', 'cancelled'));
 ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS extracted_json TEXT;
 ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS suggestion JSONB;
+ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS awaiting_since TIMESTAMPTZ;

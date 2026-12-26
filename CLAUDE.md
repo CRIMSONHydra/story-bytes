@@ -160,7 +160,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | PUT | `/api/stories/:storyId/progress` | Update reading progress |
 | GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |
 | GET/POST | `/api/users`, `/api/users/:id` | Profiles CRUD (M4); `x-user-id` header selects the active profile |
-| POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter) |
+| POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter), `title` |
 | POST | `/api/admin/jobs/:jobId/confirm` | Answer for a break-less upload: `{as:'chapter', storyId, title?}` or `{as:'volume', seriesTitle?, volumeNumber?}` → 202 |
 | GET | `/api/jobs/:jobId` | Ingest job status + event stream (M5) |
 | GET | `/api/admin/jobs` | Recent ingest jobs (admin) · `POST /api/admin/jobs/:jobId/cancel` |
@@ -242,7 +242,10 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   stop after extraction as `awaiting_confirmation` with a `suggestion` (admin-only on `GET /api/jobs/:jobId`);
   the file and extraction wait in `<DATA_DIR>/pending/<jobId>/`. Confirming queues `ingest-continue` under
   the same job id (`chapter` appends, `volume` loads a new story). Waiting does not make a story busy;
-  unconfirmed jobs are cancelled after 7 days, and reconciliation sweeps unused pending files. A
+  unconfirmed jobs are cancelled after 7 days (`awaiting_since`, set once), and reconciliation sweeps
+  unused pending files. A confirmed load that fails or is interrupted returns to waiting, files kept.
+  A waiting job is reused for identical bytes, and a `targetStoryId` upload of them confirms it. An
+  appended chapter without a real title is named after its file. A
   `targetStoryId` upload appends without asking, and so does not wait; re-uploading a file that already
   is a story does not ask either.
 - **Shutdown** (`jobs/shutdown.ts`, SIGINT/SIGTERM/SIGHUP): running scripts are aborted and their rows

@@ -11,7 +11,7 @@ import { logger } from '../services/logger';
 import type { UploadSuggestion } from '../services/uploadSuggestion';
 import { runningJobIds } from './cancellation';
 import { JOB_TIMEOUT_MS } from './timeouts';
-import { QUEUE_INGEST, QUEUE_THEORY, type IngestJob, type JobEvent, type JobStatus } from './types';
+import { QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_THEORY, type IngestJob, type JobEvent, type JobStatus } from './types';
 
 interface IngestJobRow {
   job_id: string;
@@ -64,10 +64,25 @@ export const createIngestJob = async (
 export const INTERRUPTED_BY_SHUTDOWN = 'interrupted by shutdown';
 
 /**
+ * A confirmed upload whose load did not finish goes back to waiting: its files are still there, so it
+ * can be confirmed again. False if the job was not queued or running as a confirmed load.
+ */
+export const releaseClaimedJob = async (jobId: string, error: string | null = null): Promise<boolean> => {
+  const { rowCount } = await pool.query(
+    `UPDATE ingest_jobs
+     SET status = 'awaiting_confirmation', queue = $2, story_id = NULL, error = $3, updated_at = NOW()
+     WHERE job_id = $1 AND queue = $4 AND status IN ('queued', 'active')`,
+    [jobId, QUEUE_INGEST, error, QUEUE_INGEST_CONTINUE],
+  );
+  return (rowCount ?? 0) > 0;
+};
+
+/**
  * Fail a job whose script the shutdown is killing. It may already have recorded the kill as its own
  * failure, so a `failed` row takes this reason too. Theory jobs are tracked by submission id.
  */
 export const failInterruptedJob = async (jobId: string): Promise<void> => {
+  if (await releaseClaimedJob(jobId, INTERRUPTED_BY_SHUTDOWN)) return;
   await pool.query(
     `UPDATE ingest_jobs SET status = 'failed', error = $2, updated_at = NOW()
      WHERE job_id = $1 AND status IN ('queued', 'active', 'failed')`,
@@ -113,7 +128,7 @@ export const setAwaitingConfirmation = async (
 ): Promise<boolean> => {
   const { rowCount } = await pool.query(
     `UPDATE ingest_jobs SET status = 'awaiting_confirmation', extracted_json = $2, suggestion = $3,
-            updated_at = NOW()
+            awaiting_since = COALESCE(awaiting_since, NOW()), updated_at = NOW()
      WHERE job_id = $1 AND status = 'active'`,
     [jobId, extractedJson, suggestion],
   );
@@ -131,21 +146,12 @@ export const claimAwaitingJob = async (
   db: Pool | PoolClient = pool,
 ): Promise<string | null> => {
   const { rows } = await db.query<{ extracted_json: string }>(
-    `UPDATE ingest_jobs SET status = 'queued', queue = $2, story_id = $3, updated_at = NOW()
+    `UPDATE ingest_jobs SET status = 'queued', queue = $2, story_id = $3, error = NULL, updated_at = NOW()
      WHERE job_id = $1 AND status = 'awaiting_confirmation'
      RETURNING extracted_json`,
     [jobId, queue, storyId],
   );
   return rows[0]?.extracted_json ?? null;
-};
-
-/** Undo a claim whose job could not be queued, so it can be confirmed again. */
-export const releaseClaimedJob = async (jobId: string): Promise<void> => {
-  await pool.query(
-    `UPDATE ingest_jobs SET status = 'awaiting_confirmation', queue = $2, story_id = NULL, updated_at = NOW()
-     WHERE job_id = $1 AND status = 'queued'`,
-    [jobId, QUEUE_INGEST],
-  );
 };
 
 const CONFIRMATION_DAYS = 7;
@@ -154,7 +160,7 @@ const CONFIRMATION_DAYS = 7;
 export const expireUnconfirmed = async (): Promise<number> => {
   const { rowCount } = await pool.query(
     `UPDATE ingest_jobs SET status = 'cancelled', error = 'confirmation expired', updated_at = NOW()
-     WHERE status = 'awaiting_confirmation' AND updated_at < NOW() - make_interval(days => $1)`,
+     WHERE status = 'awaiting_confirmation' AND awaiting_since < NOW() - make_interval(days => $1)`,
     [CONFIRMATION_DAYS],
   );
   return rowCount ?? 0;
@@ -181,8 +187,8 @@ export const listIngestJobs = async (limit = 50): Promise<IngestJob[]> => {
 };
 
 /**
- * Dedup on identical file bytes: the latest such job is reused if it is still in flight (and showed
- * life within the hour), or completed with a story that exists. A completed job whose story still has
+ * Dedup on identical file bytes: the latest such job is reused if it is waiting for confirmation, if
+ * it is still in flight (and showed life within the hour), or completed with a story that exists. A completed job whose story still has
  * unembedded text is not reused, so uploading the file again resumes the load. The block filter
  * mirrors ingestion/loader/embed.py.
  */
@@ -194,7 +200,8 @@ export const findReusableJobBySha = async (sha: string): Promise<IngestJob | nul
        ORDER BY created_at DESC LIMIT 1
      )
      SELECT ${JOB_COLS} FROM latest
-     WHERE (latest.status <> 'completed' AND latest.updated_at > NOW() - INTERVAL '1 hour')
+     WHERE latest.status = 'awaiting_confirmation'
+        OR (latest.status <> 'completed' AND latest.updated_at > NOW() - INTERVAL '1 hour')
         OR (latest.status = 'completed' AND latest.story_id IS NOT NULL AND NOT EXISTS (
        SELECT 1 FROM chapters c JOIN chapter_blocks cb ON cb.chapter_id = c.chapter_id
        WHERE c.story_id = latest.story_id AND cb.block_type = 'text'
@@ -211,21 +218,32 @@ const HEARTBEAT_LAPSE_MS = 5 * 60 * 1000;
 export const INTERRUPTED = 'interrupted by restart';
 
 /**
- * Fail the `active` rows nothing is running any more: past their timeout, or without a heartbeat.
+ * Fail the `active` rows nothing is running any more: past their timeout, or without a heartbeat
+ * (confirmed loads wait again instead).
  * Theory submissions have no heartbeat, so only their timeout applies. Jobs running in this process
  * are left alone, however stale they look (a sleeping machine stops the heartbeat). Returns how many
- * were failed.
+ * rows it settled.
  */
 export const reconcileStaleJobs = async (): Promise<number> => {
   const running = runningJobIds();
-  const jobs = await pool.query(
-    `UPDATE ingest_jobs j SET status = 'failed', error = $1, updated_at = NOW()
-     FROM unnest($2::text[], $3::float8[]) AS t(queue, timeout_ms)
-     WHERE j.status = 'active' AND j.queue = t.queue
+  const stale = `j.status = 'active' AND j.queue = t.queue
        AND (COALESCE(j.started_at, j.updated_at) < NOW() - t.timeout_ms * INTERVAL '1 millisecond'
             OR j.updated_at < NOW() - $4::float8 * INTERVAL '1 millisecond')
-       AND j.job_id <> ALL($5::text[])`,
-    [INTERRUPTED, Object.keys(JOB_TIMEOUT_MS), Object.values(JOB_TIMEOUT_MS), HEARTBEAT_LAPSE_MS, running],
+       AND j.job_id <> ALL($5::text[])`;
+  const timeouts = 'unnest($2::text[], $3::float8[]) AS t(queue, timeout_ms)';
+  const params = (error: string) =>
+    [error, Object.keys(JOB_TIMEOUT_MS), Object.values(JOB_TIMEOUT_MS), HEARTBEAT_LAPSE_MS, running];
+  // A confirmed load is not failed: it goes back to waiting, as releaseClaimedJob does.
+  const released = await pool.query(
+    `UPDATE ingest_jobs j
+     SET status = 'awaiting_confirmation', queue = $6, story_id = NULL, error = $1, updated_at = NOW()
+     FROM ${timeouts} WHERE ${stale} AND j.queue = $7`,
+    [...params(INTERRUPTED), QUEUE_INGEST, QUEUE_INGEST_CONTINUE],
+  );
+  const jobs = await pool.query(
+    `UPDATE ingest_jobs j SET status = 'failed', error = $1, updated_at = NOW()
+     FROM ${timeouts} WHERE ${stale}`,
+    params(INTERRUPTED),
   );
   const theories = await pool.query(
     `UPDATE theory_submissions SET status = 'failed', error = $1, updated_at = NOW()
@@ -233,7 +251,7 @@ export const reconcileStaleJobs = async (): Promise<number> => {
        AND submission_id::text <> ALL($3::text[])`,
     [INTERRUPTED, JOB_TIMEOUT_MS[QUEUE_THEORY], running],
   );
-  return (jobs.rowCount ?? 0) + (theories.rowCount ?? 0);
+  return (released.rowCount ?? 0) + (jobs.rowCount ?? 0) + (theories.rowCount ?? 0);
 };
 
 /** Rows still `queued` after a minute, for checking against what the queue actually holds. */

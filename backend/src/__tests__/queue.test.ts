@@ -7,14 +7,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 const boss = vi.hoisted(() => ({
   on: vi.fn(), start: vi.fn(), stop: vi.fn(), createQueue: vi.fn(), updateQueue: vi.fn(),
-  work: vi.fn(), send: vi.fn(), cancel: vi.fn(), getJobById: vi.fn(),
+  work: vi.fn(), send: vi.fn(), cancel: vi.fn(), getJobById: vi.fn(), deleteJob: vi.fn(),
 }));
 vi.mock('pg-boss', () => ({ PgBoss: class { constructor() { return boss; } } }));
 vi.mock('../jobs/progress', () => ({
   INTERRUPTED: 'interrupted by restart',
   createIngestJob: vi.fn(), listQueuedJobs: vi.fn(), logJobError: vi.fn(), reconcileStaleJobs: vi.fn(),
   setIngestStatus: vi.fn(), touchJob: vi.fn(), recordJobEvent: vi.fn(), setJobStory: vi.fn(),
-  expireUnconfirmed: vi.fn(),
+  expireUnconfirmed: vi.fn(), releaseClaimedJob: vi.fn(),
 }));
 vi.mock('../jobs/handlers/ingest', () => ({ runIngestPipeline: vi.fn() }));
 vi.mock('../services/pendingUploads', () => ({ sweepPendingUploads: vi.fn(), discardPending: vi.fn() }));
@@ -25,7 +25,7 @@ import { env } from '../config/env';
 import { runningJobIds } from '../jobs/cancellation';
 import { runIngestPipeline } from '../jobs/handlers/ingest';
 import { runTheoryPipeline } from '../jobs/handlers/theorySubmit';
-import { createIngestJob, expireUnconfirmed, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
+import { createIngestJob, expireUnconfirmed, releaseClaimedJob, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
 import { runIngestContinue } from '../jobs/handlers/ingestContinue';
 import { sweepPendingUploads } from '../services/pendingUploads';
 import { cancelQueuedJob, enqueueIngestContinue, reconcileJobs, startJobs, stopJobs } from '../jobs/queue';
@@ -124,6 +124,9 @@ describe('confirmed uploads', () => {
     const data = { filePath: '/f', jsonPath: '/j', target: { as: 'volume' as const } };
     await enqueueIngestContinue('j9', data);
     expect(boss.send).toHaveBeenCalledWith('ingest-continue', data, { id: 'j9', retryLimit: 0 });
+    // A job confirmed again keeps its id, which the previous attempt still holds on the queue.
+    expect(boss.deleteJob).toHaveBeenCalledWith('ingest-continue', 'j9');
+    expect(boss.deleteJob.mock.invocationCallOrder[0]).toBeLessThan(boss.send.mock.invocationCallOrder.at(-1) as number);
 
     vi.mocked(runIngestContinue).mockResolvedValue('story-9');
     await workers['ingest-continue']([{ id: 'j9', data, signal: new AbortController().signal }]);
@@ -137,5 +140,15 @@ describe('confirmed uploads', () => {
     await reconcileJobs();
     expect(expireUnconfirmed).toHaveBeenCalled();
     expect(sweepPendingUploads).toHaveBeenCalled();
+  });
+
+  it('go back to waiting when their queue job is lost', async () => {
+    vi.mocked(listQueuedJobs).mockResolvedValueOnce([{ jobId: 'lost', queue: 'ingest-continue' }]);
+    vi.mocked(releaseClaimedJob).mockResolvedValue(true);
+    vi.mocked(setIngestStatus).mockClear();
+    boss.getJobById.mockResolvedValueOnce(null);
+    await reconcileJobs();
+    expect(releaseClaimedJob).toHaveBeenCalledWith('lost', 'interrupted by restart');
+    expect(setIngestStatus).not.toHaveBeenCalled();
   });
 });

@@ -222,7 +222,7 @@ Nor is one known by a title and a single name ("Lord Greyrat"), since that could
 | GET/PUT | `/api/stories/:storyId/progress` | Reading progress (per profile) |
 | GET | `/api/stories/:storyId/series-chapters` · `/api/series` | Cross-volume / series listing |
 | GET/POST/PUT/DELETE | `/api/users`, `/api/users/:id` | Profiles CRUD (M4) |
-| POST | `/api/admin/ingest` | **Async** upload → `202 {jobId}` (M5); optional `seriesTitle`, `volumeNumber`, `targetStoryId` |
+| POST | `/api/admin/ingest` | **Async** upload → `202 {jobId}` (M5); optional `seriesTitle`, `volumeNumber`, `targetStoryId`, `title` |
 | POST | `/api/admin/jobs/:jobId/confirm` | A file without chapter breaks waits (`awaiting_confirmation`): `{as:'chapter', storyId, title?}` or `{as:'volume', seriesTitle?, volumeNumber?}` |
 | GET | `/api/jobs/:jobId` | Ingest job status + progress events (M5); script stderr only for admins |
 | POST | `/api/admin/jobs/:jobId/cancel` | Cancel a queued or running job (stops its script) |

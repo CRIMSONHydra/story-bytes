@@ -2,11 +2,21 @@
 
 import { logger } from '../../services/logger';
 import { discardPending } from '../../services/pendingUploads';
-import { logJobError, recordJobEvent, setIngestStatus } from '../progress';
+import {
+  getIngestJob, logJobError, recordJobEvent, releaseClaimedJob, setIngestStatus,
+} from '../progress';
 import { QUEUE_INGEST_CONTINUE, type IngestContinueJobData } from '../types';
 import { appendArgs, runLoad, volumeArgs } from './load';
 
-/** Returns the story_id, or null if nothing should follow. The stored upload is deleted either way. */
+/** The files are needed again only if the job is back to waiting. */
+const discardUnlessWaiting = async (jobId: string): Promise<void> => {
+  if ((await getIngestJob(jobId))?.status !== 'awaiting_confirmation') await discardPending(jobId);
+};
+
+/**
+ * Returns the story_id, or null if nothing should follow. A load that fails leaves the job waiting to
+ * be confirmed again, with its files; otherwise the stored upload is deleted.
+ */
 export const runIngestContinue = async (
   jobId: string,
   data: IngestContinueJobData,
@@ -26,10 +36,12 @@ export const runIngestContinue = async (
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error({ err: error, jobId }, 'Loading a confirmed upload failed');
-    const failed = await setIngestStatus(jobId, 'failed', { error: message });
-    await ev(failed ? 'failed' : 'cancelled', message);
+    // Not released if it was cancelled, or if shutdown has released it already.
+    await releaseClaimedJob(jobId, message);
+    const cancelled = (await getIngestJob(jobId))?.status === 'cancelled';
+    await ev(cancelled ? 'cancelled' : 'load_failed', message);
     throw error;
   } finally {
-    await discardPending(jobId).catch(logJobError);
+    await discardUnlessWaiting(jobId).catch(logJobError);
   }
 };

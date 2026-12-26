@@ -32,6 +32,7 @@ const uploadFieldsSchema = z.object({
   seriesTitle: formField(z.string().trim()),
   volumeNumber: formField(z.coerce.number().int().min(1).max(MAX_VOLUME_NUMBER)),
   targetStoryId: formField(uuidSchema),
+  title: formField(z.string().trim().max(500)),
 });
 
 /** M9: inspect a RAG trace by id (debugging / eval). */

@@ -1,7 +1,8 @@
 /**
- * pg-boss queue lifecycle (M5). Owns the single PgBoss instance: starts it, creates the ingest/enrich
- * queues, registers serial workers (localConcurrency 1 — ingest/enrich mutate the same story and must
- * not race), reconciles tracking rows left behind by a dead process, and drains gracefully on
+ * pg-boss queue lifecycle (M5). Owns the single PgBoss instance: starts it, creates the queues,
+ * registers one worker per queue (localConcurrency 1: each queue is serial, but queues run alongside
+ * each other, so ingest and ingest-continue loads can overlap; the loader locks the story row and
+ * pending jobs make their story busy), reconciles tracking rows left behind by a dead process, and drains gracefully on
  * shutdown. Controllers enqueue/cancel through the thin exports here so they can be mocked in tests
  * without a real queue.
  */
@@ -20,7 +21,7 @@ import {
 import { runTracked } from './cancellation';
 import {
   INTERRUPTED, createIngestJob, expireUnconfirmed, listQueuedJobs, logJobError, reconcileStaleJobs,
-  setIngestStatus, touchJob,
+  releaseClaimedJob, setIngestStatus, touchJob,
 } from './progress';
 import { sweepPendingUploads } from '../services/pendingUploads';
 import { expireInSeconds } from './timeouts';
@@ -69,9 +70,12 @@ export const reconcileJobs = async (): Promise<void> => {
   for (const { jobId, queue } of await listQueuedJobs()) {
     const job = await requireBoss().getJobById(queue, jobId);
     if (job && (job.state === 'created' || job.state === 'retry' || job.state === 'active')) continue;
-    if (await setIngestStatus(jobId, 'failed', { error: INTERRUPTED })) failed += 1;
+    const settled = queue === QUEUE_INGEST_CONTINUE
+      ? await releaseClaimedJob(jobId, INTERRUPTED)
+      : await setIngestStatus(jobId, 'failed', { error: INTERRUPTED });
+    if (settled) failed += 1;
   }
-  if (failed > 0) logger.warn({ failed }, 'Marked interrupted jobs as failed');
+  if (failed > 0) logger.warn({ failed }, 'Settled interrupted jobs');
   const expired = await expireUnconfirmed();
   if (expired > 0) logger.info({ expired }, 'Cancelled uploads that were never confirmed');
   await sweepPendingUploads();
@@ -162,8 +166,12 @@ export const cancelQueuedJob = async (queue: string, jobId: string): Promise<voi
   if (job?.state === 'created') await rm(job.data.workDir, { recursive: true, force: true });
 };
 
-/** Load a confirmed upload. retryLimit 0 for the same reason as ingest: the worker deletes its input. */
+/**
+ * Load a confirmed upload. retryLimit 0: a failure goes back to the uploader instead. pg-boss keeps
+ * settled jobs and ignores a second send of their id, so an earlier attempt is deleted first.
+ */
 export const enqueueIngestContinue = async (jobId: string, data: IngestContinueJobData): Promise<void> => {
+  await requireBoss().deleteJob(QUEUE_INGEST_CONTINUE, jobId);
   const sent = await requireBoss().send(QUEUE_INGEST_CONTINUE, data, { id: jobId, retryLimit: 0 });
   if (!sent) throw new Error('Failed to enqueue the confirmed upload');
 };

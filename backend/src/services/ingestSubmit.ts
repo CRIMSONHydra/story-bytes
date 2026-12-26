@@ -8,6 +8,7 @@ import { basename, resolve } from 'path';
 import { createIngestJob, findReusableJobBySha, logJobError, setIngestStatus } from '../jobs/progress';
 import { enqueueIngest } from '../jobs/queue';
 import { notFound } from '../middleware/errors';
+import { confirmUpload } from './ingestConfirm';
 import { getProjectRoot } from './paths';
 import { assertStoriesIdle } from './storyBusy';
 import { withStoryLock } from './storyLock';
@@ -21,6 +22,7 @@ export interface IngestUpload {
   volumeNumber?: number;
   /** Append the file to this story as its next chapter. */
   targetStoryId?: string;
+  title?: string;
 }
 
 export interface IngestSubmission {
@@ -43,7 +45,7 @@ const createJobFor = (jobId: string, fields: JobFields, targetStoryId?: string):
 
 /** Identical uploads (same sha256) reuse the existing in-flight/completed job. */
 export const submitIngest = async (upload: IngestUpload): Promise<IngestSubmission> => {
-  const { tempPath, ext, seriesTitle, volumeNumber, targetStoryId } = upload;
+  const { tempPath, ext, seriesTitle, volumeNumber, targetStoryId, title } = upload;
   const filename = basename(upload.originalName);
 
   // Durable per-request work dir (survives the response; the worker cleans it up).
@@ -57,6 +59,12 @@ export const submitIngest = async (upload: IngestUpload): Promise<IngestSubmissi
   await unlink(tempPath).catch(() => { /* multer temp no longer needed */ });
 
   const existing = await findReusableJobBySha(sha);
+  // The same bytes are already waiting to be told what they are, and this says it.
+  if (targetStoryId && existing?.status === 'awaiting_confirmation') {
+    await discardWorkDir();
+    await confirmUpload(existing.jobId, { as: 'chapter', storyId: targetStoryId, title });
+    return { jobId: existing.jobId, status: 'queued', deduplicated: true };
+  }
   // A job of another story (or of none) says nothing about adding these bytes to the target.
   if (existing && (!targetStoryId || existing.storyId === targetStoryId)) {
     await discardWorkDir();
@@ -68,7 +76,7 @@ export const submitIngest = async (upload: IngestUpload): Promise<IngestSubmissi
   const jobId = randomUUID();
   try {
     await createJobFor(jobId, { sourceSha256: sha, filename, seriesTitle }, targetStoryId);
-    await enqueueIngest(jobId, { filePath, workDir, filename, ext, seriesTitle, volumeNumber, targetStoryId });
+    await enqueueIngest(jobId, { filePath, workDir, filename, ext, seriesTitle, volumeNumber, targetStoryId, title });
     return { jobId, status: 'queued' };
   } catch (error) {
     await setIngestStatus(jobId, 'failed', { error: 'Could not queue the ingest' }).catch(logJobError);

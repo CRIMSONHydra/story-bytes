@@ -82,7 +82,7 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
   };
 
   /** Stage a two-page flat CBZ and run the ingest job on it, as the worker does. */
-  const upload = async (targetStoryId?: string) => {
+  const upload = async (targetStoryId?: string, title?: string) => {
     const jobId = randomUUID();
     const workDir = join(dir, `work-${jobId}`);
     await mkdir(workDir);
@@ -96,7 +96,7 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     ].join('\n'), filePath, jobId]);
     await progress.createIngestJob(jobId, { filename, storyId: targetStoryId });
     const storyId = await ingest.runIngestPipeline(
-      jobId, { filePath, workDir, filename, ext: '.cbz', targetStoryId });
+      jobId, { filePath, workDir, filename, ext: '.cbz', targetStoryId, title });
     return { jobId, storyId, workDir };
   };
 
@@ -113,6 +113,8 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
 
   it('waits, then lands as chapter N+1 with its images in the story', async () => {
     const storyId = await addStory('Iron Garden', 4);
+    await insertRow(pool, 'chapter_summaries', 'summary_id',
+      { story_id: storyId, up_to_chapter: 4, summary_text: 'So far', model: 'm' });
     const { jobId } = await upload();
 
     const waiting = await job(jobId);
@@ -133,6 +135,8 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     expect(await runContinue()).toBe(storyId);
     expect((await job(jobId)).status).toBe('completed');
     expect((await chaptersOf(storyId)).at(-1)).toEqual({ chapter_order: 5, title: 'The Gate' });
+    const summaries = await pool.query('SELECT 1 FROM chapter_summaries WHERE story_id = $1', [storyId]);
+    expect(summaries.rows).toEqual([]);
     const stored = await pool.query(
       'SELECT href, first_chapter_order FROM assets WHERE story_id = $1', [storyId]);
     expect(stored.rows).toHaveLength(2);
@@ -142,6 +146,64 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     }
     expect(await pendingDirs()).toEqual([]);
     expect((await confirm(jobId, { as: 'volume' })).status).toBe(409);
+  }, 120_000);
+
+  it('titles an appended comic after its file, not the extractor default', async () => {
+    const storyId = await addStory('Iron Garden', 4);
+    const { jobId } = await upload();
+    expect((await job(jobId)).suggestion.title).toBe('iron garden 04');
+    await confirm(jobId, { as: 'chapter', storyId });
+    await runContinue();
+    expect((await chaptersOf(storyId)).at(-1)).toEqual({ chapter_order: 5, title: 'iron garden 04' });
+  }, 120_000);
+
+  it('takes the title given with a targeted upload', async () => {
+    const storyId = await addStory('Other', 1);
+    await upload(storyId, 'The Gate');
+    expect((await chaptersOf(storyId)).at(-1)).toEqual({ chapter_order: 2, title: 'The Gate' });
+  }, 120_000);
+
+  it('returns a failed load to waiting with its files, and it can be confirmed again', async () => {
+    const storyId = await addStory('Iron Garden', 2);
+    const { jobId } = await upload();
+    const since = (await job(jobId)).awaiting_since;
+    expect(since).not.toBeNull();
+    await confirm(jobId, { as: 'chapter', storyId });
+
+    const port = process.env.DB_PORT;
+    process.env.DB_PORT = '1'; // the loader cannot connect
+    try {
+      await expect(runContinue()).rejects.toThrow(/exited/);
+    } finally {
+      process.env.DB_PORT = port;
+    }
+    const after = await job(jobId);
+    expect(after).toMatchObject({ status: 'awaiting_confirmation', story_id: null, queue: 'ingest' });
+    expect(after.error).toContain('exited');
+    expect(after.awaiting_since).toEqual(since);
+    expect(await pendingDirs()).toEqual([jobId]);
+    await pending.sweepPendingUploads();
+    expect(await pendingDirs()).toEqual([jobId]);
+
+    queued.continued = [];
+    expect((await confirm(jobId, { as: 'chapter', storyId })).status).toBe(202);
+    expect((await job(jobId)).error).toBeNull();
+    expect(await runContinue()).toBe(storyId);
+    expect((await chaptersOf(storyId)).at(-1)?.chapter_order).toBe(3);
+    expect(await pendingDirs()).toEqual([]);
+  }, 120_000);
+
+  it.each(['shutdown', 'restart'])('a confirmed load interrupted by %s waits again', async (how) => {
+    const { jobId } = await upload();
+    await confirm(jobId, { as: 'volume' });
+    await pool.query(`UPDATE ingest_jobs SET status = 'active', started_at = NOW() - INTERVAL '1 day',
+      updated_at = NOW() - INTERVAL '1 day'`);
+    if (how === 'shutdown') await progress.failInterruptedJob(jobId);
+    else expect(await progress.reconcileStaleJobs()).toBe(1);
+    expect(await job(jobId)).toMatchObject(
+      { status: 'awaiting_confirmation', error: `interrupted by ${how}` });
+    expect(await pendingDirs()).toContain(jobId);
+    await rm(join(dir, 'data', 'pending'), { recursive: true, force: true });
   }, 120_000);
 
   it('loads as a new volume when confirmed as one', async () => {
@@ -183,9 +245,11 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
 
   it('expires after seven days, and its files are deleted', async () => {
     const { jobId } = await upload();
-    await pool.query(`UPDATE ingest_jobs SET updated_at = NOW() - INTERVAL '6 days'`);
+    await pool.query(`UPDATE ingest_jobs SET awaiting_since = NOW() - INTERVAL '6 days',
+      updated_at = NOW() - INTERVAL '30 days'`);
     expect(await progress.expireUnconfirmed()).toBe(0);
-    await pool.query(`UPDATE ingest_jobs SET updated_at = NOW() - INTERVAL '8 days'`);
+    // A later attempt does not restart the clock.
+    await pool.query(`UPDATE ingest_jobs SET awaiting_since = NOW() - INTERVAL '8 days', updated_at = NOW()`);
     expect(await progress.expireUnconfirmed()).toBe(1);
     expect(await job(jobId)).toMatchObject({ status: 'cancelled', error: 'confirmation expired' });
     await pending.sweepPendingUploads();

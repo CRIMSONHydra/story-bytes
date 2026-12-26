@@ -1,6 +1,7 @@
 /** The extractors' JSON output: whether it has chapter breaks, and folding it into one chapter. */
 
 import { readFile, writeFile } from 'fs/promises';
+import { parse } from 'path';
 
 export interface ExtractedChapter {
   order: number;
@@ -34,11 +35,21 @@ const storyChapters = (extraction: Extraction): ExtractedChapter[] =>
 export const isBreakless = (extraction: Extraction): boolean =>
   extraction.chapter_breaks_detected === false || storyChapters(extraction).length <= 1;
 
+/** Undefined for no title, and for the "Chapter 1" the extractors give an untitled file. */
+export const meaningfulTitle = (title: string | null | undefined): string | undefined => {
+  const trimmed = title?.trim();
+  return trimmed && !/^Chapter \d+$/.test(trimmed) ? trimmed : undefined;
+};
+
+/** For a chapter without a title of its own: the file name, else its number. */
+export const defaultChapterTitle = (filename: string, chapterNumber: number): string =>
+  parse(filename).name.replace(/[_\s-]+/g, ' ').trim() || `Chapter ${chapterNumber}`;
+
 /**
  * The same file as exactly one story chapter, for appending: front matter is left out unless there is
  * nothing else. Throws for a file that holds several chapters.
  */
-export const toSingleChapter = (extraction: Extraction, title?: string): Extraction => {
+export const toSingleChapter = (extraction: Extraction, title?: string, fallback?: string): Extraction => {
   const story = storyChapters(extraction);
   if (story.length > 1) {
     throw new Error(`This file has ${story.length} chapters; only a single chapter can be added to a story`);
@@ -48,7 +59,7 @@ export const toSingleChapter = (extraction: Extraction, title?: string): Extract
 
   const chapter: ExtractedChapter = {
     ...parts[0],
-    title: title ?? parts[0].title ?? extraction.title,
+    title: title ?? meaningfulTitle(parts[0].title) ?? fallback,
     is_front_matter: false,
     text: parts.map((p) => p.text).filter(Boolean).join('\n\n'),
     content: parts.flatMap((p) => p.content),

@@ -9,6 +9,7 @@ const paths = vi.hoisted(() => ({ root: '' }));
 
 vi.mock('../services/paths', () => ({ getProjectRoot: () => paths.root }));
 vi.mock('../jobs/queue', () => ({ enqueueIngest: vi.fn() }));
+vi.mock('../services/ingestConfirm', () => ({ confirmUpload: vi.fn() }));
 vi.mock('../services/storyLock', () => ({ withStoryLock: vi.fn() }));
 vi.mock('../services/storyBusy', () => ({ assertStoriesIdle: vi.fn() }));
 vi.mock('../jobs/progress', () => ({
@@ -17,6 +18,7 @@ vi.mock('../jobs/progress', () => ({
 
 import { createIngestJob, findReusableJobBySha, setIngestStatus } from '../jobs/progress';
 import { enqueueIngest } from '../jobs/queue';
+import { confirmUpload } from '../services/ingestConfirm';
 import { submitIngest } from '../services/ingestSubmit';
 import { assertStoriesIdle } from '../services/storyBusy';
 import { withStoryLock } from '../services/storyLock';
@@ -109,6 +111,27 @@ describe('submitIngest', () => {
       vi.mocked(findReusableJobBySha).mockResolvedValue(
         { jobId: 'old', status: 'completed', storyId: 's-t' } as never);
       expect(await into()).toMatchObject({ jobId: 'old', deduplicated: true });
+    });
+
+    it('confirms a waiting upload of the same file as a chapter of the target', async () => {
+      vi.mocked(findReusableJobBySha).mockResolvedValue(
+        { jobId: 'w', status: 'awaiting_confirmation', storyId: null } as never);
+      const result = await submitIngest({
+        tempPath: upload, originalName: 'Book.epub', ext: '.epub', targetStoryId: 's-t', title: 'Nine',
+      });
+      expect(result).toEqual({ jobId: 'w', status: 'queued', deduplicated: true });
+      expect(confirmUpload).toHaveBeenCalledWith('w', { as: 'chapter', storyId: 's-t', title: 'Nine' });
+      expect(createIngestJob).not.toHaveBeenCalled();
+      expect(enqueueIngest).not.toHaveBeenCalled();
+      expect(await work()).toEqual([]);
+    });
+
+    it('reports why a waiting upload could not be confirmed', async () => {
+      vi.mocked(findReusableJobBySha).mockResolvedValue(
+        { jobId: 'w', status: 'awaiting_confirmation', storyId: null } as never);
+      vi.mocked(confirmUpload).mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'story_busy' }));
+      await expect(into()).rejects.toMatchObject({ code: 'story_busy' });
+      expect(await work()).toEqual([]);
     });
   });
 });

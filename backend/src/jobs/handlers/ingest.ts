@@ -8,7 +8,9 @@
 import { resolve } from 'path';
 import { rm, unlink } from 'fs/promises';
 
-import { isBreakless, readExtraction, type Extraction } from '../../services/extraction';
+import {
+  defaultChapterTitle, isBreakless, meaningfulTitle, readExtraction, type Extraction,
+} from '../../services/extraction';
 import { discardPending, keepUpload } from '../../services/pendingUploads';
 import { runPythonJson } from '../../services/pythonRunner';
 import { getProjectRoot } from '../../services/paths';
@@ -44,8 +46,8 @@ const awaitConfirmation = async (
     as: 'chapter',
     targetStoryId: best?.storyId ?? null,
     nextChapterOrder: best ? (best.lastChapterOrder ?? 0) + 1 : null,
-    title: extraction.chapters.find((c) => !c.is_front_matter)?.title
-      ?? extraction.title ?? data.filename,
+    title: meaningfulTitle(extraction.chapters.find((c) => !c.is_front_matter)?.title)
+      ?? defaultChapterTitle(data.filename, (best?.lastChapterOrder ?? -1) + 2),
     candidates,
     volumeNumber: data.volumeNumber,
   };
@@ -86,7 +88,7 @@ export const runIngestPipeline = async (
 
     let loadArgs: string[];
     if (data.targetStoryId) {
-      loadArgs = await appendArgs(outputJson, data.filePath, { storyId: data.targetStoryId }, extraction);
+      loadArgs = await appendArgs(outputJson, data.filePath, { storyId: data.targetStoryId, title: data.title }, extraction);
     } else if (isBreakless(extraction) && !(await getIngestJob(jobId))?.storyId) {
       // A job already tied to a story is a re-upload of that story's file: nothing left to ask.
       await awaitConfirmation(jobId, data, extraction, jsonName);

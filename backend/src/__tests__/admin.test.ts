@@ -139,10 +139,10 @@ describe('Admin API', () => {
 
     it('passes the target story, volume number and series on', async () => {
       vi.mocked(submitIngest).mockResolvedValue({ jobId: 'j', status: 'queued' });
-      const res = await post({ targetStoryId: STORY, volumeNumber: '3', seriesTitle: ' Saga ' });
+      const res = await post({ targetStoryId: STORY, volumeNumber: '3', seriesTitle: ' Saga ', title: ' Nine ' });
       expect(res.status).toBe(202);
       expect(submitIngest).toHaveBeenCalledWith(expect.objectContaining(
-        { targetStoryId: STORY, volumeNumber: 3, seriesTitle: 'Saga' }));
+        { targetStoryId: STORY, volumeNumber: 3, seriesTitle: 'Saga', title: 'Nine' }));
     });
 
     it('treats empty form fields as absent', async () => {

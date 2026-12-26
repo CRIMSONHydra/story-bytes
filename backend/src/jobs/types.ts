@@ -59,6 +59,8 @@ export interface IngestJobData {
   volumeNumber?: number;
   /** Append to this story as a chapter, without asking. */
   targetStoryId?: string;
+  /** The appended chapter's title. */
+  title?: string;
 }
 
 export interface EnrichJobData {

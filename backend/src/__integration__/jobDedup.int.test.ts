@@ -81,4 +81,10 @@ describe.skipIf(!hasDb)('findReusableJobBySha (real Postgres)', () => {
     await addJob('newer', 'completed');
     expect(await find('sha')).toBeNull();
   });
+
+  it('reuses a waiting upload for as long as it waits', async () => {
+    await addJob('waiting', 'awaiting_confirmation', null);
+    await pool.query(`UPDATE ingest_jobs SET updated_at = NOW() - INTERVAL '6 days'`);
+    expect((await find('sha'))?.jobId).toBe('waiting');
+  });
 });
