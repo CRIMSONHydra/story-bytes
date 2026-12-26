@@ -314,6 +314,7 @@ Modify the system prompt in `backend/src/services/rag.ts` to handle foreshadowin
 - New table: `reading_progress(user_id, story_id, last_chapter_order, updated_at)`
 - Endpoint: `PUT /api/stories/:storyId/progress`
 - "Continue Reading" button on story list
+- Done: current position (follows the reader) is tracked apart from furthest-read (default spoiler boundary); the Reader/StoryList UI for it is still to come.
 
 ### 5.6 Responsive layout
 

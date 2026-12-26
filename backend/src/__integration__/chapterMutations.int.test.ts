@@ -76,6 +76,15 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
     [USER, storyId, order],
   );
 
+  const readAt = (current: number, furthest: number) => pool.query(
+    `INSERT INTO reading_progress (user_id, story_id, current_chapter_order, last_chapter_order)
+     VALUES ($1, $2, $3, $4)`,
+    [USER, storyId, current, furthest],
+  );
+  const positions = async () => (await pool.query<{ c: number | null; f: number }>(
+    'SELECT current_chapter_order AS c, last_chapter_order AS f FROM reading_progress',
+  )).rows[0];
+
   /** `$1` in `sql` is the story. */
   const rowsOf = async <T extends object>(
     sql: string,
@@ -292,6 +301,18 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       expect(await numbers('SELECT last_chapter_order AS n FROM reading_progress')).toEqual([5]);
     });
 
+    it.each([
+      // MOVE_5_TO_2 sends old 2,3,4 to 3,4,5 and old 5 to 2.
+      [1, 6, 1, 6], // untouched
+      [3, 6, 4, 6], // follows its chapter
+      [5, 6, 2, 6], // follows its chapter backwards
+      [3, 4, 1, 1], // its chapter moved past what stays unlocked: held at furthest
+    ])('current %i of %i becomes %i of %i on reorder', async (current, furthest, c, f) => {
+      await readAt(current, furthest);
+      await reorder(MOVE_5_TO_2).expect(200);
+      expect(await positions()).toEqual({ c, f });
+    });
+
     it('keeps the existing base instead of forcing 1..n', async () => {
       await pool.query('UPDATE chapters SET chapter_order = chapter_order - 1 WHERE story_id = $1', [storyId]);
       await reorder([2, 1, 3, 4, 5, 6]).expect(200);
@@ -385,6 +406,18 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       await request(app).delete(`/api/chapters/${chapters[6]}`).expect(200);
       expect(await numbers('SELECT last_chapter_order AS n FROM reading_progress')).toEqual([5]);
       expect(await numbers('SELECT max_chapter_order AS n FROM external_knowledge')).toEqual([null]);
+    });
+
+    it('pulls both positions back when the last chapter is deleted', async () => {
+      await readAt(6, 6);
+      await request(app).delete(`/api/chapters/${chapters[6]}`).expect(200);
+      expect(await positions()).toEqual({ c: 5, f: 5 });
+    });
+
+    it('leaves an earlier current position alone when the last chapter is deleted', async () => {
+      await readAt(2, 6);
+      await request(app).delete(`/api/chapters/${chapters[6]}`).expect(200);
+      expect(await positions()).toEqual({ c: 2, f: 5 });
     });
   });
 

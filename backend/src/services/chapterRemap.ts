@@ -117,6 +117,14 @@ const remapRanges = async (client: PoolClient, storyId: string): Promise<void> =
 };
 
 /**
+ * Furthest-read after a remap: the longest run from the start made only of chapters already read,
+ * floored at -1 ("nothing", as in spoilerScope: 0 is a real chapter) and never above the stored value.
+ */
+const REMAPPED_FURTHEST = `LEAST(p.last_chapter_order, GREATEST(-1, COALESCE(
+  (SELECT MIN(m.new_order) - 1 FROM chapter_remap m WHERE m.old_order > p.last_chapter_order),
+  (SELECT MAX(m.new_order) FROM chapter_remap m))))`;
+
+/**
  * Reader-unlock numbers mean "everything up to N", so moving them literally could expose chapters
  * that were never covered. Both are translated so they never unlock more than before.
  */
@@ -130,14 +138,12 @@ const remapUnlocks = async (client: PoolClient, storyId: string): Promise<void> 
      WHERE k.story_id = $1 AND k.max_chapter_order IS NOT NULL`,
     [storyId],
   );
-  // Progress becomes the longest run from the start made only of chapters already read, floored at
-  // -1 ("nothing", as in spoilerScope: 0 is a real chapter) and never above the stored value.
-  // Task 15: apply the same translation to current_chapter_order.
+  // The current position is a bookmark, not an unlock: it follows its chapter, but stays within
+  // furthest-read. Both expressions see the row as it was before this statement.
   await client.query(
     `UPDATE reading_progress p
-     SET last_chapter_order = LEAST(p.last_chapter_order, GREATEST(-1, COALESCE(
-       (SELECT MIN(m.new_order) - 1 FROM chapter_remap m WHERE m.old_order > p.last_chapter_order),
-       (SELECT MAX(m.new_order) FROM chapter_remap m))))
+     SET last_chapter_order = ${REMAPPED_FURTHEST},
+         current_chapter_order = LEAST(${mapped('p.current_chapter_order')}, ${REMAPPED_FURTHEST})
      WHERE p.story_id = $1`,
     [storyId],
   );
@@ -202,7 +208,9 @@ const relockTail = async (client: PoolClient, storyId: string, order: number): P
   const last = rows[0].last;
   if (last >= order) return;
   await client.query(
-    'UPDATE reading_progress SET last_chapter_order = $2 WHERE story_id = $1 AND last_chapter_order > $2',
+    `UPDATE reading_progress
+     SET last_chapter_order = $2, current_chapter_order = LEAST(current_chapter_order, $2)
+     WHERE story_id = $1 AND last_chapter_order > $2`,
     [storyId, last],
   );
   await client.query(

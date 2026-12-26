@@ -156,8 +156,8 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap; `?upToChapter=N&foreshadow=1` (opt-in spoiler-safe foreshadowing emphasis) |
 | GET | `/api/assets/:assetId/image` | Serve asset image by ID |
 | GET | `/api/stories/:storyId/image?path=...` | Serve a story image (asset store, else legacy EPUB) |
-| GET | `/api/stories/:storyId/progress` | Get reading progress |
-| PUT | `/api/stories/:storyId/progress` | Update reading progress |
+| GET | `/api/stories/:storyId/progress` | Reading position: `currentChapterOrder`, `furthestChapterOrder` (all null if none recorded) |
+| PUT | `/api/stories/:storyId/progress` | `{chapterOrder}` moves current, only raises furthest; `{furthestChapterOrder}` sets furthest (may lower) |
 | GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |
 | GET/POST | `/api/users`, `/api/users/:id` | Profiles CRUD (M4); `x-user-id` header selects the active profile |
 | POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter), `title` |
@@ -199,7 +199,7 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
 ## Spoiler Rules (chat, summaries, recap)
 
 - `/api/chat` requires `storyId`. The boundary is resolved by `services/spoilerScope.ts`: explicit
-  chapter, else reading progress, else `-1` (nothing visible), clamped to the story's last chapter.
+  chapter, else furthest chapter read (never the current position), else `-1` (nothing visible), clamped to the story's last chapter.
 - Summaries (`services/summaryService.ts`) use the "story so far" prompt in `promptBuilder.ts`. Bump
   `SUMMARY_PROMPT_VERSION` when it changes; it is part of the cache key.
 - Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical).

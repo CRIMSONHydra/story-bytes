@@ -3,7 +3,7 @@
  *
  * Every boundary-bounded surface (chat, recap, graph, foreshadowing) resolves the reader's
  * spoiler boundary here rather than trusting a raw client parameter. Resolution order:
- *   explicit requestedChapter  ->  reading_progress.last_chapter_order  ->  -1.
+ *   explicit requestedChapter  ->  furthest chapter read (reading_progress.last_chapter_order)  ->  -1.
  * NULL/absent NEVER means "everything" — the default is -1 (nothing of this volume visible; chapter
  * order 0 is real content), so a forgotten parameter fails safe. The result is clamped to the story's
  * last chapter, which keeps boundary-keyed caches bounded. Series order and which volumes count as prior are defined here
@@ -48,7 +48,8 @@ export const clampToStory = async (storyId: string, chapterOrder: number): Promi
  * @param storyId the current volume
  * @param requestedChapter explicit boundary from the client (optional). When provided and
  *   non-negative it is used directly as the boundary — the deliberate "peek ahead" path. When
- *   absent, resolution falls back to reading_progress.last_chapter_order, then -1 (default-deny).
+ *   absent, resolution falls back to the furthest chapter read, then -1 (default-deny). The reader's
+ *   current position (services/progress.ts) never narrows or widens it.
  * @param userId reader identity (falls back to the default single-user id)
  */
 export const resolveSpoilerScope = async (

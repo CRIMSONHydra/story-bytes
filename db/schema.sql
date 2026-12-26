@@ -606,3 +606,11 @@ ALTER TABLE ingest_jobs ADD CONSTRAINT ingest_jobs_status_check CHECK (status IN
 ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS extracted_json TEXT;
 ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS suggestion JSONB;
 ALTER TABLE ingest_jobs ADD COLUMN IF NOT EXISTS awaiting_since TIMESTAMPTZ;
+
+-- ---------------------------------------------------------------------------
+--  Current vs furthest reading position (migration 1700000000017)
+-- ---------------------------------------------------------------------------
+
+-- `current_chapter_order` follows the reader; `last_chapter_order` is the furthest chapter read.
+ALTER TABLE reading_progress ADD COLUMN IF NOT EXISTS current_chapter_order INT;
+UPDATE reading_progress SET current_chapter_order = last_chapter_order WHERE current_chapter_order IS NULL;

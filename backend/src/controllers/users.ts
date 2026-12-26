@@ -9,7 +9,8 @@ import { z } from 'zod';
 import { asyncHandler, fromZod, invalidId, notFound } from '../middleware/errors';
 import { listUsers, getUser, createUser, updateUser, deleteUser } from '../services/users';
 
-const uuidSchema = z.string().uuid();
+// Any 8-4-4-4-12 id: `uuid()` is RFC-strict and rejects the seeded default profile's id.
+const uuidSchema = z.guid();
 const createSchema = z.object({
   displayName: z.string().trim().min(1).max(80),
   avatarColor: z.string().trim().max(32).optional(),

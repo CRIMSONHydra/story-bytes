@@ -81,4 +81,20 @@ describe('users CRUD', () => {
     const missing = await request(createApp()).delete(`/api/users/${TEST_UUID}`);
     expect(missing.status).toBe(404);
   });
+
+  it('DELETE of the default profile → 409 without touching the database', async () => {
+    mockQuery.mockClear();
+    const res = await request(createApp()).delete('/api/users/00000000-0000-0000-0000-000000000001');
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('CONFLICT');
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it('the default profile can be read and renamed (its id is not an RFC-versioned UUID)', async () => {
+    const id = '00000000-0000-0000-0000-000000000001';
+    mockQuery.mockResolvedValueOnce({ rows: [row({ user_id: id })] } as never);
+    expect((await request(createApp()).get(`/api/users/${id}`)).status).toBe(200);
+    mockQuery.mockResolvedValueOnce({ rows: [row({ user_id: id })] } as never);
+    expect((await request(createApp()).put(`/api/users/${id}`).send({ displayName: 'Me' })).status).toBe(200);
+  });
 });
