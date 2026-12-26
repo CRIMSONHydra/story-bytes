@@ -155,6 +155,38 @@ RULES:
   }
 };
 
+export interface ChatPromptParts {
+  mode: ChatMode;
+  boundary: number | undefined;
+  storyContext: string;
+  graphContext: string;
+  externalContext: string;
+  imageContext: string;
+  foreshadowContext: string;
+  query: string;
+}
+
+/** The full chat prompt: mode rules, the assembled context blocks and the JSON answer contract. */
+export const buildChatPrompt = ({
+  mode, boundary, storyContext, graphContext, externalContext, imageContext, foreshadowContext, query,
+}: ChatPromptParts): string => `${buildSystemPrompt(mode, boundary)}
+
+STORY CONTEXT (Read so far):
+${storyContext || '(no matching content found)'}
+${graphContext}
+
+EXTERNAL KNOWLEDGE (Theories/Facts):
+${externalContext || 'None'}
+${imageContext}${foreshadowContext}
+
+User Question: ${query}
+
+Respond as STRICT JSON (no markdown fences):
+{"answer": "<your answer in prose>",
+ "citations": ["S1", "S3", ...],   // the [S#] labels you actually used from STORY CONTEXT
+ "confidence": "high|medium|low",   // how well the context supports the answer
+ "insufficient_context": true|false} // true if the read chapters don't contain the answer`;
+
 /**
  * Format linked entities + their ego-network into a compact, spoiler-safe KNOWLEDGE GRAPH block.
  * Everything here is already chapter-gated by the graph queries (facts known as of the boundary).
@@ -341,24 +373,10 @@ export const answerQuery = async (
     }
 
     // Step 6: Generate Answer
-    const systemPrompt = buildSystemPrompt(effectiveMode, boundary);
-    const prompt = `${systemPrompt}
-
-STORY CONTEXT (Read so far):
-${storyContext || '(no matching content found)'}
-${graphContext}
-
-EXTERNAL KNOWLEDGE (Theories/Facts):
-${externalContext || 'None'}
-${imageContext}${foreshadowContext}
-
-User Question: ${query}
-
-Respond as STRICT JSON (no markdown fences):
-{"answer": "<your answer in prose>",
- "citations": ["S1", "S3", ...],   // the [S#] labels you actually used from STORY CONTEXT
- "confidence": "high|medium|low",   // how well the context supports the answer
- "insufficient_context": true|false} // true if the read chapters don't contain the answer`;
+    const prompt = buildChatPrompt({
+      mode: effectiveMode, boundary, storyContext, graphContext, externalContext, imageContext,
+      foreshadowContext, query,
+    });
 
     const model = getModel();
     const temperature = effectiveMode === 'theory' ? undefined : 0;

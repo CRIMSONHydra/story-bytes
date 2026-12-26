@@ -13,6 +13,7 @@
     "test:integration": "vitest run --config vitest.integration.config.mts",
     "test:watch": "vitest watch",
     "smoke:models": "tsx src/scripts/smokeModels.ts",
+    "trial:models": "tsx src/scripts/modelTrial.ts",
     "migrate": "node-pg-migrate -m ../db/migrations -j sql --migrations-table schema_migrations",
     "migrate:up": "node-pg-migrate up -m ../db/migrations -j sql --migrations-table schema_migrations",
     "migrate:down": "node-pg-migrate down -m ../db/migrations -j sql --migrations-table schema_migrations"
