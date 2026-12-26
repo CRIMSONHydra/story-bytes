@@ -18,14 +18,18 @@ Local-first toolkit for reading novels (EPUB) and comics (CBZ/CBR) with a **spoi
 ```bash
 cp .env.example .env    # Add your API keys
 ./build.sh              # Build Docker images
-./run.sh                # Start app + DB → http://localhost
+./run.sh                # Start app + DB → http://localhost (this machine only)
 ```
 
-Or pull the pre-built image from Docker Hub:
+Or run the pre-built image from Docker Hub (tags `latest` and `sha-<short commit>`):
 
 ```bash
 docker pull naverdo/story-bytes:latest
+APP_IMAGE=naverdo/story-bytes:latest docker compose up --no-build
 ```
+
+The library starts empty. `scripts/seed_demo.sh` downloads a public-domain book from Project Gutenberg
+and uploads it (needs a real `GEMINI_API_KEY`).
 
 ## Quick Start (Dev)
 
@@ -42,7 +46,7 @@ pnpm install
 │                                 │
 │  ┌──────────┐   ┌───────────┐  │
 │  │ db       │   │ app       │  │
-│  │ PG 18 +  │◄──│ nginx :80 │  │
+│  │ PG 19 +  │◄──│ nginx :80 │  │
 │  │ pgvector │   │ express   │  │
 │  └──────────┘   │ python    │  │
 │                 └───────────┘  │
@@ -59,7 +63,7 @@ pnpm install
 | Backend API        | Express 5 + TypeScript (Node 26+)                           |
 | Frontend           | React 19 + TypeScript via Vite (Rolldown)                   |
 | Data Pipelines     | Python 3.14+ (managed via `uv`, `pyproject.toml` + `uv.lock`)|
-| Database           | PostgreSQL 18+ with `pgvector`; migrations via node-pg-migrate |
+| Database           | PostgreSQL 19 in Docker (18+ locally) with `pgvector`; migrations via node-pg-migrate |
 | Embeddings         | Google Gemini `gemini-embedding-2` (1536-dim MRL)           |
 | LLM                | Google Gemini `gemini-3.8-flash` (main), `gemini-3.5-flash-lite` (lite); graph extraction: `gemini-4-helium`, chosen from `docs/model-trial-2026-12.md`; override via env |
 | Image generation   | Google Gemini `gemini-nano-banana-3`                        |
@@ -67,7 +71,7 @@ pnpm install
 | Async jobs         | pg-boss (background ingestion/enrichment)                   |
 | Logging / limits   | pino + pino-http, express-rate-limit                        |
 | Container          | Docker Compose (app + DB)                                   |
-| CI/CD              | GitHub Actions (lint · build · migrate · tests · smoke)     |
+| CI/CD              | GitHub Actions (lint · build · drift check · tests · image smoke) |
 
 ## Repo Layout
 
@@ -106,8 +110,6 @@ processed/        JSON output from ingestion (git-ignored)
 | Key | Source | Purpose |
 |-----|--------|---------|
 | `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/apikey) | Embeddings + LLM generation |
-| `GOOGLE_SEARCH_API_KEY` | [Google Cloud Console](https://console.cloud.google.com/) | Web search for external knowledge |
-| `GOOGLE_CX` | [Programmable Search](https://programmablesearchengine.google.com/) | Custom search engine ID |
 | `ADMIN_TOKEN` _(optional)_ | you choose | If set, `/api/admin/*` requires `Authorization: Bearer <token>` (unset ⇒ open, with a boot warning) |
 | `HOST` _(optional)_ | you choose | Listen address, default `127.0.0.1`. `0.0.0.0` exposes the API to your network (in `local` mode it has no user authentication) |
 | `AUTH_MODE` _(optional)_ | you choose | `local` (default, no login) or `accounts` (login and private libraries), see [Accounts](#accounts-optional) |
@@ -115,6 +117,8 @@ processed/        JSON output from ingestion (git-ignored)
 | `CORS_ORIGINS` _(optional)_ | you choose | Comma-separated browser origins allowed cross-origin; default is the Vite dev server and `http://localhost` |
 | `ALLOWED_HOSTS` _(optional)_ | you choose | Extra host names the API answers to. **Required for a public or LAN deploy** (loopback and `CORS_ORIGINS` hosts are always allowed) |
 | `TRUST_PROXY` _(optional)_ | you choose | Proxy hops in front of the API, default `1` (bundled nginx); `2` with a TLS proxy in front of it |
+| `BIND_ADDRESS` _(Docker, optional)_ | you choose | Address port 80 is published on, default `127.0.0.1` |
+| `APP_UID` / `APP_GID` _(Docker, optional)_ | `id -u` / `id -g` | User the backend runs as, default `1000`; match the owner of `./data` |
 
 Optional model/logging overrides (`GEMINI_MAIN_MODEL`, `GEMINI_EMBEDDING_DIMS`, `LOG_LEVEL`, …) are documented in `.env.example`.
 
@@ -148,8 +152,8 @@ By default (`AUTH_MODE=local`) there is no login: one library, several reading p
 - Signup is limited to 5 an hour per address. Logging in again ends the session the browser presented.
 - There is no login page yet, so this mode is API-only for now.
 
-Apply the migrations first (`pnpm --filter backend migrate:up`); a Docker volume that already has data
-does not re-run `db/schema.sql`. Books loaded from the command line go to the local account unless
+Apply the migrations first (`pnpm --filter backend migrate:up`; Docker does this at every start).
+Books loaded from the command line go to the local account unless
 `load_to_db.py --account-id <uuid>` says otherwise.
 
 **Your existing library** belongs to the built-in local account, which cannot be logged into, so it is
@@ -158,7 +162,7 @@ to move it back):
 
 ```bash
 pnpm --filter backend accounts:claim-local -- --email you@example.com
-# in the Docker image:  node backend/dist/scripts/claimLocal.js --email you@example.com
+# in Docker:  docker compose exec -u app app node backend/dist/scripts/claimLocal.js --email you@example.com
 ```
 
 It moves stories, profiles (with their reading progress), jobs and usage in one transaction. The
@@ -172,11 +176,9 @@ Moving back to `local` mode shows only the local account's library, never anothe
 
 ### Option A: Docker (recommended)
 
-> **Upgrading an existing Docker install:** the database image moved from PostgreSQL 18 to 19. A `pgdata`
-> volume created by 18 makes the `db` container exit with an "in 18+, these Docker images..." error.
-> Dump your data with the old image first (`pg_dump`) and restore it after, or run `pg_upgrade`;
-> `docker compose down -v` starts fresh but **deletes the database**. A local (non-Docker) cluster is
-> not affected.
+The `app` container waits for the database, applies `db/migrations/` and then starts the backend (as the
+unprivileged `app` user) and nginx. Upgrading is `git pull && docker compose up -d --build`; see below
+for the one-off step an install from before PostgreSQL 19 needs.
 
 ```bash
 # 1. Set up environment
@@ -190,6 +192,50 @@ cp .env.example .env
 # 3. Ingest content via admin page
 # Navigate to http://localhost → Admin tab → Upload EPUB/CBZ
 ```
+
+#### Upgrading an install from before PostgreSQL 19
+
+Do these in order. Older images kept images and portraits **inside the container**, which
+`docker compose down` or a rebuild throws away, so copy them out first:
+
+```bash
+git pull
+docker compose stop
+mkdir -p data/generated
+docker compose cp app:/app/data/. ./data/                 # skip whichever says "no such file"
+docker compose cp app:/app/generated/. ./data/generated/
+docker compose down                                       # never with -v: that deletes the database
+scripts/upgrade_pg_volume.sh --dry-run                    # checks the volume, changes nothing
+scripts/upgrade_pg_volume.sh                              # PostgreSQL 18 volume -> 19
+docker compose up -d --build                              # applies the migrations on start
+```
+
+The upgrade script dumps the database to `backups/`, moves the old cluster to `pg18-backup/` inside
+the same volume, restores into a new PostgreSQL 19 cluster and compares row counts. It deletes nothing;
+remove both copies yourself once you are satisfied.
+
+The first start after upgrading runs every migration over your existing database. Stored vectors, fan
+theories and reader edits are kept. Chapters still titled like front matter ("Cover", "Characters", …)
+are flagged as such once; unflag any you want back in chapter management.
+
+#### Reaching it from other machines
+
+Port 80 is published on `127.0.0.1` only. For a LAN or public deploy set all three in `.env`, then
+`docker compose up -d`:
+
+```bash
+BIND_ADDRESS=0.0.0.0
+ALLOWED_HOSTS=192.168.1.20            # the name(s) or address(es) people type
+CORS_ORIGINS=http://192.168.1.20      # the origin(s) the page is served from
+```
+
+In `local` mode there is no login: anyone who can reach the port can use the whole library, so set
+`ADMIN_TOKEN` or use `AUTH_MODE=accounts` (see [Accounts](#accounts-optional) about plain HTTP).
+
+#### Command-line tools in the container
+
+Run them as the app user so the files they write stay readable by the backend:
+`docker compose exec -u app app uv run --project ingestion python ingestion/...`
 
 ### Option B: Local Development
 
@@ -212,7 +258,8 @@ cd backend && DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres
 # Frontend: http://localhost:5173
 ```
 
-`db/schema.sql` is the first-boot bootstrap + drift reference; ongoing changes live in `db/migrations/`.
+Schema changes go in `db/migrations/` (safe to replay: guard every statement) and are mirrored into
+`db/schema.sql`, the readable reference. `scripts/check_schema_drift.sh <server url>` checks both.
 
 ### Ingest Content
 
@@ -325,8 +372,9 @@ TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:5433/postgres pnpm 
 
 ### CI/CD
 
-GitHub Actions runs on every push/PR:
-1. Lint → Build → apply migrations → unit tests (backend + frontend) → Python tests (`uv sync --locked`)
-2. **smoke** — `docker compose up` and assert the image boots migrated (`/health` db:ok, `X-API-Version`,
-   `/api/stories` 200, admin-without-token 401, 404 envelope)
-3. On master merge (gated on test + smoke): Docker build + push to Docker Hub
+GitHub Actions (actions pinned by commit) runs on every push/PR:
+1. **test** — lint → build → migration replay and schema drift check → unit and integration tests →
+   ruff over `ingestion/` and `eval/` → Python tests
+2. **image** — build the image once, start it with `docker compose`, assert it migrated, the job queue
+   started, the ingestion environment works as the app user and the API contract holds
+3. On `master` only, push that same image to Docker Hub as `sha-<short>` and `latest`

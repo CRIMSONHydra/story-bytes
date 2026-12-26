@@ -435,6 +435,10 @@ Phase 1 (Fix embeddings)
 - [x] Uploads without chapter breaks wait to be confirmed as a chapter or a volume (API; migration
   1700000000016, run `pnpm migrate:up`)
 - [ ] Upload UI for confirming them
+- [x] Docker applies idempotent migrations at start (no init SQL, no seed data), runs the backend
+  unprivileged, publishes on loopback; CI checks schema drift and pushes the smoked image
+- [x] Seed dump removed from the tree (`scripts/seed_demo.sh` instead)
+- [ ] Purge the seed dump from git history (maintainer step)
 
 ## Key Decisions
 

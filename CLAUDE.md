@@ -38,9 +38,10 @@ story-bytes/
 │   ├── db.py              # Shared Postgres connect (port 5433 default)
 │   └── enrich_images.py   # Post-ingestion image enrichment with story context
 ├── db/                # PostgreSQL schema + migrations (pgvector)
-│   ├── schema.sql         # Full schema (13 tables)
-│   └── migrations/        # 001-005 migration scripts
-├── scripts/           # Utility scripts (wsl_setup.sh)
+│   ├── schema.sql         # Full schema (reference; mirrors the migrations)
+│   └── migrations/        # node-pg-migrate raw SQL, idempotent
+├── docker/            # Container entrypoint (migrates at boot), nginx, supervisor
+├── scripts/           # check_schema_drift.sh, upgrade_pg_volume.sh, seed_demo.sh, wsl_setup.sh
 ├── run.sh             # Start both dev servers with hot reload
 ├── package.json       # Root pnpm workspace orchestrator
 └── pnpm-workspace.yaml
@@ -104,7 +105,10 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 ## Database
 
 - PostgreSQL runs on **port 5433** (configured in `.env` as `DB_PORT=5433`)
-- Schema defined in `db/schema.sql` (first-boot bootstrap + drift reference). **Migrations are managed by
+- Schema defined in `db/schema.sql` (reference; must match the migrations, checked by
+  `scripts/check_schema_drift.sh <server url>`). Docker applies migrations at every start. Migrations must
+  be safe to replay over a `schema.sql` database: guard DDL, and run destructive statements or backfills
+  only when the old shape is present. **Migrations are managed by
   `node-pg-migrate`** with timestamp-named raw-SQL files in `db/migrations/` (see `docs/IMPROVEMENT_PLAN.md` §2.1).
   Legacy numbered migrations 001-007 are archived in `db/legacy-migrations/`. Run migrations:
   `cd backend && DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres pnpm migrate:up`
@@ -185,8 +189,6 @@ DB_USER=postgres
 DB_PASSWORD=1234321
 DB_NAME=postgres
 GEMINI_API_KEY=...
-GOOGLE_SEARCH_API_KEY=...
-GOOGLE_CX=...
 ```
 
 Optional: `DATA_DIR` (asset store root, default `<project>/data`).
