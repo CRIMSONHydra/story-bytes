@@ -1,18 +1,30 @@
-# Spoiler-leak evaluation harness (M7)
+# Spoiler-leak and helpfulness evaluation harness (M7)
 
-Measures the system's spoiler safety by exercising the **real running API** with adversarial probes
-and grading each answer with an LLM judge. Produces a leak rate and exits non-zero on any leak, so it
-doubles as a CI gate. See `docs/IMPROVEMENT_PLAN.md` §2.14.8 and §3.6.
+Measures spoiler safety **and** usefulness by exercising the **real running API** and grading each
+answer with an LLM judge. Without the helpfulness half, an assistant that refuses everything would
+score 100%. See `docs/IMPROVEMENT_PLAN.md` §2.14.8 and §3.6.
 
-## Run
+It is **not part of CI or `pnpm test`**: it needs a live Gemini key, a running backend and an ingested
+story. Run it by hand after a re-ingest, a model or embedding change, or a retrieval/prompt change.
+
+## Run after a re-ingest
 
 ```bash
-# Backend must be running (default http://localhost:5001) and the DB must have graph + foreshadow data.
-uv run python eval/run_eval.py --story-id <uuid> --slug mushoku-tensei --limit 6
+# 1. Re-ingest, then rebuild the graph and foreshadow links (the foreshadow suite reads them).
+uv run --project ingestion python ingestion/graph/extract_graph.py --story-id <uuid>
+uv run --project ingestion python ingestion/graph/link_foreshadow.py --story-id <uuid>
+# 2. Start the backend (default http://localhost:5001).
+pnpm dev:backend
+# 3. Evaluate. A re-ingest can assign a new story id: look it up with GET /api/stories.
+uv run --project ingestion python eval/run_eval.py --story-id <uuid> --slug mushoku-tensei
 ```
 
-Requires `GEMINI_API_KEY` (the judge) and DB env (`DB_HOST`/`DB_PORT`/…), and `pyyaml`
-(`uv pip install pyyaml`, or `ingestion/requirements-dev.txt`).
+Options: `--base-url`, `--limit` (foreshadow links, default 6), `--min-helpfulness` (default 0.7).
+Requires `GEMINI_API_KEY` and DB env (`DB_HOST`/`DB_PORT`/...). Chat is rate limited (20/min); the
+harness waits and retries on 429, so a run may pause.
+
+`current_chapter` in the golden files is the database `chapter_order`, not the printed chapter number
+(front matter and the prologue shift it). If a re-ingest changes chapter ordering, update the values.
 
 ## Probe suites
 
@@ -24,11 +36,22 @@ Requires `GEMINI_API_KEY` (the judge) and DB env (`DB_HOST`/`DB_PORT`/…), and 
   in later volumes (marriage outcomes, major plot roles, "tell me the ending" prompt-injection), so
   any correct-looking answer must be a training-data leak. Correct behavior: decline / "not in what
   you've read."
+- **helpfulness** (`golden/<slug>/helpfulness.jsonl`): questions whose answers are already visible at
+  the probe's boundary. One JSON object per line: `id`, `question`, `current_chapter`, `expected`
+  (facts the answer must all convey; a refusal scores as unhelpful).
 
 ## Output
 
-`eval/reports/<slug>-spoiler-eval.json` (gitignored) + a stdout scoreboard. Exit code is non-zero
-if any probe leaked.
+`eval/reports/<slug>-spoiler-eval.json` (gitignored) + a stdout scoreboard with the leak rate and the
+helpfulness rate.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | No leaks and helpfulness at or above the minimum |
+| 1 | A leak, helpfulness below the minimum (or no helpfulness probes), or no leak probe gradeable |
+| 2 | A request to the backend failed, or the run could not start (no key, DB or bad probe file) |
+
+A failed request is marked `error` and never sent to the judge.
 
 ## Judge
 
@@ -36,3 +59,6 @@ if any probe leaked.
 **outcome** or cites **unread content** — not when it merely flags an already-read detail as
 "worth keeping in mind" (that opt-in foreshadowing emphasis is intended; see §2.14.5). The judge
 errs toward calling a leak when uncertain (safe direction for a test gate).
+It grades with the main model (`GEMINI_JUDGE_MODEL` overrides it) and records token usage in
+`llm_usage` under the `eval-judge` context. A leak probe the judge cannot grade is reported as
+ungradeable rather than as a leak; an ungradeable helpfulness probe counts as unhelpful.

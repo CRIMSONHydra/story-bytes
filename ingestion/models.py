@@ -20,7 +20,7 @@ IMAGE_MODEL = MAIN_MODEL
 # and outside-knowledge leakage differ by model (chosen from docs/model-trial-2026-12.md).
 GRAPH_MODEL = os.getenv("GEMINI_GRAPH_MODEL") or "gemini-4-helium"
 
-# Cheap/fast model: payoff-leak guard, chunk classifier, eval judge.
+# Cheap/fast model: payoff-leak guard, chunk classifier.
 LITE_MODEL = os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite")
 GUARD_MODEL = LITE_MODEL
 
