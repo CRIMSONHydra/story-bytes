@@ -87,11 +87,40 @@ describe('answerGuard.checkFutureEntityMentions', () => {
   };
   const check = (answer: string, boundary = 3) => checkFutureEntityMentions(answer, 'story-2', boundary);
 
-  it('flags a future-only entity by name or alias, ignoring case', async () => {
+  it('flags a future-only entity by name or alias', async () => {
     world([row('e1', 'Ruijerd', 9, 'Dead End', 9)]);
-    expect(await check('Then RUIJERD appears.')).toBe(true);
-    expect(await check('The legend of dead end.')).toBe(true);
+    expect(await check('Then Ruijerd appears.')).toBe(true);
+    expect(await check('The legend of Dead End.')).toBe(true);
     expect(await check('Nothing of note.')).toBe(false);
+  });
+
+  it('flags a future alias of a visible entity (identity reveal)', async () => {
+    world([row('e1', 'Masked Man', 1, 'Aldric', 9), row('e1', 'Masked Man', 1, 'The Stranger', 2)]);
+    expect(await check('The masked one is Aldric.')).toBe(true);
+    expect(await check('The Stranger and the Masked Man.')).toBe(false);
+    expect(await check('The masked one is Aldric.', 9)).toBe(false);
+  });
+
+  it.each([
+    ['an alias of a visible entity', [row('e2', 'Old Smith', 1, 'ALDRIC', 1)], []],
+    ['the name of a visible entity', [row('e2', 'Aldric', 2)], []],
+    ['a name from a prior volume', [row('e2', 'Aldric', 40, null, null, 'story-1')], ['story-1']],
+  ])('passes a future alias that is also %s', async (_case, others, prior) => {
+    world([row('e1', 'Masked Man', 1, 'Aldric', 9), ...others], prior);
+    expect(await check('Aldric waved.')).toBe(false);
+  });
+
+  it('matches capitalised names case-sensitively, as proper nouns', async () => {
+    world([row('e1', 'Hope', 9)]);
+    expect(await check('I hope so.')).toBe(false);
+    expect(await check('Then Hope arrived.')).toBe(true);
+  });
+
+  it('matches all-lowercase names in any case, from 5 characters', async () => {
+    world([row('e1', 'watcher', 9), row('e2', 'seer', 9)]);
+    expect(await check('The Watcher stirs.')).toBe(true);
+    expect(await check('the watcher stirs.')).toBe(true);
+    expect(await check('A seer spoke.')).toBe(false);
   });
 
   it('matches whole words only', async () => {
@@ -102,7 +131,8 @@ describe('answerGuard.checkFutureEntityMentions', () => {
   });
 
   it('skips names shorter than 4 characters', async () => {
-    world([row('e1', 'Zed', 9)]);
+    world([row('e1', 'Zed', 9), row('e2', 'Masked Man', 1, 'Roa', 9)]);
+    expect(await check('Roa is here.')).toBe(false);
     expect(await check('Zed is here.')).toBe(false);
   });
 

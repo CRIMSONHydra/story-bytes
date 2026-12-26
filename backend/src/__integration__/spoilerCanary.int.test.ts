@@ -215,6 +215,7 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
     it('clamps a boundary past the last chapter before caching', async () => {
       const body = await post(`/stories/${story.seriesIds[0]}/summarize`, { upToChapter: 999 });
       expect(body.summary).toContain(`${PAST_MARKER}_vol1`);
+      expect(body.upToChapter).toBe(2);
       const { rows } = await pool.query(
         'SELECT up_to_chapter FROM chapter_summaries WHERE story_id = $1', [story.seriesIds[0]],
       );

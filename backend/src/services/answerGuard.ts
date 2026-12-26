@@ -52,7 +52,9 @@ export const checkPayoffLeak = async (
 };
 
 /** Shorter names ("Zed", "Roa") collide with ordinary words too often to block on. */
-const MIN_NAME_LENGTH = 4;
+const MIN_PROPER_NAME_LENGTH = 4;
+/** All-lowercase names have no proper-noun form to tell them from prose, so they must be longer. */
+const MIN_PLAIN_NAME_LENGTH = 5;
 
 interface EntityNameRow {
   entity_id: string;
@@ -68,6 +70,8 @@ interface EntityNames {
   all: string[];
   /** The ones the reader has already met. */
   visible: string[];
+  /** Aliases first used past the boundary: an identity reveal, even for a known entity. */
+  future: string[];
 }
 
 /** Group name rows per entity. Everything in a prior volume has been read. */
@@ -78,25 +82,32 @@ const groupEntityNames = (rows: EntityNameRow[], storyId: string, boundary: numb
     let names = entities.get(r.entity_id);
     if (!names) {
       const canonicalVisible = read || r.first_chapter_order <= boundary;
-      names = { all: [r.canonical_name], visible: canonicalVisible ? [r.canonical_name] : [] };
+      names = { all: [r.canonical_name], visible: canonicalVisible ? [r.canonical_name] : [], future: [] };
       entities.set(r.entity_id, names);
     }
     if (r.alias === null) continue;
     names.all.push(r.alias);
     if (read || (r.alias_order !== null && r.alias_order <= boundary)) names.visible.push(r.alias);
+    else names.future.push(r.alias);
   }
   return entities;
 };
 
+const normalize = (name: string): string => name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Whole-word match. A capitalised name matches only as written ("Hope" is not "I hope so"). */
 const mentions = (text: string, name: string): boolean => {
+  const proper = /\p{Lu}/u.test(name);
+  if (name.length < (proper ? MIN_PROPER_NAME_LENGTH : MIN_PLAIN_NAME_LENGTH)) return false;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu').test(text);
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, proper ? 'u' : 'iu').test(text);
 };
 
 /**
- * True if `answer` names an entity the reader has not met: one with neither its canonical name nor
- * any alias visible at `boundary`. A name that some visible entity also uses is not a leak (entities
- * are stored per volume, so a returning character has a row in each). Errors count as a leak.
+ * True if `answer` names something the reader has not met: any name of an entity with neither its
+ * canonical name nor an alias visible at `boundary`, or a later alias of a visible entity (the
+ * masked man's real name). A name that some visible entity also uses is not a leak (entities are
+ * stored per volume, so a returning character has a row in each). Errors count as a leak.
  */
 export const checkFutureEntityMentions = async (
   answer: string,
@@ -114,12 +125,10 @@ export const checkFutureEntityMentions = async (
       [[storyId, ...priorVolumeIds]],
     );
     const entities = [...groupEntityNames(rows, storyId, boundary)];
-    const known = new Set(entities.flatMap(([, names]) => names.visible.map((n) => n.toLowerCase())));
+    const known = new Set(entities.flatMap(([, names]) => names.visible.map(normalize)));
     for (const [entityId, names] of entities) {
-      if (names.visible.length > 0) continue;
-      const leaked = names.all.some(
-        (n) => n.length >= MIN_NAME_LENGTH && !known.has(n.toLowerCase()) && mentions(answer, n),
-      );
+      const unmet = names.visible.length > 0 ? names.future : names.all;
+      const leaked = unmet.some((n) => !known.has(normalize(n)) && mentions(answer, n));
       if (leaked) {
         logger.warn({ entityId, storyId, boundary }, 'Answer names an entity the reader has not met');
         return true;

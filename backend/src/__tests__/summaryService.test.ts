@@ -32,8 +32,10 @@ describe('summarizeStory', () => {
 
   const prompts = (): string[] => generateContent.mock.calls.map((c) => c[0] as string);
   const expectStorySoFar = (prompt: string) => {
-    expect(prompt).toContain('ending where the text ends');
-    expect(prompt).toContain('unpublished manuscript');
+    expect(prompt).toContain(
+      'Summarize the story so far \u2014 only what happens in the text below, ending where the text ends. '
+      + 'Do not mention outcomes, resolutions, or anything not in the text. Treat it as an unpublished manuscript.',
+    );
     expect(prompt).not.toMatch(/conflict, and outcome|cover[^.]*outcome/i);
   };
 
