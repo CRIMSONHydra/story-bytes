@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ingestion.graph.series import clear_series_links
+
 HASH_PREFIX = "sha256:"
 # Shorter texts (title pages, notices) are too easily identical between different works.
 MIN_EVIDENCE_CHARS = 500
@@ -108,18 +110,26 @@ def upsert_story(cursor, data: Dict[str, Any], options: StoryOptions) -> str:
         # An explicit flag wins; a filename hint only fills a gap, so corrections survive re-ingest.
         cursor.execute(
             """
-            UPDATE stories
+            UPDATE stories AS s
             SET external_id = %s, title = %s, authors = %s, language = %s, content_type = %s,
                 series_title = COALESCE(%s, series_title, %s),
                 volume_number = COALESCE(%s, volume_number, %s),
                 source_sha256 = %s, source_path = COALESCE(%s, source_path), updated_at = NOW()
-            WHERE story_id = %s
+            FROM (SELECT story_id AS id, series_title AS old_series, volume_number AS old_volume
+                  FROM stories WHERE story_id = %s FOR UPDATE) AS old
+            WHERE s.story_id = old.id
+            RETURNING old.old_series, old.old_volume, s.series_title, s.volume_number
             """,
             (external_id, title, data.get("authors", []), data.get("language"), options.content_type,
              options.series_title or None, compute_series_title(title or ""),
              options.volume_number, hint,
              options.source_sha256, options.source_path, story_id),
         )
+        old_series, old_volume, series_title, volume_number = cursor.fetchone()
+        if (old_series, old_volume) != (series_title, volume_number):
+            clear_series_links(cursor, story_id, [old_series, series_title])
+            logging.warning("Series or volume number changed: identity links cleared; "
+                            "run extract_graph.py --relink-series")
         return str(story_id)
 
     logging.info("Inserting new story: %s", title)

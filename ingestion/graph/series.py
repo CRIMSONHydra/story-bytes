@@ -51,6 +51,14 @@ def _clear_links(cursor, story_ids: List[str]) -> None:
                    {"stories": story_ids})
 
 
+def clear_series_links(cursor, story_id: str, series_titles: List[Optional[str]]) -> None:
+    """Drop the links of a story and of the series it left and joined, until the next relink: after a
+    change of reading order, what justified a link may be a later reveal."""
+    cursor.execute("SELECT story_id::text FROM stories WHERE story_id = %s OR series_title = ANY(%s)",
+                   (story_id, [title for title in series_titles if title is not None]))
+    _clear_links(cursor, [row[0] for row in cursor.fetchall()])
+
+
 def _numbered_entities(cursor, story_ids: List[str]) -> List[_Entity]:
     """Entities of the numbered volumes, in reading order."""
     cursor.execute(

@@ -141,6 +141,44 @@ class TestIdentity:
         assert rows(pg, query, story) == [(5, "The Saga")]
 
 
+class TestSeriesLinks:
+    """Moving a volume can turn a link's evidence into a later reveal, so re-ingest drops the links."""
+
+    def _linked(self, pg, tmp_path):
+        """A loaded volume 2 whose Aria is linked to volume 1's, and a linked pair elsewhere."""
+        book = Book(tmp_path, "a", "v", [chapter(0, text(PROSE))], title="Saga - Volume 2", volume_number_hint=2)
+        current = load(pg, book, tmp_path)["story_id"]
+        with pg, pg.cursor() as cur:
+            def story(series, number):
+                cur.execute("INSERT INTO stories (title, series_title, volume_number) VALUES ('s', %s, %s) "
+                            "RETURNING story_id", (series, number))
+                return cur.fetchone()[0]
+
+            def link(one, two):
+                ids = [writer.upsert_entity(cur, s, "Aria", "character", None, 0) for s in (one, two)]
+                cur.execute("INSERT INTO kg_entity_links (entity_a, entity_b) VALUES (%s, %s)", sorted(ids))
+                cur.execute("UPDATE kg_entities SET series_root_id = %s WHERE entity_id = %s", ids)
+
+            link(story("Saga", 1), current)
+            link(story("Other", 1), story("Other", 2))
+        return book
+
+    def _counts(self, pg):
+        return (value(pg, "SELECT COUNT(*) FROM kg_entity_links"),
+                value(pg, "SELECT COUNT(*) FROM kg_entities WHERE series_root_id IS NOT NULL"))
+
+    @pytest.mark.parametrize("flags", [("--volume-number", "5"), ("--series-title", "Elsewhere")])
+    def test_a_changed_number_or_series_drops_that_series_links(self, pg, tmp_path, flags):
+        book = self._linked(pg, tmp_path)
+        load(pg, book, tmp_path, *flags)
+        assert self._counts(pg) == (1, 1)
+
+    def test_an_unchanged_reingest_keeps_them(self, pg, tmp_path):
+        book = self._linked(pg, tmp_path)
+        load(pg, book, tmp_path, "--volume-number", "2")
+        assert self._counts(pg) == (2, 2)
+
+
 class TestImages:
     """Review Focus 2: two uploads with the same image path never affect each other."""
 

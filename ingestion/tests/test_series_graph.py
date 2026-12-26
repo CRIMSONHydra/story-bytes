@@ -29,6 +29,20 @@ class TestMatchIdentity:
     def test_surname_alone_never_merges_a_full_name(self):
         assert match_identity("Lilia Greyrat", {"p": ["Paul Greyrat"]}) == (None, False)
 
+    @pytest.mark.parametrize("name", ["Miss Greyrat", "Mr. Greyrat", "Lord Greyrat", "The Lord Greyrat"])
+    def test_a_title_and_one_name_never_links(self, name):
+        assert match_identity(name, {"p": ["Paul Greyrat", "Lord Greyrat"]}) == (None, False)
+
+    def test_an_honorific_is_part_of_the_name(self):
+        assert match_identity("Lord Paul Greyrat", {"p": ["Paul Greyrat"]}) == (None, False)
+
+    def test_a_titled_name_alone_cannot_select_an_identity(self):
+        assert match_identity("Greyrat", {"p": ["Lord Greyrat"]}) == (None, False)
+        assert match_identity("Greyrat", {"p": ["Paul Greyrat"], "l": ["Lord Greyrat"]}) == (None, False)
+
+    def test_case_space_and_quotes_are_ignored(self):
+        assert match_identity("  KA\u2019EL  Dun ", {"k": ["Ka'el Dun"]}) == ("k", True)
+
     def test_empty(self):
         assert match_identity("", {"p": ["Paul"]}) == (None, False)
         assert match_identity("Paul", {}) == (None, False)
@@ -138,6 +152,18 @@ class TestRelinkSeries:
         v1, v2 = _volume(pg, 1), _volume(pg, 2)
         _entity(pg, v1, "Paul Greyrat")
         other = _entity(pg, v2, name, aliases=[(alias, 1)])
+        _relink(pg, v2)
+        assert _root(pg, other) is None and _links(pg) == set()
+
+    @pytest.mark.parametrize("canonical, aliases", [
+        ("Aisha Greyrat", [("Miss Greyrat", 1)]),
+        ("Miss Greyrat", []),
+        ("Lord Greyrat", []),
+    ])
+    def test_titles_never_merge_family_members(self, pg, canonical, aliases):
+        v1, v2 = _volume(pg, 1), _volume(pg, 2)
+        _entity(pg, v1, "Paul Greyrat", aliases=[("Lord Greyrat", 1)])
+        other = _entity(pg, v2, canonical, aliases=aliases)
         _relink(pg, v2)
         assert _root(pg, other) is None and _links(pg) == set()
 
