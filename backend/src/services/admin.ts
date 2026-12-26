@@ -1,5 +1,7 @@
 import { pool } from '../db/pool';
+import { clearSeriesLinks } from './seriesLinks';
 import { SERIES_ORDER_SQL } from './spoilerScope';
+import { withStoryLock } from './storyLock';
 
 export interface AdminStory {
   story_id: string;
@@ -83,19 +85,38 @@ export interface StorySeries {
   volume_number: number | null;
 }
 
-/** Set a story's series and/or volume number; omitted fields are kept. Null when there is no story. */
-export const updateStorySeries = async (storyId: string, patch: StorySeriesPatch): Promise<StorySeries | null> => {
-  const result = await pool.query<StorySeries>(
-    `UPDATE stories SET
-       series_title = CASE WHEN $2::boolean THEN $3::text ELSE series_title END,
-       volume_number = CASE WHEN $4::boolean THEN $5::int ELSE volume_number END
-     WHERE story_id = $1
-     RETURNING story_id, title, series_title, volume_number`,
-    [
-      storyId,
-      patch.seriesTitle !== undefined, patch.seriesTitle ?? null,
-      patch.volumeNumber !== undefined, patch.volumeNumber ?? null,
-    ],
-  );
-  return result.rows[0] ?? null;
-};
+export interface StorySeriesUpdate extends StorySeries {
+  /** Identity links across volumes were dropped or may now be found: relink the series. */
+  needsRelink: boolean;
+}
+
+/**
+ * Set a story's series and/or volume number; omitted fields are kept. Null when there is no story.
+ * A real change drops the identity links of the series it leaves and of the one it joins, in the
+ * same transaction (seriesLinks.ts).
+ */
+export const updateStorySeries = async (
+  storyId: string,
+  patch: StorySeriesPatch,
+): Promise<StorySeriesUpdate | null> =>
+  withStoryLock(storyId, async (client, exists) => {
+    if (!exists) return null;
+    const before = (await client.query<StorySeries>(
+      'SELECT story_id, title, series_title, volume_number FROM stories WHERE story_id = $1', [storyId],
+    )).rows[0];
+    const after: StorySeries = {
+      ...before,
+      ...(patch.seriesTitle === undefined ? {} : { series_title: patch.seriesTitle }),
+      ...(patch.volumeNumber === undefined ? {} : { volume_number: patch.volumeNumber }),
+    };
+    if (after.series_title === before.series_title && after.volume_number === before.volume_number) {
+      return { ...after, needsRelink: false };
+    }
+    const left = await clearSeriesLinks(client, storyId);
+    await client.query(
+      'UPDATE stories SET series_title = $2, volume_number = $3 WHERE story_id = $1',
+      [storyId, after.series_title, after.volume_number],
+    );
+    const joined = await clearSeriesLinks(client, storyId);
+    return { ...after, needsRelink: left || joined };
+  });

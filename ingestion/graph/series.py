@@ -3,8 +3,9 @@
 Each volume keeps its own entity rows. A volume N row whose name uniquely matches an identity built
 from strictly earlier volumes gets a `same_as` link and `series_root_id`, the earliest row in the
 chain. Only names known where the entity first appears are matched: a later alias is an identity
-reveal, and merging on it would tell a reader before the story does. Unnumbered volumes are never
-linked. Links are derived data, recomputed for the whole series each time, without model calls.
+reveal, and merging on it would tell a reader before the story does. So a returning character who is
+introduced by a description and named later in volume N stays unlinked, which errs safe. Unnumbered
+volumes are never linked. Links are derived data, recomputed for the whole series each time, without model calls.
 """
 
 from collections import defaultdict
@@ -74,8 +75,9 @@ def _claim(entity: _Entity, identities: Dict[str, Set[str]]) -> Optional[_Claim]
         # An ambiguous canonical name stays unlinked: no alias may override it.
         if any(match_identity(entity.canonical, {key: names})[0] for key, names in identities.items()):
             return None
+        # An alias counts only as a full name: "Miss Greyrat" names a family, not which person.
         matches = [match_identity(alias, identities) for alias in entity.opening_aliases]
-        roots = {key for key, _ in matches if key is not None}
+        roots = {key for key, full_name in matches if key is not None and full_name}
         if len(roots) != 1:
             return None
         root, exact = roots.pop(), False

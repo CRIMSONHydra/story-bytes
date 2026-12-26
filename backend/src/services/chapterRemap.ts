@@ -7,6 +7,8 @@
 
 import type { PoolClient } from 'pg';
 
+import { clearSeriesLinks } from './seriesLinks';
+
 /** Temporary offset that keeps uniquely-keyed rows from colliding while they trade places. */
 const PARKED = 1_000_000;
 
@@ -162,6 +164,7 @@ export const remapChapterOrders = async (
   await remapUnlocks(client, storyId);
   await anchorAssets(client, storyId);
   await invalidateCaches(client, storyId);
+  await clearSeriesLinks(client, storyId);
 };
 
 /** Graph rows contributed by one chapter; `$2` is its number (mirrors ingestion/graph/writer.py). */
@@ -221,4 +224,5 @@ export const deleteChapterDerived = async (
   await relockTail(client, storyId, order);
   await anchorAssets(client, storyId);
   await invalidateCaches(client, storyId);
+  await clearSeriesLinks(client, storyId);
 };

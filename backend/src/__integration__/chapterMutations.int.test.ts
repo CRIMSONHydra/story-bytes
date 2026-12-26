@@ -8,6 +8,7 @@ import type { Pool } from 'pg';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { linkSameAs } from './graphFixtures';
 import { insertRow } from './inserts';
 import { setupIntegrationDb, teardownIntegrationDb } from './setup';
 
@@ -153,6 +154,69 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
     });
     await insertRow(pool, 'assets', 'asset_id', { story_id: storyId, href: 'img-5', first_chapter_order: 5 });
   };
+
+  describe('series identity links', () => {
+    let earlier: string;
+    let root: string;
+    let unrelated: [string, string];
+
+    /** `entity` (this story, volume 2) and a row of volume 1 are one character; another series is too. */
+    beforeEach(async () => {
+      await pool.query(`UPDATE stories SET series_title = 'S', volume_number = 2 WHERE story_id = $1`, [storyId]);
+      const volume = (series: string, number: number) => insertRow(pool, 'stories', 'story_id', {
+        title: `${series}${number}`, series_title: series, volume_number: number,
+      });
+      const member = (story: string, name: string) => insertRow(pool, 'kg_entities', 'entity_id', {
+        story_id: story, entity_type: 'character', canonical_name: name, first_chapter_order: 1,
+      });
+      earlier = await volume('S', 1);
+      root = await member(earlier, 'Aria');
+      await linkSameAs(pool, root, entity);
+      unrelated = [await member(await volume('Other', 1), 'Cid'), await member(await volume('Other', 2), 'Cid')];
+      await linkSameAs(pool, ...unrelated);
+    });
+
+    const roots = async (): Promise<(string | null)[]> => (await pool.query<{ series_root_id: string | null }>(
+      'SELECT series_root_id FROM kg_entities WHERE entity_id = ANY($1::uuid[]) ORDER BY entity_id = $2',
+      [[entity, unrelated[1]], unrelated[1]],
+    )).rows.map((r) => r.series_root_id);
+    const linkCount = async () => (await pool.query('SELECT 1 FROM kg_entity_links')).rowCount;
+    const patch = (body: object, story = storyId) => request(app).patch(`/api/admin/stories/${story}`).send(body);
+
+    it.each([
+      ['its volume is renumbered', { volumeNumber: 3 }],
+      ['it leaves the series', { seriesTitle: null }],
+      ['it moves to another series', { seriesTitle: 'Elsewhere' }],
+    ])('clears the series links when %s', async (_case, body) => {
+      const res = await patch(body).expect(200);
+      expect(res.body.needsRelink).toBe(true);
+      expect(await roots()).toEqual([null, unrelated[0]]);
+      expect(await linkCount()).toBe(1);
+    });
+
+    it('clears them when another volume of the series is renumbered', async () => {
+      await patch({ volumeNumber: 9 }, earlier).expect(200);
+      expect(await roots()).toEqual([null, unrelated[0]]);
+    });
+
+    it('keeps them when the patch changes nothing', async () => {
+      const res = await patch({ seriesTitle: 'S', volumeNumber: 2 }).expect(200);
+      expect(res.body.needsRelink).toBe(false);
+      expect(await roots()).toEqual([root, unrelated[0]]);
+    });
+
+    it('clears them when chapters are reordered or deleted, and not for a no-op reorder', async () => {
+      await reorder([1, 2, 3, 4, 5, 6]).expect(200);
+      expect(await roots()).toEqual([root, unrelated[0]]);
+      await reorder(MOVE_5_TO_2).expect(200);
+      expect(await roots()).toEqual([null, unrelated[0]]);
+      expect(await linkCount()).toBe(1);
+
+      await linkSameAs(pool, root, entity);
+      await request(app).delete(`/api/chapters/${chapters[6]}`).expect(200);
+      expect(await roots()).toEqual([null, unrelated[0]]);
+    });
+  });
 
   describe('reorder', () => {
     it('moves every chapter-numbered column with its chapter and drops cached derivations', async () => {

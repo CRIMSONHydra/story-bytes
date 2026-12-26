@@ -76,7 +76,7 @@ describe('Admin API', () => {
 
   describe('PATCH /api/admin/stories/:storyId', () => {
     const id = '123e4567-e89b-12d3-a456-426614174000';
-    const updated = { story_id: id, title: 'T', series_title: 'Saga', volume_number: 2 };
+    const updated = { story_id: id, title: 'T', series_title: 'Saga', volume_number: 2, needsRelink: true };
     const patch = (body: object, storyId = id) => request(app).patch(`/api/admin/stories/${storyId}`).send(body);
 
     it.each([

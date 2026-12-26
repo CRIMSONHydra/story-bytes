@@ -186,6 +186,14 @@ volumes, and readers see prior volumes in full plus the current one up to their 
 extracted earlier, or after renumbering, without any model calls:
 `uv run --project ingestion python ingestion/graph/extract_graph.py --story-id <uuid> --relink-series`.
 
+Renumbering or regrouping a volume (the `PATCH` above, which then answers `needsRelink: true`) and
+reordering or deleting chapters **drop** the series' links, so a name cannot merge two characters before
+the story reveals it. They show as separate characters until you run `--relink-series` or the backfill
+(`POST /api/admin/stories/:storyId/backfill`).
+
+Known limitation: a returning character who is introduced by a description and only named later in a
+volume is not linked to their earlier self.
+
 ## API Endpoints
 
 | Method | Path | Description |

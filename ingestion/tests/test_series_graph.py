@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from ingestion.graph import extract_graph as graph
 from ingestion.graph import series
 from ingestion.graph.merge import match_identity
@@ -126,6 +128,18 @@ class TestRelinkSeries:
         two = _entity(pg, v2, "The Demon", aliases=[("Ruijerd", 1)])
         _relink(pg, v2)
         assert _root(pg, two) == one
+
+    @pytest.mark.parametrize("name, alias", [
+        ("Aisha Greyrat", "Miss Greyrat"),
+        ("Lilia Greyrat", "Greyrat"),
+        ("Paul Smith", "Paul"),
+    ])
+    def test_an_alias_links_only_on_a_full_name(self, pg, name, alias):
+        v1, v2 = _volume(pg, 1), _volume(pg, 2)
+        _entity(pg, v1, "Paul Greyrat")
+        other = _entity(pg, v2, name, aliases=[(alias, 1)])
+        _relink(pg, v2)
+        assert _root(pg, other) is None and _links(pg) == set()
 
     def test_two_token_claims_on_one_person_link_neither(self, pg):
         v1, v2 = _volume(pg, 1), _volume(pg, 2)

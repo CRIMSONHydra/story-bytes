@@ -423,7 +423,7 @@ Phase 1 (Fix embeddings)
   volumes; later/unnumbered volumes' entities are guarded; admin can set series and volume number
 - [x] Series-wide knowledge graph: cross-volume identity, one node per character in graph, cast, recap and
   chat (migration 1700000000013; run `pnpm migrate:up`, then `extract_graph.py --relink-series`)
-- [ ] Relink identities automatically when an admin renumbers or regroups a volume
+- [ ] Relink identities automatically after a renumber, regroup or chapter reorder/delete (links are dropped today)
 - [ ] Serve images from the asset store (`DATA_DIR`)
 
 ## Key Decisions
