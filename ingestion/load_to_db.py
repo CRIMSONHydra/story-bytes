@@ -115,8 +115,11 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
     if result["partial"]:
         reason = ("Gemini rate limit reached" if rate_limited
                   else "no GEMINI_API_KEY" if not client else "some blocks failed to embed")
+        next_step = ("the chapter's embeddings will finish when you resume, or re-upload the same file "
+                     "to the same story." if args.append_to_story
+                     else "upload or load the same file again to finish.")
         result["message"] = (f"{text_blocks - embedded} of {text_blocks} text blocks have no embedding "
-                             f"({reason}). Content is saved; upload or load the same file again to finish.")
+                             f"({reason}). Content is saved; {next_step}")
         logging.warning(result["message"])
     return result
 

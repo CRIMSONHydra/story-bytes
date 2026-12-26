@@ -243,7 +243,9 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   the file and extraction wait in `<DATA_DIR>/pending/<jobId>/`. Confirming queues `ingest-continue` under
   the same job id (`chapter` appends, `volume` loads a new story). Waiting does not make a story busy;
   unconfirmed jobs are cancelled after 7 days (`awaiting_since`, set once), and reconciliation sweeps
-  unused pending files. A confirmed load that fails or is interrupted returns to waiting, files kept.
+  unused pending files. A confirmed load that fails or is interrupted returns to waiting, files kept;
+  if it had committed content, `suggestion.resumeOnly` is set and only `suggestion.target` is accepted
+  (else 409 `confirm_target_pinned`).
   A waiting job is reused for identical bytes, and a `targetStoryId` upload of them confirms it. An
   appended chapter without a real title is named after its file. A
   `targetStoryId` upload appends without asking, and so does not wait; re-uploading a file that already

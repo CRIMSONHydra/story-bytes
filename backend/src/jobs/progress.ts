@@ -11,7 +11,7 @@ import { logger } from '../services/logger';
 import type { UploadSuggestion } from '../services/uploadSuggestion';
 import { runningJobIds } from './cancellation';
 import { JOB_TIMEOUT_MS } from './timeouts';
-import { QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_THEORY, type IngestJob, type JobEvent, type JobStatus } from './types';
+import { QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_THEORY, type ConfirmTarget, type IngestJob, type JobEvent, type JobStatus } from './types';
 
 interface IngestJobRow {
   job_id: string;
@@ -64,15 +64,31 @@ export const createIngestJob = async (
 export const INTERRUPTED_BY_SHUTDOWN = 'interrupted by shutdown';
 
 /**
+ * SQL for `suggestion` on releasing a confirmed load: once it has committed content (the loader
+ * reports chapters and embedding only after that), loading it any other way would duplicate it.
+ */
+const pinIfCommitted = (job: string, queueParam: string, committed = 'FALSE'): string =>
+  `CASE WHEN ${committed} OR EXISTS (
+     SELECT 1 FROM job_events e WHERE e.job_id = ${job}.job_id AND e.queue = ${queueParam}
+       AND e.payload->>'stage' IN ('chapter', 'embedding'))
+   THEN COALESCE(${job}.suggestion, '{}'::jsonb) || '{"resumeOnly": true}'::jsonb
+   ELSE ${job}.suggestion END`;
+
+/**
  * A confirmed upload whose load did not finish goes back to waiting: its files are still there, so it
  * can be confirmed again. False if the job was not queued or running as a confirmed load.
  */
-export const releaseClaimedJob = async (jobId: string, error: string | null = null): Promise<boolean> => {
+export const releaseClaimedJob = async (
+  jobId: string,
+  error: string | null = null,
+  committed = false,
+): Promise<boolean> => {
   const { rowCount } = await pool.query(
     `UPDATE ingest_jobs
-     SET status = 'awaiting_confirmation', queue = $2, story_id = NULL, error = $3, updated_at = NOW()
+     SET status = 'awaiting_confirmation', queue = $2, story_id = NULL, error = $3, updated_at = NOW(),
+         suggestion = ${pinIfCommitted('ingest_jobs', '$4', '$5::boolean')}
      WHERE job_id = $1 AND queue = $4 AND status IN ('queued', 'active')`,
-    [jobId, QUEUE_INGEST, error, QUEUE_INGEST_CONTINUE],
+    [jobId, QUEUE_INGEST, error, QUEUE_INGEST_CONTINUE, committed],
   );
   return (rowCount ?? 0) > 0;
 };
@@ -136,20 +152,22 @@ export const setAwaitingConfirmation = async (
 };
 
 /**
- * Hand a waiting job to `queue`; only one caller wins. Returns where its extraction is, or null if
- * it is no longer waiting.
+ * Hand a waiting job to `queue` to be loaded as `target`; only one caller wins. Returns where its
+ * extraction is, or null if it is no longer waiting, or is pinned to another target.
  */
 export const claimAwaitingJob = async (
   jobId: string,
   queue: string,
-  storyId: string | null,
+  target: ConfirmTarget,
   db: Pool | PoolClient = pool,
 ): Promise<string | null> => {
   const { rows } = await db.query<{ extracted_json: string }>(
-    `UPDATE ingest_jobs SET status = 'queued', queue = $2, story_id = $3, error = NULL, updated_at = NOW()
+    `UPDATE ingest_jobs SET status = 'queued', queue = $2, story_id = $3, error = NULL, updated_at = NOW(),
+            suggestion = COALESCE(suggestion, '{}'::jsonb) || jsonb_build_object('target', $4::jsonb)
      WHERE job_id = $1 AND status = 'awaiting_confirmation'
+       AND (NOT COALESCE((suggestion->>'resumeOnly')::boolean, FALSE) OR suggestion->'target' = $4::jsonb)
      RETURNING extracted_json`,
-    [jobId, queue, storyId],
+    [jobId, queue, target.as === 'chapter' ? target.storyId : null, target],
   );
   return rows[0]?.extracted_json ?? null;
 };
@@ -236,7 +254,8 @@ export const reconcileStaleJobs = async (): Promise<number> => {
   // A confirmed load is not failed: it goes back to waiting, as releaseClaimedJob does.
   const released = await pool.query(
     `UPDATE ingest_jobs j
-     SET status = 'awaiting_confirmation', queue = $6, story_id = NULL, error = $1, updated_at = NOW()
+     SET status = 'awaiting_confirmation', queue = $6, story_id = NULL, error = $1, updated_at = NOW(),
+         suggestion = ${pinIfCommitted('j', '$7')}
      FROM ${timeouts} WHERE ${stale} AND j.queue = $7`,
     [...params(INTERRUPTED), QUEUE_INGEST, QUEUE_INGEST_CONTINUE],
   );

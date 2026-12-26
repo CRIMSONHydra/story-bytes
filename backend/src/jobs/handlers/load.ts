@@ -2,10 +2,8 @@
 
 import { dirname, parse, resolve } from 'path';
 
-import {
-  defaultChapterTitle, readExtraction, toSingleChapter, writeExtraction, type Extraction,
-} from '../../services/extraction';
-import { nextChapterOrder } from '../../services/chapterOrder';
+import { appendedChapter } from '../../services/appendedChapter';
+import { readExtraction, writeExtraction, type Extraction } from '../../services/extraction';
 import { getDataDir, getProjectRoot } from '../../services/paths';
 import { runPythonJson } from '../../services/pythonRunner';
 import { SCRIPT_TIMEOUT_MS } from '../timeouts';
@@ -35,21 +33,23 @@ export const appendArgs = async (
   target: { storyId: string; title?: string },
   extraction?: Extraction,
 ): Promise<string[]> => {
-  // Numbered like the extractors number theirs: the chapter at order 0 is "Chapter 1".
-  const fallback = defaultChapterTitle(filePath, (await nextChapterOrder(target.storyId)) + 1);
-  const chapter = toSingleChapter(extraction ?? await readExtraction(jsonPath), target.title, fallback);
+  const chapter = await appendedChapter(extraction ?? await readExtraction(jsonPath), filePath, target);
   // Beside the original, so the image paths in it still resolve.
   const appendJson = resolve(dirname(jsonPath), `${parse(jsonPath).name}.append.json`);
   await writeExtraction(appendJson, chapter);
   return [...loaderArgs(appendJson, filePath), '--append-to-story', target.storyId];
 };
 
-/** Run the loader and complete the job. Returns the story_id, or null if nothing should follow. */
+/**
+ * Run the loader and complete the job. Returns the story_id, or null if nothing should follow.
+ * `onCommitted` is called once the loader reports that content is saved.
+ */
 export const runLoad = async (
   jobId: string,
   queue: string,
   args: string[],
   signal?: AbortSignal,
+  onCommitted?: () => void,
 ): Promise<string | null> => {
   const ev = (event: string, message?: string, payload?: Record<string, unknown>) =>
     recordJobEvent(jobId, { queue, event, stage: 'load', message, payload });
@@ -62,6 +62,8 @@ export const runLoad = async (
       if (e.stage === 'story' && typeof e.story_id === 'string') {
         void setJobStory(jobId, e.story_id).catch(logJobError);
       }
+      // Both are only reported after a commit.
+      if (e.stage === 'chapter' || e.stage === 'embedding') onCommitted?.();
       ev('progress', typeof e.title === 'string' ? e.title : undefined, e).catch(logJobError);
     },
   });

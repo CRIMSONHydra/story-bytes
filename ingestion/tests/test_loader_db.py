@@ -311,7 +311,8 @@ class TestAppendToStory:
         book = _three(tmp_path)
         story = load(pg, book, tmp_path)["story_id"]
         extra = self._extra(tmp_path)
-        load(pg, extra, tmp_path, "--append-to-story", story)
+        first = load(pg, extra, tmp_path, "--append-to-story", story)
+        assert first["partial"] and "resume, or re-upload the same file to the same story" in first["message"]
         retry = load(pg, extra, tmp_path, "--append-to-story", story, client=FakeGemini())
         assert retry["chapters_written"] == 0 and retry["embedded"] == retry["text_blocks"]
         load(pg, book, tmp_path)

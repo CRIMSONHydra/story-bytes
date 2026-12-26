@@ -1,6 +1,7 @@
 /** Which story a break-less upload is probably the next chapter of. */
 
 import { pool } from '../db/pool';
+import type { ConfirmTarget } from '../jobs/types';
 import { DEFAULT_USER_ID } from './spoilerScope';
 
 export interface UploadCandidate {
@@ -20,6 +21,10 @@ export interface UploadSuggestion {
   candidates: UploadCandidate[];
   /** As given with the upload, for confirming it as a volume. */
   volumeNumber?: number;
+  /** What the last confirmation asked for. */
+  target?: ConfirmTarget;
+  /** A load got as far as committing content: only `target` may be confirmed, to finish it. */
+  resumeOnly?: boolean;
 }
 
 const MAX_MATCHES = 5;

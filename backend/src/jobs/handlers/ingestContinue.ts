@@ -8,9 +8,13 @@ import {
 import { QUEUE_INGEST_CONTINUE, type IngestContinueJobData } from '../types';
 import { appendArgs, runLoad, volumeArgs } from './load';
 
-/** The files are needed again only if the job is back to waiting. */
-const discardUnlessWaiting = async (jobId: string): Promise<void> => {
-  if ((await getIngestJob(jobId))?.status !== 'awaiting_confirmation') await discardPending(jobId);
+/**
+ * Delete only once nothing can need the files again. Any other status may mean a re-confirmed or not
+ * yet released job; the reconcile sweep removes what turns out to be unused.
+ */
+const discardIfSettled = async (jobId: string): Promise<void> => {
+  const status = (await getIngestJob(jobId))?.status;
+  if (status === 'completed' || status === 'cancelled') await discardPending(jobId);
 };
 
 /**
@@ -25,6 +29,7 @@ export const runIngestContinue = async (
   const { filePath, jsonPath, target } = data;
   const ev = (event: string, message?: string) =>
     recordJobEvent(jobId, { queue: QUEUE_INGEST_CONTINUE, event, stage: 'load', message });
+  let committed = false;
 
   try {
     if (!(await setIngestStatus(jobId, 'active'))) return null;
@@ -32,16 +37,17 @@ export const runIngestContinue = async (
     const args = target.as === 'chapter'
       ? await appendArgs(jsonPath, filePath, target)
       : volumeArgs(jsonPath, filePath, target);
-    return await runLoad(jobId, QUEUE_INGEST_CONTINUE, args, signal);
+    return await runLoad(jobId, QUEUE_INGEST_CONTINUE, args, signal, () => { committed = true; });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error({ err: error, jobId }, 'Loading a confirmed upload failed');
-    // Not released if it was cancelled, or if shutdown has released it already.
-    await releaseClaimedJob(jobId, message);
-    const cancelled = (await getIngestJob(jobId))?.status === 'cancelled';
-    await ev(cancelled ? 'cancelled' : 'load_failed', message);
+    // Not released if it was cancelled, or if shutdown has released it already. If this fails, the
+    // stale row is released by reconciliation.
+    await releaseClaimedJob(jobId, message, committed).catch(logJobError);
+    const cancelled = (await getIngestJob(jobId).catch(() => null))?.status === 'cancelled';
+    await ev(cancelled ? 'cancelled' : 'load_failed', message).catch(logJobError);
     throw error;
   } finally {
-    await discardUnlessWaiting(jobId).catch(logJobError);
+    await discardIfSettled(jobId).catch(logJobError);
   }
 };

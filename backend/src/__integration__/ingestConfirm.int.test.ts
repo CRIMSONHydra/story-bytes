@@ -18,6 +18,22 @@ import { insertRow } from './inserts';
 import { setupIntegrationDb, teardownIntegrationDb } from './setup';
 
 const queued = vi.hoisted(() => ({ continued: [] as [string, unknown][] }));
+/** Stands for a loader killed once its work is committed. */
+const loader = vi.hoisted(() => ({ dieAfterLoad: false }));
+
+vi.mock('../services/pythonRunner', async (load) => {
+  const real = await load<typeof import('../services/pythonRunner')>();
+  return {
+    ...real,
+    runPythonJson: async (...params: Parameters<typeof real.runPythonJson>) => {
+      const result = await real.runPythonJson(...params);
+      if (loader.dieAfterLoad && params[1][0] === 'ingestion/load_to_db.py') {
+        throw new Error('Python process was aborted: ');
+      }
+      return result;
+    },
+  };
+});
 
 vi.mock('../services/llm', async () => import('./llmMock.js'));
 vi.mock('../jobs/queue', () => ({
@@ -68,6 +84,8 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
 
   beforeEach(async () => {
     queued.continued = [];
+    loader.dieAfterLoad = false;
+    await pool.query('DELETE FROM job_events');
     await pool.query('DELETE FROM ingest_jobs');
     await pool.query('DELETE FROM stories');
   });
@@ -186,6 +204,13 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     expect(await pendingDirs()).toEqual([jobId]);
 
     queued.continued = [];
+    // Nothing was committed, so any answer is still open.
+    expect(after.suggestion.resumeOnly).toBeUndefined();
+    const other = await addStory('Other', 0);
+    expect((await confirm(jobId, { as: 'chapter', storyId: other })).status).toBe(202);
+    expect((await job(jobId)).suggestion.target).toMatchObject({ storyId: other });
+    await progress.releaseClaimedJob(jobId);
+    queued.continued = [];
     expect((await confirm(jobId, { as: 'chapter', storyId })).status).toBe(202);
     expect((await job(jobId)).error).toBeNull();
     expect(await runContinue()).toBe(storyId);
@@ -193,15 +218,63 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     expect(await pendingDirs()).toEqual([]);
   }, 120_000);
 
+  it('after a failure past the commit, only resumes what was started', async () => {
+    const storyId = await addStory('Iron Garden', 2);
+    const other = await addStory('Other', 0);
+    const { jobId } = await upload();
+    await confirm(jobId, { as: 'chapter', storyId });
+    loader.dieAfterLoad = true;
+    await expect(runContinue()).rejects.toThrow(/aborted/);
+    loader.dieAfterLoad = false;
+    expect(await chaptersOf(storyId)).toHaveLength(4);
+
+    const pinned = { as: 'chapter', storyId, title: 'iron garden 04' };
+    const res = await request(app).get(`/api/jobs/${jobId}`);
+    expect(res.body.job).toMatchObject(
+      { status: 'awaiting_confirmation', suggestion: { resumeOnly: true, target: pinned } });
+
+    queued.continued = [];
+    for (const body of [
+      { as: 'chapter', storyId: other }, { as: 'chapter', storyId, title: 'Renamed' }, { as: 'volume' },
+    ]) {
+      const refused = await confirm(jobId, body);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe('confirm_target_pinned');
+    }
+    expect(queued.continued).toEqual([]);
+
+    expect((await confirm(jobId, { as: 'chapter', storyId })).status).toBe(202);
+    expect((queued.continued[0][1] as IngestContinueJobData).target).toEqual(pinned);
+    expect(await runContinue()).toBe(storyId);
+    expect(await chaptersOf(storyId)).toHaveLength(4);
+    expect((await job(jobId)).status).toBe('completed');
+  }, 120_000);
+
+  it('pins a volume with the series and number it was started with', async () => {
+    const { jobId } = await upload();
+    await confirm(jobId, { as: 'volume', seriesTitle: 'Saga', volumeNumber: 4 });
+    loader.dieAfterLoad = true;
+    await expect(runContinue()).rejects.toThrow(/aborted/);
+    loader.dieAfterLoad = false;
+    expect((await confirm(jobId, { as: 'volume', volumeNumber: 5 })).body.error.code).toBe('confirm_target_pinned');
+    queued.continued = [];
+    expect((await confirm(jobId, { as: 'volume' })).status).toBe(202);
+    await runContinue();
+    expect((await pool.query('SELECT volume_number FROM stories')).rows).toEqual([{ volume_number: 4 }]);
+  }, 120_000);
+
   it.each(['shutdown', 'restart'])('a confirmed load interrupted by %s waits again', async (how) => {
     const { jobId } = await upload();
     await confirm(jobId, { as: 'volume' });
     await pool.query(`UPDATE ingest_jobs SET status = 'active', started_at = NOW() - INTERVAL '1 day',
       updated_at = NOW() - INTERVAL '1 day'`);
+    // The chapter was committed before the interruption.
+    await progress.recordJobEvent(jobId,
+      { queue: 'ingest-continue', event: 'progress', stage: 'load', payload: { stage: 'chapter' } });
     if (how === 'shutdown') await progress.failInterruptedJob(jobId);
     else expect(await progress.reconcileStaleJobs()).toBe(1);
     expect(await job(jobId)).toMatchObject(
-      { status: 'awaiting_confirmation', error: `interrupted by ${how}` });
+      { status: 'awaiting_confirmation', error: `interrupted by ${how}`, suggestion: { resumeOnly: true } });
     expect(await pendingDirs()).toContain(jobId);
     await rm(join(dir, 'data', 'pending'), { recursive: true, force: true });
   }, 120_000);

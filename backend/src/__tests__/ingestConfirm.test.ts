@@ -77,10 +77,34 @@ describe('runIngestContinue', () => {
     vi.mocked(runPythonJson).mockRejectedValue(new Error('loader boom'));
     vi.mocked(getIngestJob).mockResolvedValue({ status: 'awaiting_confirmation' } as never);
     await expect(runIngestContinue('j', { ...base, target: { as: 'volume' } })).rejects.toThrow('loader boom');
-    expect(releaseClaimedJob).toHaveBeenCalledWith('j', 'loader boom');
+    expect(releaseClaimedJob).toHaveBeenCalledWith('j', 'loader boom', false);
     expect(setIngestStatus).not.toHaveBeenCalledWith('j', 'failed', expect.anything());
     expect(vi.mocked(recordJobEvent).mock.calls.at(-1)?.[1]).toMatchObject(
       { event: 'load_failed', message: 'loader boom' });
+    expect(discardPending).not.toHaveBeenCalled();
+  });
+
+  it.each(['chapter', 'embedding'])('says so when the load failed after committing (%s)', async (stage) => {
+    vi.mocked(runPythonJson).mockImplementation(async (_cwd, _args, options) => {
+      options?.onProgress?.({ event: 'progress', stage });
+      throw new Error('killed');
+    });
+    await expect(runIngestContinue('j', { ...base, target: { as: 'volume' } })).rejects.toThrow('killed');
+    expect(releaseClaimedJob).toHaveBeenCalledWith('j', 'killed', true);
+  });
+
+  it('keeps the files of a job confirmed again before this attempt finished', async () => {
+    vi.mocked(runPythonJson).mockRejectedValue(new Error('boom'));
+    vi.mocked(getIngestJob).mockResolvedValue({ status: 'queued' } as never);
+    await expect(runIngestContinue('j', { ...base, target: { as: 'volume' } })).rejects.toThrow('boom');
+    expect(discardPending).not.toHaveBeenCalled();
+  });
+
+  it('keeps the files when the job could not be released, and reports the load error', async () => {
+    vi.mocked(runPythonJson).mockRejectedValue(new Error('boom'));
+    vi.mocked(releaseClaimedJob).mockRejectedValue(new Error('db down'));
+    vi.mocked(getIngestJob).mockResolvedValue({ status: 'active' } as never);
+    await expect(runIngestContinue('j', { ...base, target: { as: 'volume' } })).rejects.toThrow('boom');
     expect(discardPending).not.toHaveBeenCalled();
   });
 

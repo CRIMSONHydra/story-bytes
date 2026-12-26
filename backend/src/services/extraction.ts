@@ -18,6 +18,9 @@ export interface Extraction {
   chapters: ExtractedChapter[];
 }
 
+/** The extractors name their output after the input file. */
+export const extractionName = (filename: string): string => `${filename.replace(/\.[^.]+$/, '')}.json`;
+
 export const readExtraction = async (path: string): Promise<Extraction> =>
   JSON.parse(await readFile(path, 'utf8')) as Extraction;
 

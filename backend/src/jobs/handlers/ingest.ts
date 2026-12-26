@@ -9,7 +9,7 @@ import { resolve } from 'path';
 import { rm, unlink } from 'fs/promises';
 
 import {
-  defaultChapterTitle, isBreakless, meaningfulTitle, readExtraction, type Extraction,
+  defaultChapterTitle, extractionName, isBreakless, meaningfulTitle, readExtraction, type Extraction,
 } from '../../services/extraction';
 import { discardPending, keepUpload } from '../../services/pendingUploads';
 import { runPythonJson } from '../../services/pythonRunner';
@@ -82,7 +82,7 @@ export const runIngestPipeline = async (
     if (!extractScript) throw new Error(`Unsupported file type: ${data.ext}`);
     await runPythonJson(getProjectRoot(), extractScript, { signal, timeoutMs: SCRIPT_TIMEOUT_MS.extract });
 
-    const jsonName = `${data.filename.replace(/\.[^.]+$/, '')}.json`;
+    const jsonName = extractionName(data.filename);
     const outputJson = resolve(data.workDir, jsonName);
     const extraction = await readExtraction(outputJson);
 
