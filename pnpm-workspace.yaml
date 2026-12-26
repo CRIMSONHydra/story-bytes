@@ -1,8 +1,6 @@
 packages:
   - backend
   - frontend
-overrides:
-  vite: npm:rolldown-vite@7.2.2
 # pnpm 10+ blocks dependency build scripts unless listed: esbuild fetches/verifies its platform binary;
 # protobufjs (via @google/genai) only prints a version notice.
 allowBuilds:
