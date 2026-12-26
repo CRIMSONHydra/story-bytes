@@ -96,7 +96,8 @@ export const startJobs = async (): Promise<void> => {
   await boss.work<EnrichJobData & { parentJobId?: string }>(QUEUE_ENRICH, SERIAL, async ([job]) =>
     tracked(job, (signal) => runEnrichPipeline(job.id, job.data, signal)));
   await boss.work<TheoryJobData>(QUEUE_THEORY, SERIAL, async ([job]) =>
-    tracked(job, (signal) => runTheoryPipeline(job.data, signal)));
+    // Tracked by submission id, which is what its status row is keyed on.
+    runTracked(job.data.submissionId, job.signal, (signal) => runTheoryPipeline(job.data, signal)));
   await boss.work<BackfillJobData>(QUEUE_BACKFILL, SERIAL, async ([job]) =>
     tracked(job, (signal) => runBackfillPipeline(job.id, job.data, signal)));
   await boss.work<EmbedChapterJobData>(QUEUE_EMBED_CHAPTER, SERIAL, async ([job]) =>

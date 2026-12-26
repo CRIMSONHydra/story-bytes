@@ -16,9 +16,12 @@ vi.mock('../jobs/progress', () => ({
   setIngestStatus: vi.fn(), touchJob: vi.fn(), recordJobEvent: vi.fn(), setJobStory: vi.fn(),
 }));
 vi.mock('../jobs/handlers/ingest', () => ({ runIngestPipeline: vi.fn() }));
+vi.mock('../jobs/handlers/theorySubmit', () => ({ runTheoryPipeline: vi.fn() }));
 
 import { env } from '../config/env';
+import { runningJobIds } from '../jobs/cancellation';
 import { runIngestPipeline } from '../jobs/handlers/ingest';
+import { runTheoryPipeline } from '../jobs/handlers/theorySubmit';
 import { createIngestJob, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
 import { cancelQueuedJob, reconcileJobs, startJobs, stopJobs } from '../jobs/queue';
 import { JOB_TIMEOUT_MS, SCRIPT_TIMEOUT_MS } from '../jobs/timeouts';
@@ -63,6 +66,17 @@ describe('startJobs', () => {
     expect(boss.send).toHaveBeenCalledWith(
       'enrich-story', { storyId: 'story-1', parentJobId: 'job-1' }, expect.objectContaining({ id: jobId }),
     );
+  });
+});
+
+describe('theory jobs', () => {
+  it('are tracked by submission id, which reconciliation and shutdown key on', async () => {
+    let seen: string[] = [];
+    vi.mocked(runTheoryPipeline).mockImplementation(async () => { seen = runningJobIds(); });
+    await workers['theory-submission']([
+      { id: 'boss-id', data: { submissionId: 'sub-1' }, signal: new AbortController().signal },
+    ]);
+    expect(seen).toEqual(['sub-1']);
   });
 });
 

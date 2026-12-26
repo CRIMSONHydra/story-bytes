@@ -151,6 +151,46 @@ describe.skipIf(!hasDb)('jobs (real Postgres)', () => {
     expect((await progress.listQueuedJobs()).map((j) => j.jobId)).toEqual([waiting]);
   });
 
+  it('reconciliation leaves alone the jobs this process is running', async () => {
+    const live = await addJob({ queue: 'backfill' });
+    await ago(live, '9 hours', '1 hour');
+    const theory = await insertRow(pool, 'theory_submissions', 'submission_id', { story_id: storyId, status: 'active' });
+    await pool.query(`UPDATE theory_submissions SET updated_at = NOW() - INTERVAL '1 hour'`);
+    let finish: () => void = () => undefined;
+    const work = () => new Promise<void>((done) => { finish = done; });
+    const job = tracking.runTracked(live, undefined, work);
+    const finishJob = finish;
+    const submission = tracking.runTracked(theory, undefined, work);
+
+    expect(await progress.reconcileStaleJobs()).toBe(0);
+    expect((await jobRow(live)).status).toBe('active');
+    finishJob();
+    finish();
+    await Promise.all([job, submission]);
+    expect(await progress.reconcileStaleJobs()).toBe(2);
+  });
+
+  it('shutdown kills a stubborn script and fails its row as interrupted', async () => {
+    child.script = `process.on('SIGTERM', () => {}); console.log(JSON.stringify({event:'progress',pid:process.pid}));
+      setInterval(() => {}, 1000)`;
+    child.pid = 0;
+    const jobId = await addJob({ status: 'queued', queue: 'backfill' });
+    const run = tracking.runTracked(jobId, undefined, (signal) =>
+      backfill.runBackfillPipeline(jobId, { storyId }, signal));
+    const settled = expect(run).rejects.toThrow(/aborted/);
+    await vi.waitFor(() => expect(child.pid).toBeGreaterThan(0));
+
+    const { createShutdown } = await import('../jobs/shutdown.js');
+    const exit = vi.fn();
+    const none = () => Promise.resolve();
+    // Draining the queue means waiting for the handler; the pool stays open for later tests.
+    await createShutdown({ closeServer: none, stopJobs: () => settled, closePool: none, exit })();
+
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(() => process.kill(child.pid, 0)).toThrow();
+    expect(await jobRow(jobId)).toEqual({ status: 'failed', error: 'interrupted by shutdown' });
+  }, 20_000);
+
   describe('story_busy', () => {
     const changes = (): Record<string, () => request.Test> => ({
       reorder: () => request(app).post(`/api/stories/${storyId}/chapters/reorder`)

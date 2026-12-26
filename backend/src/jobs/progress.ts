@@ -6,6 +6,7 @@
 import { pool } from '../db/pool';
 import { EMBEDDING_MODEL_TAG } from '../services/llm';
 import { logger } from '../services/logger';
+import { runningJobIds } from './cancellation';
 import { JOB_TIMEOUT_MS } from './timeouts';
 import { QUEUE_INGEST, QUEUE_THEORY, type IngestJob, type JobEvent, type JobStatus } from './types';
 
@@ -54,6 +55,25 @@ export const createIngestJob = async (
   );
 };
 
+export const INTERRUPTED_BY_SHUTDOWN = 'interrupted by shutdown';
+
+/**
+ * Fail a job whose script the shutdown is killing. It may already have recorded the kill as its own
+ * failure, so a `failed` row takes this reason too. Theory jobs are tracked by submission id.
+ */
+export const failInterruptedJob = async (jobId: string): Promise<void> => {
+  await pool.query(
+    `UPDATE ingest_jobs SET status = 'failed', error = $2, updated_at = NOW()
+     WHERE job_id = $1 AND status IN ('queued', 'active', 'failed')`,
+    [jobId, INTERRUPTED_BY_SHUTDOWN],
+  );
+  await pool.query(
+    `UPDATE theory_submissions SET status = 'failed', error = $2, updated_at = NOW()
+     WHERE submission_id::text = $1 AND status IN ('queued', 'active', 'failed')`,
+    [jobId, INTERRUPTED_BY_SHUTDOWN],
+  );
+};
+
 /**
  * Move a job to `status`. A cancelled job stays cancelled, and a finished one cannot be cancelled:
  * returns false when nothing was changed.
@@ -67,12 +87,14 @@ export const setIngestStatus = async (
     `UPDATE ingest_jobs
      SET status = $2::text,
          story_id = COALESCE($3, story_id),
-         error = CASE WHEN $2::text = 'completed' THEN NULL ELSE COALESCE($4, error) END,
+         error = CASE WHEN $2::text IN ('active', 'completed') THEN NULL
+                      WHEN error = $5::text THEN error
+                      ELSE COALESCE($4, error) END,
          started_at = CASE WHEN $2::text = 'active' THEN NOW() ELSE started_at END,
          updated_at = NOW()
      WHERE job_id = $1 AND status <> 'cancelled'
        AND ($2::text <> 'cancelled' OR status NOT IN ('completed', 'failed'))`,
-    [jobId, status, fields.storyId ?? null, fields.error ?? null],
+    [jobId, status, fields.storyId ?? null, fields.error ?? null, INTERRUPTED_BY_SHUTDOWN],
   );
   return (rowCount ?? 0) > 0;
 };
@@ -129,21 +151,26 @@ export const INTERRUPTED = 'interrupted by restart';
 
 /**
  * Fail the `active` rows nothing is running any more: past their timeout, or without a heartbeat.
- * Theory submissions have no heartbeat, so only their timeout applies. Returns how many were failed.
+ * Theory submissions have no heartbeat, so only their timeout applies. Jobs running in this process
+ * are left alone, however stale they look (a sleeping machine stops the heartbeat). Returns how many
+ * were failed.
  */
 export const reconcileStaleJobs = async (): Promise<number> => {
+  const running = runningJobIds();
   const jobs = await pool.query(
     `UPDATE ingest_jobs j SET status = 'failed', error = $1, updated_at = NOW()
      FROM unnest($2::text[], $3::float8[]) AS t(queue, timeout_ms)
      WHERE j.status = 'active' AND j.queue = t.queue
        AND (COALESCE(j.started_at, j.updated_at) < NOW() - t.timeout_ms * INTERVAL '1 millisecond'
-            OR j.updated_at < NOW() - $4::float8 * INTERVAL '1 millisecond')`,
-    [INTERRUPTED, Object.keys(JOB_TIMEOUT_MS), Object.values(JOB_TIMEOUT_MS), HEARTBEAT_LAPSE_MS],
+            OR j.updated_at < NOW() - $4::float8 * INTERVAL '1 millisecond')
+       AND j.job_id <> ALL($5::text[])`,
+    [INTERRUPTED, Object.keys(JOB_TIMEOUT_MS), Object.values(JOB_TIMEOUT_MS), HEARTBEAT_LAPSE_MS, running],
   );
   const theories = await pool.query(
     `UPDATE theory_submissions SET status = 'failed', error = $1, updated_at = NOW()
-     WHERE status = 'active' AND updated_at < NOW() - $2::float8 * INTERVAL '1 millisecond'`,
-    [INTERRUPTED, JOB_TIMEOUT_MS[QUEUE_THEORY]],
+     WHERE status = 'active' AND updated_at < NOW() - $2::float8 * INTERVAL '1 millisecond'
+       AND submission_id::text <> ALL($3::text[])`,
+    [INTERRUPTED, JOB_TIMEOUT_MS[QUEUE_THEORY], running],
   );
   return (jobs.rowCount ?? 0) + (theories.rowCount ?? 0);
 };

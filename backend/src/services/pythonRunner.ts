@@ -50,7 +50,10 @@ const killGroup = (pid: number, signal: NodeJS.Signals): void => {
   }
 };
 
-process.on('exit', () => liveGroups.forEach((pid) => killGroup(pid, 'SIGKILL')));
+/** Kill every script still running, without waiting. */
+export const killAllScripts = (): void => liveGroups.forEach((pid) => killGroup(pid, 'SIGKILL'));
+
+process.on('exit', killAllScripts);
 
 /** Drop the stderr tail that failure messages carry: it can hold paths and other server details. */
 export const redactStderr = (message: string): string =>

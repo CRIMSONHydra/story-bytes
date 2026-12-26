@@ -161,4 +161,15 @@ describe('runIngestPipeline', () => {
     await expect(runIngestPipeline('j11', data)).rejects.toThrow('aborted');
     expect(vi.mocked(recordJobEvent).mock.calls.at(-1)?.[1].event).toBe('cancelled');
   });
+
+  it('records no completion and returns no story when cancelled during the load', async () => {
+    vi.mocked(runPythonJson).mockResolvedValue({
+      result: { event: 'result', story_id: 's-9', partial: true }, events: [], stderrTail: '',
+    });
+    vi.mocked(setIngestStatus).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    expect(await runIngestPipeline('j12', data)).toBeNull();
+    const events = vi.mocked(recordJobEvent).mock.calls.map((c) => c[1].event);
+    expect(events).not.toContain('completed');
+    expect(events).not.toContain('partial');
+  });
 });

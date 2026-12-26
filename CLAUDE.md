@@ -237,6 +237,9 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   the script's process group (SIGTERM, SIGKILL after 5 s). A script that exits 0 without a `result`
   event has failed. `reconcileJobs` (boot + every 5 min) fails rows nothing is running. Uploads of
   identical bytes reuse a job only if it is in flight (active within 1 h) or completed with a live story.
+- **Shutdown** (`jobs/shutdown.ts`, SIGINT/SIGTERM/SIGHUP): running scripts are aborted and their rows
+  failed ("interrupted by shutdown") before pg-boss drains; a signal more than 1 s later kills them
+  outright and exits. Reconciliation never touches a job this process is running.
 - **Busy stories:** while a job is `queued`/`active` for a story, reorder, chapter delete, front-matter
   toggle, paste-append and series/volume changes answer **409 `story_busy`**. Series relinking and
   series/volume changes share a Postgres advisory lock. `extract_graph.py` skips (counts `stale`) a

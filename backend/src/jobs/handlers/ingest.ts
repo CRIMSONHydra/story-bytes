@@ -66,7 +66,8 @@ export const runIngestPipeline = async (
     });
     const storyId = typeof load.result.story_id === 'string' ? load.result.story_id : null;
 
-    await setIngestStatus(jobId, 'completed', { storyId: storyId ?? undefined });
+    // Cancelled while loading: the job did not complete, so nothing follows from it.
+    if (!(await setIngestStatus(jobId, 'completed', { storyId: storyId ?? undefined }))) return null;
     // The loader explains here when some blocks were saved without embeddings.
     const warning = typeof load.result.message === 'string' ? load.result.message : null;
     if (load.result.partial === true) {

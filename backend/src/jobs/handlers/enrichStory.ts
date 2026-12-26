@@ -32,7 +32,7 @@ export const runEnrichPipeline = async (
     });
 
   try {
-    await setIngestStatus(jobId, 'active');
+    if (!(await setIngestStatus(jobId, 'active'))) return;
     await ev('progress', 'Enriching images with story context');
     await enrich(data.storyId);
 
