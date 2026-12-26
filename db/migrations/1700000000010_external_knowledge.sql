@@ -16,8 +16,16 @@ CREATE TABLE IF NOT EXISTS knowledge_documents (
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_docs_story ON knowledge_documents (story_id);
 
--- Wipe legacy unclassified rows (no spoiler scope) before adding the safety columns.
-DELETE FROM external_knowledge;
+-- Wipe legacy unclassified rows (no spoiler scope) before adding the safety columns. Rows in a table
+-- that already has them are classified and must survive a replay.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = current_schema() AND table_name = 'external_knowledge'
+                     AND column_name = 'max_chapter_order') THEN
+        DELETE FROM external_knowledge;
+    END IF;
+END $$;
 
 ALTER TABLE external_knowledge ADD COLUMN IF NOT EXISTS max_chapter_order INT;   -- NULL = default-deny
 ALTER TABLE external_knowledge ADD COLUMN IF NOT EXISTS content_sha256 TEXT;
