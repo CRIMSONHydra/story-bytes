@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../db/pool', () => ({ pool: { query: vi.fn() }, checkDatabase: vi.fn(), closePool: vi.fn() }));
 
 import { pool } from '../db/pool';
-import { costFor, isPriced } from '../services/pricing';
+import { costFor, costForImage, isPriced, PRICING_VERIFIED_ON } from '../services/pricing';
+import { IMAGE_GEN_MODEL, LITE_MODEL, MAIN_MODEL } from '../config/models';
 import { getUsageSummary } from '../services/usage';
 import { createApp } from '../app';
 
@@ -31,6 +32,31 @@ describe('pricing', () => {
   });
 });
 
+describe('current model pricing', () => {
+  it('prices every default model', () => {
+    for (const model of ['gemini-3.8-flash', 'gemini-3.5-flash-lite', MAIN_MODEL, LITE_MODEL, IMAGE_GEN_MODEL]) {
+      expect(isPriced(model)).toBe(true);
+    }
+  });
+
+  it('applies the 3.x token rates', () => {
+    expect(costFor('gemini-3.5-flash-lite', 1e6, 1e6)).toBeCloseTo(0.3 + 2.5, 6);
+    expect(costFor('gemini-3.8-flash', 1e6, 1e6)).toBeCloseTo(0.75 + 3.75, 6);
+  });
+
+  it('prices image models per output image', () => {
+    expect(costForImage(IMAGE_GEN_MODEL, 1)).toBeCloseTo(0.039, 6);
+    expect(costForImage('gemini-3.1-flash-image', 2)).toBeCloseTo(0.078, 6);
+    expect(costForImage(IMAGE_GEN_MODEL, 0)).toBe(0);
+    expect(costForImage('gemini-3.8-flash', 3)).toBe(0);
+    expect(costForImage('some-future-model', 3)).toBe(0);
+  });
+
+  it('dates the rates', () => {
+    expect(PRICING_VERIFIED_ON).toBe('2026-12-26');
+  });
+});
+
 describe('getUsageSummary', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -45,6 +71,17 @@ describe('getUsageSummary', () => {
     expect(summary.totalCalls).toBe(7);
     expect(summary.totalCostUsd).toBeCloseTo(0.7, 6); // 0.5 + 0.2
     expect(summary.rows[0]).toMatchObject({ model: 'gemini-flash-lite-latest', priced: true });
+  });
+});
+
+describe('getUsageSummary image rows', () => {
+  it('adds the per-image price for each recorded generation', async () => {
+    mockQuery.mockResolvedValueOnce({
+      rows: [{ model: 'gemini-nano-banana-3', context: 'image-gen', calls: '3', input_tokens: '30', output_tokens: '3000' }],
+    } as never);
+    const summary = await getUsageSummary();
+    expect(summary.totalCostUsd).toBeCloseTo(0.117, 6);
+    expect(summary.rows[0].priced).toBe(true);
   });
 });
 

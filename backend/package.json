@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.mts",
     "test:watch": "vitest watch",
+    "smoke:models": "tsx src/scripts/smokeModels.ts",
     "migrate": "node-pg-migrate -m ../db/migrations -j sql --migrations-table schema_migrations",
     "migrate:up": "node-pg-migrate up -m ../db/migrations -j sql --migrations-table schema_migrations",
     "migrate:down": "node-pg-migrate down -m ../db/migrations -j sql --migrations-table schema_migrations"
@@ -21,8 +22,7 @@
   "license": "MIT",
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1197.0",
-    "@google/genai": "^1.30.0",
-    "@google/generative-ai": "^0.24.1",
+    "@google/genai": "^3.12.0",
     "@types/multer": "^2.3.0",
     "axios": "^1.23.0",
     "cors": "^2.8.6",

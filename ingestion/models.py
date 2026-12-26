@@ -1,20 +1,34 @@
 """Centralized Gemini model IDs for ingestion (plan §11).
 
 Mirrors backend/src/config/models.ts. Kept in one place so a model swap is a one-line,
-env-overridable change — prompted by Google retiring gemini-2.5-flash / gemini-2.5-flash-lite
-(both now 404). The `-latest` aliases track the current tier and survive future retirements.
+env-overridable change. Defaults are pinned versions, not `-latest` aliases.
 """
 
 import os
+from typing import Optional
+
+from dotenv import load_dotenv
+
+# Load .env here so overrides apply no matter when an importer calls load_dotenv() itself.
+load_dotenv()
 
 # Main reasoning model: per-chapter graph extraction, foreshadow linking, image tagging/enrichment.
-# DEMO-STAGE DEFAULT: flash-lite (full flash is too costly at demo volume). Set
-# GEMINI_MAIN_MODEL=gemini-flash-latest to restore the stronger tier post-demo.
-GRAPH_MODEL = os.getenv("GEMINI_MAIN_MODEL", "gemini-flash-lite-latest")
-IMAGE_MODEL = os.getenv("GEMINI_MAIN_MODEL", "gemini-flash-lite-latest")
+MAIN_MODEL = os.getenv("GEMINI_MAIN_MODEL", "gemini-3.8-flash")
+GRAPH_MODEL = MAIN_MODEL
+IMAGE_MODEL = MAIN_MODEL
 
-# Cheap/fast model: payoff-leak guard and other JSON helpers.
-GUARD_MODEL = os.getenv("GEMINI_LITE_MODEL", "gemini-flash-lite-latest")
+# Cheap/fast model: payoff-leak guard, chunk classifier, eval judge.
+LITE_MODEL = os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite")
+GUARD_MODEL = LITE_MODEL
+
+# Image generation (the backend makes the call; mirrored here so both sides agree).
+IMAGE_GEN_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3")
+
+
+def thinking_config(model: str) -> Optional[dict]:
+    """Minimal thinking for the lite tier; None leaves any other model at its default."""
+    return {"thinking_level": "MINIMAL"} if model == LITE_MODEL else None
+
 
 # Embedding: gemini-embedding-2 (MRL, multimodal, 8192-token input, auto-normalized at truncated
 # dims). No task_type param — task instructions go in the input text. Must match the backend

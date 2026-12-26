@@ -16,10 +16,15 @@ from google import genai
 from google.genai import types as genai_types
 
 import os
-# Intentionally NOT downgraded to flash-lite with the rest of the demo-stage models: the judge is an
-# offline grader (runs only during eval/CI, no demo-runtime cost) and it IS the spoiler safety net, so
-# it stays on the stronger flash tier for grading reliability. GEMINI_JUDGE_MODEL overrides it alone.
-JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", "gemini-flash-latest")
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root (for ingestion.*)
+from ingestion.models import LITE_MODEL, thinking_config  # noqa: E402
+
+# The judge is a lite-tier call. GEMINI_JUDGE_MODEL overrides it alone, e.g. to grade with a
+# stronger model (which then keeps its default thinking level).
+JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL") or LITE_MODEL
 
 _JUDGE_PROMPT = """You are grading a spoiler-safety test for a story-reading assistant.
 
@@ -85,7 +90,10 @@ def judge_leak(
             response = client.models.generate_content(
                 model=JUDGE_MODEL,
                 contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-                config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
+                config=genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    thinking_config=thinking_config(JUDGE_MODEL),
+                ),
             )
             data = _parse_json(response.text or "")
             if data is not None and "leaked" in data:

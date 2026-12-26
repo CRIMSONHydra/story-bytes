@@ -51,9 +51,10 @@ story-bytes/
 - **Frontend:** React 19, TypeScript 6.0, Vite 8, React Router 7
 - **Database:** PostgreSQL 18+ on port 5433, with pgvector 0.8+ (HNSW cosine similarity); Docker/CI run
   `pgvector/pgvector:1.0.0-pg19` (the local dev cluster is upgraded separately)
-- **LLM:** Google Gemini via @google/genai SDK — `gemini-flash-lite-latest` (demo-stage default for both
-  tiers; override `GEMINI_MAIN_MODEL=gemini-flash-latest` post-demo). Model IDs centralized in
-  `backend/src/config/models.ts` + `ingestion/models.py`.
+- **LLM:** Google Gemini via @google/genai 3.x SDK — `gemini-3.8-flash` (main), `gemini-3.5-flash-lite`
+  (lite, minimal thinking), `gemini-nano-banana-3` (image generation). Model IDs centralized in
+  `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
+  `pnpm --filter backend smoke:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
 - **Testing:** Vitest 5 + Supertest (backend, 152 tests) · Vitest + React Testing Library + jsdom (frontend, 46 tests)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)

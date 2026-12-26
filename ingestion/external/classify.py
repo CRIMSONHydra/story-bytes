@@ -13,6 +13,11 @@ from typing import List, Optional, Tuple
 
 from google.genai import types as genai_types
 
+try:
+    from ..models import thinking_config  # ingestion.external.classify
+except ImportError:  # pragma: no cover - standalone CLI
+    from models import thinking_config
+
 # The rules live in system_instruction (trusted) so the untrusted CHUNK — pasted by users — can't
 # override them via prompt injection. The chunk goes in `contents` and is only ever DATA to classify.
 _SYSTEM = """You gate fan-theory / discussion text for a SPOILER-AWARE reader. You are given a CHUNK
@@ -56,7 +61,8 @@ def classify_chunk(client, model: str, chunk: str, chapters: List[Tuple[int, str
         resp = client.models.generate_content(
             model=model, contents=contents,
             config=genai_types.GenerateContentConfig(
-                response_mime_type="application/json", system_instruction=_SYSTEM),
+                response_mime_type="application/json", system_instruction=_SYSTEM,
+                thinking_config=thinking_config(model)),
         )
         return parse_classification(resp.text or "", num_chapters)
     except Exception as e:  # noqa: BLE001 - any failure is a DENY, never a leak

@@ -19,9 +19,9 @@ from google.genai import types as genai_types
 # demo-stage default live there). Dual import supports the package run mode (pytest / `python -m`)
 # and the standalone CLI mode (importer puts `ingestion/` on sys.path before importing this module).
 try:
-    from ..models import GUARD_MODEL  # ingestion.graph.guard
+    from ..models import GUARD_MODEL, thinking_config  # ingestion.graph.guard
 except ImportError:  # pragma: no cover - standalone CLI
-    from models import GUARD_MODEL
+    from models import GUARD_MODEL, thinking_config
 
 _GUARD_PROMPT = """You are a spoiler-safety guard. You are given a SETUP HINT that will be shown to a
 reader, and a PAYOFF (a future spoiler the reader must NOT learn yet).
@@ -47,7 +47,10 @@ def check_payoff_leak(client: genai.Client, hint: str, payoff_summary: str) -> b
         response = client.models.generate_content(
             model=GUARD_MODEL,
             contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-            config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
+            config=genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                thinking_config=thinking_config(GUARD_MODEL),
+            ),
         )
         data = _parse_json(response.text or "")
         if data is None or "leaks" not in data:

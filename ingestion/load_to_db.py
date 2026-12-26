@@ -33,14 +33,14 @@ def emit_event(event: str, **fields: Any) -> None:
     """
     print(json.dumps({"event": event, **fields}), flush=True)
 
-# Embedding model configuration
-EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2")
-EMBEDDING_DIMENSIONS = int(os.getenv("GEMINI_EMBEDDING_DIMS", "1536"))
-# Tag stored in *_embeddings.model; backend retrieval matches this (keep in sync with EMBEDDING_MODEL_TAG).
-EMBEDDING_MODEL_TAG = os.getenv("EMBEDDING_MODEL_TAG", f"{EMBEDDING_MODEL}/{EMBEDDING_DIMENSIONS}")
-# Vision model for image tagging (centralized via GEMINI_MAIN_MODEL; gemini-2.5-flash was retired).
-# DEMO-STAGE DEFAULT: flash-lite (cost); set GEMINI_MAIN_MODEL=gemini-flash-latest to restore flash.
-IMAGE_MODEL = os.getenv("GEMINI_MAIN_MODEL", "gemini-flash-lite-latest")
+# Model ids are centralized in ingestion/models.py. Dual import supports the package run mode
+# (pytest / `python -m`) and the standalone CLI (`uv run python ingestion/load_to_db.py`).
+try:
+    from .models import (  # ingestion.load_to_db
+        EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_MODEL_TAG, IMAGE_MODEL,
+    )
+except ImportError:  # pragma: no cover - standalone CLI
+    from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, EMBEDDING_MODEL_TAG, IMAGE_MODEL
 EMBEDDING_BATCH_SIZE = 100  # Gemini supports up to 100 per batch
 
 

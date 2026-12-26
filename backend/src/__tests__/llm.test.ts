@@ -1,0 +1,72 @@
+/**
+ * Gemini wrapper tests: per-tier thinking config and token accounting. The SDK is mocked.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { generateContent, recordUsage } = vi.hoisted(() => ({ generateContent: vi.fn(), recordUsage: vi.fn() }));
+
+vi.mock('@google/genai', async (orig) => ({
+  ...(await orig<typeof import('@google/genai')>()),
+  GoogleGenAI: class {
+    models = { generateContent };
+  },
+}));
+vi.mock('../services/usage', () => ({ recordUsage }));
+
+import { ThinkingLevel } from '@google/genai';
+import { LITE_MODEL, MAIN_MODEL } from '../config/models';
+import { generateJson, getModel } from '../services/llm';
+import { generateImage } from '../services/generator';
+
+const usageMetadata = { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 7 };
+
+describe('llm wrapper', () => {
+  beforeEach(() => {
+    generateContent.mockReset().mockResolvedValue({ text: '{"ok":true}', usageMetadata });
+    recordUsage.mockReset();
+  });
+
+  it('uses minimal thinking for lite-tier JSON calls', async () => {
+    await generateJson('p', { systemInstruction: 's' });
+    expect(generateContent.mock.calls[0][0]).toMatchObject({
+      model: LITE_MODEL,
+      config: {
+        responseMimeType: 'application/json',
+        systemInstruction: 's',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+    });
+  });
+
+  it('leaves thinking at the model default for main-tier calls', async () => {
+    await generateJson('p', { model: MAIN_MODEL });
+    await getModel().generateContent('p', { temperature: 0 });
+    await getModel().generateContent('p');
+    for (const [params] of generateContent.mock.calls) {
+      expect(params.model).toBe(MAIN_MODEL);
+      expect(params.config?.thinkingConfig).toBeUndefined();
+    }
+  });
+
+  it('bills thinking tokens as output', async () => {
+    await getModel().generateContent('p', { usageContext: 'chat:recall' });
+    expect(recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ context: 'chat:recall', inputTokens: 10, outputTokens: 12 }),
+    );
+  });
+
+  it('records zeros when the response has no usage metadata', async () => {
+    generateContent.mockResolvedValueOnce({ text: 'x' });
+    await getModel().generateContent('p');
+    expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ inputTokens: 0, outputTokens: 0 }));
+  });
+
+  it('includes thinking tokens in image-generation usage', async () => {
+    generateContent.mockResolvedValueOnce({
+      candidates: [{ content: { parts: [{ inlineData: { data: 'aGk=', mimeType: 'image/png' } }] } }],
+      usageMetadata,
+    });
+    await expect(generateImage('p')).resolves.toMatchObject({ inputTokens: 10, outputTokens: 12 });
+  });
+});
