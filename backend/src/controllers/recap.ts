@@ -11,18 +11,16 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import { resolveSpoilerScope, DEFAULT_USER_ID } from '../services/spoilerScope';
 import { buildRecap } from '../services/recap';
-import { asyncHandler, fromZod, invalidId } from '../middleware/errors';
+import { asyncHandler, fromZod } from '../middleware/errors';
+import { parseUuidParam } from '../middleware/params';
 
 const querySchema = z.object({
   upToChapter: z.coerce.number().int().min(0).optional(),
   foreshadow: z.enum(['0', '1', 'true', 'false']).optional(),
 });
 
-const uuidSchema = z.string().uuid();
-
 export const handleGetRecap = asyncHandler(async (req: Request, res: Response) => {
-  const storyIdParse = uuidSchema.safeParse(req.params.storyId);
-  if (!storyIdParse.success) throw invalidId('Invalid story ID');
+  const storyId = parseUuidParam(req.params.storyId, 'Invalid story ID');
 
   const queryParse = querySchema.safeParse(req.query);
   if (!queryParse.success) throw fromZod(queryParse.error, 'Invalid query');
@@ -31,7 +29,7 @@ export const handleGetRecap = asyncHandler(async (req: Request, res: Response) =
   const includeForeshadow = foreshadow === '1' || foreshadow === 'true';
   const userId = req.userId ?? DEFAULT_USER_ID;
 
-  const scope = await resolveSpoilerScope(storyIdParse.data, upToChapter, userId);
+  const scope = await resolveSpoilerScope(storyId, upToChapter, userId);
   const recap = await buildRecap(scope, includeForeshadow);
   res.json(recap);
 });

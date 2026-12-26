@@ -11,18 +11,12 @@ import { resolve } from 'path';
 
 import { unlink } from 'fs/promises';
 
-import { asyncHandler, fromZod, invalidId, notFound } from '../middleware/errors';
+import { asyncHandler, fromZod, notFound } from '../middleware/errors';
+import { parseUuidParam } from '../middleware/params';
 import { getProjectRoot } from '../services/paths';
 import { enqueueTheory } from '../jobs/queue';
 import { createSubmission, getSubmission, listSubmissions, failSubmission } from '../services/theories';
 import { DEFAULT_USER_ID } from '../services/spoilerScope';
-
-const uuidSchema = z.string().uuid();
-const parseId = (v: unknown): string => {
-  const p = uuidSchema.safeParse(v);
-  if (!p.success) throw invalidId('Invalid id');
-  return p.data;
-};
 
 const submitSchema = z.object({
   text: z.string().trim().min(20).max(500_000),
@@ -30,7 +24,7 @@ const submitSchema = z.object({
 });
 
 export const handleSubmitTheory = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = parseId(req.params.storyId);
+  const storyId = parseUuidParam(req.params.storyId);
   const parsed = submitSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
   const userId = req.userId ?? DEFAULT_USER_ID;
@@ -55,11 +49,11 @@ export const handleSubmitTheory = asyncHandler(async (req: Request, res: Respons
 });
 
 export const handleGetSubmission = asyncHandler(async (req: Request, res: Response) => {
-  const submission = await getSubmission(parseId(req.params.submissionId));
+  const submission = await getSubmission(parseUuidParam(req.params.submissionId));
   if (!submission) throw notFound('Submission not found');
   res.json(submission);
 });
 
 export const handleListSubmissions = asyncHandler(async (req: Request, res: Response) => {
-  res.json({ submissions: await listSubmissions(parseId(req.params.storyId)) });
+  res.json({ submissions: await listSubmissions(parseUuidParam(req.params.storyId)) });
 });

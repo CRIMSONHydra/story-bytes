@@ -4,7 +4,8 @@ import { Request, Response } from 'express';
 import { z } from 'zod';
 import { getAdminStories, deleteStory, getDistinctSeries, updateStorySeries } from '../services/admin';
 import { getRagTrace } from '../services/db';
-import { asyncHandler, badRequest, fromZod, invalidId, notFound } from '../middleware/errors';
+import { asyncHandler, badRequest, fromZod, notFound } from '../middleware/errors';
+import { parseUuidParam } from '../middleware/params';
 import { assertStoryAccess } from '../middleware/storyAccess';
 import { enqueueBackfill } from '../jobs/queue';
 import { submitIngest } from '../services/ingestSubmit';
@@ -38,9 +39,7 @@ const uploadFieldsSchema = z.object({
 
 /** M9: inspect a RAG trace by id (debugging / eval). */
 export const handleGetTrace = asyncHandler(async (req: Request, res: Response) => {
-  const parsed = uuidSchema.safeParse(req.params.traceId);
-  if (!parsed.success) throw invalidId('Invalid trace ID');
-  const trace = await getRagTrace(parsed.data);
+  const trace = await getRagTrace(parseUuidParam(req.params.traceId, 'Invalid trace ID'));
   if (!trace) throw notFound('Trace not found');
   res.json(trace);
 });
@@ -55,15 +54,14 @@ export const handleAdminGetStories = asyncHandler(async (_req: Request, res: Res
 
 /** M-Backfill: bring an existing story up to the current feature set (graph → foreshadow → appearance). */
 export const handleBackfillStory = asyncHandler(async (req: Request, res: Response) => {
-  const parsed = uuidSchema.safeParse(req.params.storyId);
-  if (!parsed.success) throw invalidId('Invalid story ID');
-  const story = await getStoryById(parsed.data);
+  const storyId = parseUuidParam(req.params.storyId, 'Invalid story ID');
+  const story = await getStoryById(storyId);
   if (!story) throw notFound('Story not found');
 
   const jobId = randomUUID();
-  await createBackfillJob(jobId, parsed.data, story.title);
+  await createBackfillJob(jobId, storyId, story.title);
   try {
-    await enqueueBackfill(jobId, { storyId: parsed.data });
+    await enqueueBackfill(jobId, { storyId });
   } catch (error) {
     await setIngestStatus(jobId, 'failed', { error: 'Could not queue the backfill' }).catch(logJobError);
     throw error;
@@ -72,22 +70,18 @@ export const handleBackfillStory = asyncHandler(async (req: Request, res: Respon
 });
 
 export const handleAdminDeleteStory = asyncHandler(async (req: Request, res: Response) => {
-  const parsed = uuidSchema.safeParse(req.params.storyId);
-  if (!parsed.success) throw invalidId('Invalid story ID');
-
-  const deleted = await deleteStory(parsed.data);
+  const deleted = await deleteStory(parseUuidParam(req.params.storyId, 'Invalid story ID'));
   if (!deleted) throw notFound('Story not found');
   res.status(204).send();
 });
 
 /** Set a story's series and volume number, which decide what counts as already read. */
 export const handleAdminUpdateStory = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = uuidSchema.safeParse(req.params.storyId);
-  if (!storyId.success) throw invalidId('Invalid story ID');
+  const storyId = parseUuidParam(req.params.storyId, 'Invalid story ID');
   const body = storySeriesSchema.safeParse(req.body);
   if (!body.success) throw fromZod(body.error);
 
-  const story = await updateStorySeries(storyId.data, body.data);
+  const story = await updateStorySeries(storyId, body.data);
   if (!story) throw notFound('Story not found');
   res.json(story);
 });

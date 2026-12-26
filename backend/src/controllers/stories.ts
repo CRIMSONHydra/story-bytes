@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { getAllStories, getStoryById } from '../services/db';
+import { getAllStories, getSeriesChapters, getStoryById } from '../services/db';
 import { asyncHandler, notFound } from '../middleware/errors';
 
 /** A story row without the server-side file paths and the owner. */
@@ -14,4 +14,9 @@ export const handleGetStory = asyncHandler(async (req: Request, res: Response) =
   const story = await getStoryById(req.params.storyId as string);
   if (!story) throw notFound('Story not found');
   res.json(publicStory(story));
+});
+
+/** Every volume's chapters, for the cross-volume spoiler selector. */
+export const handleGetSeriesChapters = asyncHandler(async (req: Request, res: Response) => {
+  res.json(await getSeriesChapters(req.params.storyId as string));
 });

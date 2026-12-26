@@ -1,8 +1,8 @@
 import { Request, Response } from 'express';
 import { readFile } from 'fs/promises';
-import { z } from 'zod';
 
-import { asyncHandler, badRequest, invalidId, notFound } from '../middleware/errors';
+import { asyncHandler, badRequest, notFound } from '../middleware/errors';
+import { parseUuidParam } from '../middleware/params';
 import { isSafeRelPath, resolveStoryAsset, StoryAsset } from '../services/assetStore';
 import { getAssetById, getStoryById } from '../services/db';
 import { imageMimeForPath, isImageMime } from '../services/imageMime';
@@ -44,11 +44,10 @@ export const handleGetStoryImage = asyncHandler(async (req: Request, res: Respon
   const path = req.query.path;
   if (typeof path !== 'string' || !path) throw badRequest('Image path required (use ?path=...)');
   if (!isSafeRelPath(path)) throw badRequest('Invalid image path');
-  const storyId = z.string().uuid().safeParse(req.params.storyId);
-  if (!storyId.success) throw invalidId('Invalid story ID');
+  const storyId = parseUuidParam(req.params.storyId, 'Invalid story ID');
 
-  if (!(await getStoryById(storyId.data))) throw notFound('Story not found');
-  const found = await resolveStoryAsset(storyId.data, path);
+  if (!(await getStoryById(storyId))) throw notFound('Story not found');
+  const found = await resolveStoryAsset(storyId, path);
   if (!found) throw notFound('Image not found');
   await sendAsset(res, found);
 });

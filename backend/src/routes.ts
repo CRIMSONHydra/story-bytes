@@ -5,7 +5,7 @@
 
 import { Router } from 'express';
 import { handleChat } from './controllers/chat';
-import { handleGetStories, handleGetStory } from './controllers/stories';
+import { handleGetStories, handleGetStory, handleGetSeriesChapters } from './controllers/stories';
 import { handleGetChapters, handleGetChapter } from './controllers/chapters';
 import { handleSummarize } from './controllers/summary';
 import { handleGetRecap } from './controllers/recap';
@@ -29,8 +29,6 @@ import { upload } from './middleware/upload';
 import { adminAuth, ownerAuth } from './middleware/adminAuth';
 import { costlyGetGuard } from './middleware/originGuard';
 import { chatLimiter, ingestLimiter, llmLimiter, loginLimiter, signupLimiter } from './middleware/rateLimits';
-import { asyncHandler } from './middleware/errors';
-import { getSeriesChapters } from './services/db';
 
 const router = Router();
 
@@ -96,10 +94,7 @@ router.get('/assets/:assetId/image', handleGetAssetImage);
 router.get('/stories/:storyId/image', handleGetStoryImage);
 
 // Series chapters (cross-volume spoiler selector)
-router.get('/stories/:storyId/series-chapters', asyncHandler(async (req, res) => {
-  const data = await getSeriesChapters(req.params.storyId as string);
-  res.json(data);
-}));
+router.get('/stories/:storyId/series-chapters', handleGetSeriesChapters);
 
 // Reading Progress (Phase 5)
 router.get('/stories/:storyId/progress', handleGetProgress);
