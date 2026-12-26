@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -282,5 +282,43 @@ describe('AdminPage', () => {
     renderPage();
     await screen.findByRole('button', { name: /interlude\.txt/i });
     expect(screen.getByLabelText('Admin token')).not.toHaveAccessibleDescription();
+  });
+
+  it('keeps an answered upload as still running when polling gives up, until the list shows it done', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      localStorage.setItem(JOB_KEY, 'j1');
+      const later = { ...waiting(), jobId: 'j8', filename: 'later.txt' };
+      let answered = false;
+      let done = false;
+      let answeredLater = false;
+      const calls = backend([
+        [/GET .*\/admin\/jobs$/, () => ({
+          jobs: [{ ...waiting(), status: done ? 'completed' : answered ? 'active' : 'awaiting_confirmation' }, later],
+        })],
+        [/j8\/confirm$/, () => { answeredLater = true; return reply(202, {}); }],
+        [/confirm$/, () => { answered = true; return reply(202, {}); }],
+        [/jobs\/j1$/, () => job('active')],
+        [/jobs\/j9$/, () => job('active', { jobId: 'j9', filename: 'interlude.txt' })],
+        [/jobs\/j8$/, () => job(answeredLater ? 'active' : 'awaiting_confirmation', { jobId: 'j8' })],
+      ]);
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /interlude\.txt/i }));
+      await click(/add as chapter/i);
+      const before = storyFetches(calls);
+      // 150 polls, two seconds apart; stepped so each response is read before the next timer.
+      for (let i = 0; i < 160; i += 1) await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(screen.getByText('interlude.txt is still running. Reload the page to check on it.')).toBeInTheDocument();
+      expect(storyFetches(calls)).toBe(before);
+
+      // Answering another upload reads the list again.
+      done = true;
+      await userEvent.click(screen.getByRole('button', { name: /later\.txt/i }));
+      await click(/add as chapter/i);
+      await vi.waitFor(() => expect(storyFetches(calls)).toBe(before + 1));
+      expect(screen.queryByText(/interlude\.txt is still running/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

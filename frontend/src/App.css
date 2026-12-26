@@ -78,6 +78,11 @@ header {
   width: 40%;
 }
 
+/* Inset: their scrolling and clipping containers would cut off an outer focus ring. */
+.comic-page-button:focus-visible {
+  outline-offset: -3px;
+}
+
 .chapter-image {
   max-width: 100%;
   height: auto;
@@ -146,7 +151,7 @@ header {
   white-space: nowrap;
 }
 
-.type-novel { background: #2d5a27; color: #a3e89a; }
+.type-novel { background: #2d5a27; color: var(--success-text); }
 .type-comic { background: #5a3927; color: #e8b89a; }
 .type-manga { background: #27415a; color: #9ac5e8; }
 
@@ -437,7 +442,7 @@ header {
 
 .mode-btn.active {
   background: var(--accent-solid);
-  color: var(--text);
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -488,7 +493,7 @@ header {
 
 .message.user .bubble {
   background: var(--accent-solid);
-  color: var(--text);
+  color: var(--on-accent);
   border-bottom-right-radius: 2px;
 }
 
@@ -566,8 +571,8 @@ header {
 }
 
 .confidence-high {
-  background: #2d5a2733;
-  color: #a3e89a;
+  background: var(--success-tint);
+  color: var(--success-text);
   border: 1px solid #2d5a2766;
 }
 
@@ -578,8 +583,8 @@ header {
 }
 
 .confidence-low {
-  background: #44444488;
-  color: #b0b0b0;
+  background: var(--neutral-tint);
+  color: var(--text-muted);
   border: 1px solid #55555588;
 }
 
@@ -630,7 +635,7 @@ header {
 
 .chat-input button {
   background: var(--accent-solid);
-  color: var(--text);
+  color: var(--on-accent);
 }
 
 .chat-input button:disabled {
@@ -756,7 +761,7 @@ header {
 
 .delete-btn {
   background: var(--danger);
-  color: var(--text);
+  color: var(--on-accent);
   border: none;
   padding: 0.3em 0.8em;
   border-radius: 6px;
@@ -831,5 +836,5 @@ header {
 }
 
 .message.user .bubble a {
-  color: white;
+  color: var(--on-accent);
 }

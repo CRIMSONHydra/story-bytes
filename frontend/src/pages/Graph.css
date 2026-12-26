@@ -169,7 +169,7 @@
 
 .graph-threads-toggle.active {
   background: var(--accent-solid);
-  color: var(--text);
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -412,7 +412,7 @@ div.vis-tooltip {
 }
 
 .entity-status {
-  color: #b8a774;
+  color: var(--foreshadow-text);
   font-size: 0.72rem;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -430,7 +430,7 @@ div.vis-tooltip {
 
 .entity-rel.ended {
   border-left-style: dashed;
-  border-left-color: #6b5f3d;
+  border-left-color: var(--foreshadow-line);
   opacity: 0.85;
 }
 
@@ -542,12 +542,12 @@ div.vis-tooltip {
 }
 
 .graph-thread-status.open {
-  background: #2d5a2733;
-  color: #a3e89a;
+  background: var(--success-tint);
+  color: var(--success-text);
 }
 
 .graph-thread-status.resolved {
-  background: #44444488;
+  background: var(--neutral-tint);
   color: var(--text-muted);
 }
 

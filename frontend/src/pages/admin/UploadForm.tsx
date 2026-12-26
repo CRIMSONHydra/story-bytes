@@ -3,7 +3,7 @@
  * waits for the uploader's answer (PendingUploads).
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { AdminStory } from '../../api/admin';
 import { errorMessage } from '../../api/errors';
@@ -15,16 +15,35 @@ import PendingUploads from './PendingUploads';
 
 const EMPTY: Required<IngestFields> = { seriesTitle: '', volumeNumber: '', targetStoryId: '', title: '' };
 
-/** Follows an answered upload while the form follows another, so its result is not missed. */
-function AnsweredJob({ jobId, onSettled }: { jobId: string; onSettled: (jobId: string, completed: boolean) => void }) {
-  useJobPoll(jobId, ({ detail, missing, timedOut }) => {
-    const status = detail?.job.status;
-    const settled = missing || timedOut
-      || (status !== undefined && (isTerminal(status) || status === 'awaiting_confirmation'));
-    if (settled) onSettled(jobId, status === 'completed');
-  });
-  return null;
+interface AnsweredJobProps {
+  jobId: string;
+  /** This job as the jobs list last showed it. */
+  listed?: IngestJob;
+  onSettled: (jobId: string, completed: boolean) => void;
 }
+
+/**
+ * Follows an answered upload while the form follows another, so its result is not missed. Giving up
+ * polling settles nothing: it is shown as still running until the jobs list says how it ended.
+ */
+function AnsweredJob({ jobId, listed, onSettled }: AnsweredJobProps) {
+  const { detail, timedOut } = useJobPoll(jobId, ({ detail, missing }) => {
+    const status = detail?.job.status;
+    if (missing || (status !== undefined && hasStopped(status))) onSettled(jobId, status === 'completed');
+  });
+  const listedStatus = listed?.status;
+
+  useEffect(() => {
+    if (timedOut && listedStatus && hasStopped(listedStatus)) onSettled(jobId, listedStatus === 'completed');
+  }, [timedOut, listedStatus, jobId, onSettled]);
+
+  if (!timedOut) return null;
+  const name = detail?.job.filename ?? listed?.filename ?? 'An answered upload';
+  return <p className="upload-status">{name} is still running. Reload the page to check on it.</p>;
+}
+
+/** Finished, or back to waiting for the uploader. */
+const hasStopped = (status: IngestJob['status']) => isTerminal(status) || status === 'awaiting_confirmation';
 
 interface UploadFormProps {
   stories: AdminStory[];
@@ -79,7 +98,7 @@ export default function UploadForm({ stories, onIngested, onNeedsToken }: Upload
     setOpenId(null);
     setVersion((v) => v + 1);
     if (running) {
-      setOthers((ids) => [...ids, id]);
+      setOthers((ids) => (ids.includes(id) ? ids : [...ids, id]));
       return;
     }
     localStorage.setItem(JOB_STORAGE_KEY, id);
@@ -88,11 +107,11 @@ export default function UploadForm({ stories, onIngested, onNeedsToken }: Upload
     restart();
   };
 
-  const otherSettled = (id: string, completed: boolean) => {
+  const otherSettled = useCallback((id: string, completed: boolean) => {
     setOthers((ids) => ids.filter((other) => other !== id));
     setVersion((v) => v + 1);
     if (completed) onIngested();
-  };
+  }, [onIngested]);
 
   const needsToken = pending.some((j) => !j.suggestion);
   useEffect(() => {
@@ -185,7 +204,9 @@ export default function UploadForm({ stories, onIngested, onNeedsToken }: Upload
         onOpen={setOpenId}
         onAnswered={answered}
       />
-      {others.map((id) => <AnsweredJob key={id} jobId={id} onSettled={otherSettled} />)}
+      {others.map((id) => (
+        <AnsweredJob key={id} jobId={id} listed={recent?.jobs?.find((j) => j.jobId === id)} onSettled={otherSettled} />
+      ))}
     </div>
   );
 }
