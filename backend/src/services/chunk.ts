@@ -36,7 +36,8 @@ export const CONTEXT_MAX_CHARS = 1200;
 /** What a block is embedded as: the previous block's last paragraph, then the block itself. */
 export const embeddingInput = (previousBlock: string | null | undefined, block: string): string => {
   const previous = (previousBlock ?? '').trim();
-  if (previous.length <= MIN_SUBSTANTIAL_CHARS) return block;
+  // Counted and cut in code points, as Python does: a UTF-16 slice can halve an emoji.
+  if (Array.from(previous).length <= MIN_SUBSTANTIAL_CHARS) return block;
   const lastParagraph = previous.split(/\n\s*\n/).at(-1)!;
-  return `${lastParagraph.slice(-CONTEXT_MAX_CHARS)}\n\n${block}`;
+  return `${Array.from(lastParagraph).slice(-CONTEXT_MAX_CHARS).join('')}\n\n${block}`;
 };
