@@ -299,6 +299,50 @@ class TestIllustrations:
         load(pg, book, tmp_path)
         assert value(pg, "SELECT COUNT(*) FROM assets WHERE enriched_metadata IS NULL") == 0
 
+    def _ending_in(self, tmp_path, last_is_front: bool) -> Book:
+        return Book(tmp_path, "a", "s", [
+            chapter(0, image("insert.png"), front=True, title="Color Inserts"),
+            chapter(1, text(PROSE)),
+            chapter(2, text(LATER), front=last_is_front, title="Newsletter" if last_is_front else None),
+        ])
+
+    @staticmethod
+    def _fail_at(monkeypatch, order: int) -> None:
+        from ingestion.loader import chapters as loader_chapters
+
+        real = loader_chapters.insert_chapter
+
+        def insert(cursor, story_id, data, *args):
+            if data["order"] == order:
+                raise RuntimeError("interrupted")
+            real(cursor, story_id, data, *args)
+
+        monkeypatch.setattr(loader_chapters, "insert_chapter", insert)
+
+    def test_front_matter_becoming_story_never_unlocks_inserts_early(self, pg, tmp_path, monkeypatch):
+        load(pg, self._ending_in(tmp_path, True), tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 1
+        with monkeypatch.context() as patch:
+            self._fail_at(patch, 2)
+            with pytest.raises(RuntimeError):
+                load(pg, self._ending_in(tmp_path, False), tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+        load(pg, self._ending_in(tmp_path, False), tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+
+    def test_replace_over_a_flagged_last_chapter_never_unlocks_inserts_early(self, pg, tmp_path, monkeypatch):
+        book = self._ending_in(tmp_path, False)
+        load(pg, book, tmp_path)
+        with pg, pg.cursor() as cur:
+            cur.execute("UPDATE chapters SET is_front_matter = TRUE WHERE chapter_order = 2")
+        with monkeypatch.context() as patch:
+            self._fail_at(patch, 2)
+            with pytest.raises(RuntimeError):
+                load(pg, book, tmp_path, "--mode", "replace")
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+        load(pg, book, tmp_path, "--mode", "replace")
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+
     def test_an_image_shared_with_other_front_matter_stays_hidden(self, pg, tmp_path):
         book = Book(tmp_path, "a", "s", [
             chapter(0, image("logo.png"), front=True, title="Cover"),

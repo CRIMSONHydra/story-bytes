@@ -6,7 +6,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from psycopg2.extras import Json
 
@@ -173,6 +173,27 @@ def validate_input(json_dir: Path, chapters: List[Dict[str, Any]]) -> None:
                         f"{', '.join(missing[:3])}. Re-run the extractor; nothing was changed.")
 
 
+class PlannedChapter(NamedTuple):
+    chapter: Dict[str, Any]
+    rows: List[Row]
+    stored: List[StoredImage]
+    action: str  # 'write', 'skip' or 'moved_kept'
+
+
+def _plan_chapter(cursor, chapter: Dict[str, Any], images: ImageSources, existing: Dict,
+                  moved: Dict[int, int], mode: str) -> PlannedChapter:
+    """What a load will do with one chapter of the file (copies its images into the store)."""
+    order = chapter["order"]
+    rows, stored = plan_blocks(chapter, images)
+    if order in moved:
+        return PlannedChapter(chapter, rows, stored, "moved_kept")
+    old = existing.get(order)
+    action = decide_chapter_action(old[1] if old else None, chapter_content_hash(chapter), mode)
+    if action == "skip" and mode == "diff" and _rows_differ(cursor, old[0], rows):
+        action = "write"
+    return PlannedChapter(chapter, rows, stored, action)
+
+
 def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: ImageSources,
                   mode: str) -> Dict[str, Any]:
     """Make the story's chapters match the file, committing chapter by chapter."""
@@ -186,21 +207,18 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
 
     counts = {"written": 0, "skipped": 0, "removed": 0}
     total = len(chapters)
-    # Where the volume will end, so colour inserts stay locked until then while it is being written.
-    # Only chapters not yet in the story: the database already answers for the rest, flags included.
-    story_end = max((c["order"] for c in chapters
-                     if not c.get("is_front_matter") and c["order"] not in existing), default=None)
-    for index, chapter in enumerate(sorted(chapters, key=lambda c: c["order"])):
+    with conn, conn.cursor() as cur:
+        planned = [_plan_chapter(cur, chapter, images, existing, moved, mode)
+                   for chapter in sorted(chapters, key=lambda c: c["order"])]
+    # The story chapters still to be written are not in the database as such yet (new, or flagged as front
+    # matter until rewritten): they keep colour inserts locked until the volume's real end. For the
+    # rest the database answers, a reader's front-matter flag included.
+    story_end = max((p.chapter["order"] for p in planned
+                     if p.action == "write" and not p.chapter.get("is_front_matter")), default=None)
+    for index, (chapter, rows, stored, action) in enumerate(planned):
         order = chapter["order"]
-        rows, stored = plan_blocks(chapter, images)
         with conn, conn.cursor() as cur:
             old = existing.get(order)
-            if order in moved:
-                action = "moved_kept"
-            else:
-                action = decide_chapter_action(old[1] if old else None, chapter_content_hash(chapter), mode)
-                if action == "skip" and mode == "diff" and _rows_differ(cur, old[0], rows):
-                    action = "write"
             for image in stored:
                 upsert_asset(cur, story_id, image)
             if action == "write":
