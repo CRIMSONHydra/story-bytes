@@ -152,7 +152,7 @@ describe.skipIf(!hasDb)('migration replay (real Postgres)', () => {
     await migrate('up', 22); // everything before 022
     await pool.query('DROP TABLE image_generation_account_days'); // as the earlier 018 left it
 
-    expect((await migrate('up')).map((m) => m.name)).toEqual(['1700000000022_account_image_days']);
+    expect((await migrate('up')).map((m) => m.name)).toContain('1700000000022_account_image_days');
 
     const insert = `INSERT INTO image_generation_account_days (account_id, day, used)
       VALUES ('00000000-0000-0000-0000-0000000000a1', CURRENT_DATE, 1)`;
@@ -176,5 +176,64 @@ describe.skipIf(!hasDb)('migration replay (real Postgres)', () => {
     await pool.query(readFileSync(file, 'utf8').split('-- Down Migration')[0]);
 
     expect(await value(`SELECT string_agg(href, ',') FROM assets WHERE enriched_metadata IS NOT NULL`)).toBe('new');
+  });
+
+  it('023 drops unrecorded enrichment of images anchored at a character page, and nothing else', async () => {
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
+    await migrate('up');
+    const storyId = await story('Saga Vol. 7');
+    const page = async (order: number, title: string, images: string[]) => {
+      const chapterId = await insertRow(pool, 'chapters', 'chapter_id', {
+        story_id: storyId, chapter_order: order, title,
+      });
+      for (const [index, src] of images.entries()) {
+        await insertRow(pool, 'chapter_blocks', 'block_id', {
+          chapter_id: chapterId, block_index: index, block_type: 'image', image_src: src,
+        });
+      }
+    };
+    await page(1, 'Cast of Characters and Character Gallery Page', ['moved', 'recorded']);
+    await page(5, 'Chapter 5', ['moved', 'plain']);
+    for (const [href, order, extra] of [['moved', 1, {}], ['recorded', 1, { checked_at: 1 }], ['plain', 5, {}]] as const) {
+      await insertRow(pool, 'assets', 'asset_id', {
+        story_id: storyId, href, first_chapter_order: order,
+        enriched_metadata: JSON.stringify({ characters: ['x'], names_checked: true, ...extra }),
+      });
+    }
+
+    const file = resolve(__dirname, '../../../db/migrations/1700000000023_gallery_enrichment.sql');
+    for (let replay = 0; replay < 2; replay++) {
+      await pool.query(readFileSync(file, 'utf8').split('-- Down Migration')[0]);
+      expect(await value(`SELECT string_agg(href, ',' ORDER BY href) FROM assets WHERE enriched_metadata IS NOT NULL`))
+        .toBe('plain,recorded');
+    }
+  });
+
+  it('a load that has not finished keeps insert images hidden through later chapter changes', async () => {
+    const storyId = await story('Saga Vol. 8');
+    const chapter = (order: number, title: string, front: boolean, metadata: object) =>
+      insertRow(pool, 'chapters', 'chapter_id', {
+        story_id: storyId, chapter_order: order, title, is_front_matter: front, metadata: JSON.stringify(metadata),
+      });
+    const inserts = await chapter(0, 'Color Inserts', true, { load_pending: true });
+    await chapter(1, 'Chapter 1', false, {});
+    await insertRow(pool, 'chapter_blocks', 'block_id', {
+      chapter_id: inserts, block_index: 0, block_type: 'image', image_src: 'insert',
+    });
+    await insertRow(pool, 'assets', 'asset_id', { story_id: storyId, href: 'insert' });
+    const { anchorAssets } = await import('../services/chapterRemap.js');
+    const anchor = async () => {
+      const client = await pool.connect();
+      try {
+        await anchorAssets(client, storyId);
+      } finally {
+        client.release();
+      }
+      return value(`SELECT first_chapter_order FROM assets WHERE story_id = '${storyId}'`);
+    };
+
+    expect(await anchor()).toBeNull();
+    await pool.query(`UPDATE chapters SET metadata = metadata - 'load_pending'`);
+    expect(await anchor()).toBe(1);
   });
 });

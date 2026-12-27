@@ -294,8 +294,9 @@ def enrich_story(story_id: str, client: genai.Client):
                 with conn.cursor() as cursor:
                     cursor.execute(
                         "UPDATE assets SET enriched_metadata = %s, updated_at = NOW() WHERE asset_id = %s",
-                        # `names_checked` tells migration 020 these names were filtered.
-                        (Json({**enriched, "names_checked": True}), asset["asset_id"]),
+                        # `names_checked` tells migration 020 these names were filtered; `checked_at`
+                        # tells 023 for which chapter.
+                        (Json({**enriched, "names_checked": True, "checked_at": chapter}), asset["asset_id"]),
                     )
                 conn.commit()
                 counts["enriched"] += 1

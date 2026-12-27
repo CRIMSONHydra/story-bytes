@@ -146,3 +146,9 @@ def test_prose_starting_lines_with_part_or_chapter_is_not_a_listing():
 
 def test_listing_with_spelled_and_roman_numbers_is_front_matter():
     assert is_front_matter(None, "Part One\nPart II\nCHAPTER 3\nchapter twenty-one") is True
+
+
+def test_migration_023_lists_the_same_character_titles():
+    sql = (MIGRATIONS / "1700000000023_gallery_enrichment.sql").read_text()
+    array = re.search(r"ANY\(ARRAY\[(.*?)\]\)", sql, re.DOTALL).group(1)
+    assert set(re.findall(r"'([^']*)'", array)) == _CHARACTER_TITLES
