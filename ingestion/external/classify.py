@@ -11,7 +11,10 @@ import logging
 import re
 from typing import List, Optional, Tuple
 
-from google.genai import types as genai_types
+try:
+    from ..gemini import generate_text  # ingestion.external.classify
+except ImportError:  # pragma: no cover - standalone CLI
+    from gemini import generate_text
 
 # The rules live in system_instruction (trusted) so the untrusted CHUNK — pasted by users — can't
 # override them via prompt injection. The chunk goes in `contents` and is only ever DATA to classify.
@@ -47,18 +50,17 @@ def parse_classification(raw: str, num_chapters: int, floor: float = 0.6) -> Opt
     return mc
 
 
-def classify_chunk(client, model: str, chunk: str, chapters: List[Tuple[int, str]]) -> Optional[int]:
+def classify_chunk(client, model: str, chunk: str, chapters: List[Tuple[int, str]],
+                   story_id: Optional[str] = None) -> Optional[int]:
     """LLM-classify one chunk. Returns a bounded max_chapter_order or None (deny on any error)."""
     num_chapters = max((o for o, _ in chapters), default=0)
     chapter_list = "\n".join(f"{o}: {t}" for o, t in chapters)
     contents = f"Final chapter: {num_chapters}\nCHAPTER LIST:\n{chapter_list}\n\nCHUNK:\n{chunk}"
     try:
-        resp = client.models.generate_content(
-            model=model, contents=contents,
-            config=genai_types.GenerateContentConfig(
-                response_mime_type="application/json", system_instruction=_SYSTEM),
-        )
-        return parse_classification(resp.text or "", num_chapters)
+        raw = generate_text(
+            client, model, contents, tier="lite", story_id=story_id, context="classify",
+            system_instruction=_SYSTEM, json_mode=True)
+        return parse_classification(raw, num_chapters)
     except Exception as e:  # noqa: BLE001 - any failure is a DENY, never a leak
         logging.warning(f"Classification failed (denying chunk): {e}")
         return None

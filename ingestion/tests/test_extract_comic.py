@@ -1,5 +1,7 @@
 """Tests for ingestion/comic/extract_comic.py."""
 
+import json
+
 import pytest
 
 from ingestion.comic.extract_comic import (
@@ -7,7 +9,9 @@ from ingestion.comic.extract_comic import (
     is_image_file,
     natural_sort_key,
     parse_chapter_breaks,
+    process_comic,
 )
+from ingestion.tests.helpers import make_cbz, result_event, run_script
 
 
 # ---------------------------------------------------------------------------
@@ -190,3 +194,73 @@ class TestGroupIntoChapters:
         result = group_into_chapters(pages, [0, 3])
         assert result[0][0][0] == "page_000.jpg"
         assert result[1][0][0] == "page_003.jpg"
+
+
+# ---------------------------------------------------------------------------
+# End-to-end extraction
+# ---------------------------------------------------------------------------
+
+def _extract(tmp_path, names, stem="book", **kwargs):
+    src = make_cbz(tmp_path / f"{stem}.cbz", names)
+    out = tmp_path / "out"
+    return json.loads(process_comic(src, out, **kwargs).read_text()), out
+
+
+def _pages(chapter):
+    return [b["archive_path"] for b in chapter["content"] if b["type"] == "image"]
+
+
+class TestProcessComic:
+    def test_flat_archive_is_one_chapter_without_breaks(self, tmp_path):
+        data, out = _extract(tmp_path, ["p10.png", "p2.png"], stem="Saga Vol. 2")
+        assert data["chapter_breaks_detected"] is False
+        assert data["volume_number_hint"] == 2
+        assert len(data["chapters"]) == 1
+        assert _pages(data["chapters"][0]) == ["p2.png", "p10.png"]
+        for block in data["chapters"][0]["content"]:
+            assert block["src"].startswith("Saga Vol. 2_images/")
+            assert (out / block["src"]).is_file()
+
+    def test_same_basename_in_two_folders_does_not_collide(self, tmp_path):
+        data, out = _extract(tmp_path, ["ch10/1.png", "ch2/1.png"])
+        assert [c["title"] for c in data["chapters"]] == ["ch2", "ch10"]
+        assert data["chapter_breaks_detected"] is True
+        srcs = [c["content"][0]["src"] for c in data["chapters"]]
+        assert len(set(srcs)) == 2 and all((out / s).is_file() for s in srcs)
+
+    def test_single_wrapper_folder_has_no_breaks(self, tmp_path):
+        data, _ = _extract(tmp_path, ["Book/1.png", "Book/2.png"])
+        assert len(data["chapters"]) == 1
+        assert data["chapter_breaks_detected"] is False
+
+    def test_root_pages_join_the_neighbouring_folder_chapter(self, tmp_path):
+        data, _ = _extract(tmp_path, ["000.png", "b/1.png", "c/1.png", "zzz.png"])
+        assert [_pages(c) for c in data["chapters"]] == [["000.png", "b/1.png"], ["c/1.png", "zzz.png"]]
+
+    def test_macos_metadata_is_ignored(self, tmp_path):
+        data, _ = _extract(tmp_path, ["1.png", "__MACOSX/._1.png"])
+        assert data["chapter_breaks_detected"] is False
+        assert _pages(data["chapters"][0]) == ["1.png"]
+
+    def test_explicit_breaks_override_folders(self, tmp_path):
+        data, _ = _extract(tmp_path, ["a/1.png", "a/2.png", "b/1.png"], chapter_breaks=[0, 1])
+        assert [len(_pages(c)) for c in data["chapters"]] == [1, 2]
+        assert data["chapter_breaks_detected"] is True
+
+
+class TestComicCli:
+    def test_success_emits_result_line(self, tmp_path):
+        src = make_cbz(tmp_path / "book.cbz", ["1.png", "2.png"])
+        proc = run_script("comic/extract_comic.py", src, "-o", tmp_path / "out")
+        assert proc.returncode == 0, proc.stderr
+        event = result_event(proc)
+        assert event["chapter_breaks_detected"] is False and event["images"] == 2
+
+    def test_corrupted_archive_exits_non_zero(self, tmp_path):
+        bad = tmp_path / "bad.cbz"
+        bad.write_bytes(b"junk")
+        assert run_script("comic/extract_comic.py", bad, "-o", tmp_path / "out").returncode == 1
+
+    def test_archive_without_images_exits_non_zero(self, tmp_path):
+        src = make_cbz(tmp_path / "book.cbz", ["readme.txt"])
+        assert run_script("comic/extract_comic.py", src, "-o", tmp_path / "out").returncode == 1

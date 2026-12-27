@@ -9,6 +9,7 @@ import { GoogleGenAI, type GenerateContentResponse } from '@google/genai';
 import { env } from '../config/env';
 import { IMAGE_GEN_MODEL } from '../config/models';
 import { logger } from './logger';
+import { tokenCounts } from './tokens';
 
 let client: GoogleGenAI | null = null;
 const genAI = () => (client ??= new GoogleGenAI({ apiKey: env.geminiApiKey || '' }));
@@ -29,8 +30,7 @@ const extractInlineImage = (response: GenerateContentResponse): GeneratedImage |
       return {
         data: Buffer.from(part.inlineData.data, 'base64'),
         mimeType: part.inlineData.mimeType || 'image/png',
-        inputTokens: response.usageMetadata?.promptTokenCount ?? 0,
-        outputTokens: response.usageMetadata?.candidatesTokenCount ?? 0,
+        ...tokenCounts(response.usageMetadata),
       };
     }
   }

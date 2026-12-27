@@ -11,7 +11,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -20,15 +19,20 @@ from typing import Any, Dict, List, Optional
 
 import psycopg2
 from google import genai
-from google.genai import types as genai_types
 from dotenv import load_dotenv
 
 # Allow running both as a module (uv run -m) and as a bare script.
 try:
     from . import prompts, writer
+    from ..front_matter import is_front_matter
+    from ..gemini import generate_json
+    from ..jsonl import emit_result
 except ImportError:  # pragma: no cover - script execution fallback
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from graph import prompts, writer  # type: ignore
+    from front_matter import is_front_matter  # type: ignore
+    from gemini import generate_json  # type: ignore
+    from jsonl import emit_result  # type: ignore
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -43,44 +47,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 CALL_DELAY = 2.0
 MAX_CHUNK_CHARS = 30000
 
-FRONT_MATTER_PATTERNS = [
-    "table of contents", "copyright", "credits", "title page", "newsletter", "cover",
-]
-
-
 def get_db_connection():
     return psycopg2.connect(host=DB_HOST, port=DB_PORT, dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD)
-
-
-def is_front_matter(title: Optional[str]) -> bool:
-    t = (title or "").lower()
-    return any(p in t for p in FRONT_MATTER_PATTERNS)
-
-
-def _parse_json(text: str) -> Optional[dict]:
-    t = (text or "").strip()
-    if t.startswith("```"):
-        t = t.split("\n", 1)[1] if "\n" in t else t[3:]
-        if t.endswith("```"):
-            t = t[:-3]
-    try:
-        return json.loads(t.strip())
-    except (json.JSONDecodeError, ValueError):
-        return None
-
-
-def _retry(fn, description: str, max_retries: int = 3, base_delay: float = 5.0):
-    for attempt in range(max_retries + 1):
-        try:
-            return fn()
-        except Exception as e:  # noqa: BLE001
-            err = str(e).lower()
-            is_rate = any(k in err for k in ("429", "resource", "quota", "rate"))
-            if attempt == max_retries or not is_rate:
-                raise
-            delay = base_delay * (3 ** attempt)
-            logging.warning(f"Rate limited during {description}; waiting {delay:.0f}s (attempt {attempt+1})")
-            time.sleep(delay)
 
 
 def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> str:
@@ -109,21 +77,13 @@ def build_digest(cursor, story_id: str, order: int, max_entities: int = 150) -> 
     return "\n".join(lines)
 
 
-def extract_chapter(client: genai.Client, title: str, order: int, digest: str, text: str) -> Optional[Dict[str, Any]]:
+def extract_chapter(client: genai.Client, title: str, order: int, digest: str, text: str,
+                    story_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     prompt = prompts.build_graph_prompt(title, order, digest, text[:MAX_CHUNK_CHARS])
-
-    def _call():
-        return client.models.generate_content(
-            model=prompts.GRAPH_MODEL,
-            contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-            config=genai_types.GenerateContentConfig(
-                system_instruction=prompts.GRAPH_SYSTEM,
-                response_mime_type="application/json",
-            ),
-        )
-
-    response = _retry(_call, f"graph extraction ch{order}")
-    return _parse_json(response.text or "")
+    return generate_json(
+        client, prompts.GRAPH_MODEL, prompt, tier="main", story_id=story_id, context="graph-extract",
+        system_instruction=prompts.GRAPH_SYSTEM,
+    )
 
 
 def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any]) -> Dict[str, int]:
@@ -224,7 +184,7 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
             chapters = cur.fetchall()
 
         for order, title, text in chapters:
-            if is_front_matter(title) or not (text or "").strip():
+            if is_front_matter(title, text or "") or not (text or "").strip():
                 totals["skipped"] += 1
                 continue
             with conn.cursor() as cur:
@@ -233,7 +193,7 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
                     continue
                 digest = build_digest(cur, story_id, order)
             try:
-                data = extract_chapter(client, title or f"Chapter {order}", order, digest, text)
+                data = extract_chapter(client, title or f"Chapter {order}", order, digest, text, story_id)
                 if data is None:
                     raise ValueError("unparseable extraction output")
                 with conn.cursor() as cur:
@@ -288,11 +248,11 @@ def main():
         for sid, title in stories:
             logging.info(f"=== Graph extraction: {title} ({sid}) ===")
             results[str(sid)] = extract_story(str(sid), client, args.from_chapter, args.rebuild)
-        print("GRAPH_RESULT " + json.dumps({"stories": results}))
+        emit_result(stories=results)
     else:
         totals = extract_story(args.story_id, client, args.from_chapter, args.rebuild)
         logging.info(f"Done: {totals}")
-        print("GRAPH_RESULT " + json.dumps({"story_id": args.story_id, **totals}))
+        emit_result(story_id=args.story_id, **totals)
 
 
 if __name__ == "__main__":

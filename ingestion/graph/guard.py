@@ -8,19 +8,19 @@ Fails CLOSED: if the model errors or returns malformed output, treat as a leak (
 hint than to risk revealing a spoiler).
 """
 
-import json
 import logging
 from typing import Optional
 
 from google import genai
-from google.genai import types as genai_types
 
 # GUARD_MODEL is centralized in ingestion/models.py (single source; GEMINI_LITE_MODEL override +
 # demo-stage default live there). Dual import supports the package run mode (pytest / `python -m`)
 # and the standalone CLI mode (importer puts `ingestion/` on sys.path before importing this module).
 try:
-    from ..models import GUARD_MODEL  # ingestion.graph.guard
+    from ..gemini import generate_json  # ingestion.graph.guard
+    from ..models import GUARD_MODEL
 except ImportError:  # pragma: no cover - standalone CLI
+    from gemini import generate_json
     from models import GUARD_MODEL
 
 _GUARD_PROMPT = """You are a spoiler-safety guard. You are given a SETUP HINT that will be shown to a
@@ -40,16 +40,11 @@ PAYOFF (must stay hidden):
 """
 
 
-def check_payoff_leak(client: genai.Client, hint: str, payoff_summary: str) -> bool:
+def check_payoff_leak(client: genai.Client, hint: str, payoff_summary: str, story_id: Optional[str] = None) -> bool:
     """Return True if the hint leaks the payoff (or if the check fails — fail closed)."""
     prompt = _GUARD_PROMPT.replace("{hint}", hint).replace("{payoff}", payoff_summary)
     try:
-        response = client.models.generate_content(
-            model=GUARD_MODEL,
-            contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-            config=genai_types.GenerateContentConfig(response_mime_type="application/json"),
-        )
-        data = _parse_json(response.text or "")
+        data = generate_json(client, GUARD_MODEL, prompt, tier="lite", story_id=story_id, context="guard")
         if data is None or "leaks" not in data:
             logging.warning("Guard returned unparseable output; failing closed (treating as leak).")
             return True
@@ -57,15 +52,3 @@ def check_payoff_leak(client: genai.Client, hint: str, payoff_summary: str) -> b
     except Exception as e:  # noqa: BLE001 - fail closed on any error
         logging.warning(f"Payoff-leak guard error ({e}); failing closed (treating as leak).")
         return True
-
-
-def _parse_json(text: str) -> Optional[dict]:
-    t = text.strip()
-    if t.startswith("```"):
-        t = t.split("\n", 1)[1] if "\n" in t else t[3:]
-        if t.endswith("```"):
-            t = t[:-3]
-    try:
-        return json.loads(t.strip())
-    except (json.JSONDecodeError, ValueError):
-        return None

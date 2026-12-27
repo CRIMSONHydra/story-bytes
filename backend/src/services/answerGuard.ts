@@ -11,12 +11,12 @@
 
 import { generateJson } from './llm';
 
-const GUARD_SYSTEM =
+export const GUARD_SYSTEM =
   'You are a spoiler-safety guard. Decide whether a passage reveals or lets a reader infer any of ' +
   'the hidden future facts provided. Naming an entity that already appears is fine; revealing an ' +
   'OUTCOME (a death, identity, betrayal, or twist) from the hidden facts is a leak.';
 
-const buildPrompt = (text: string, payoffs: string[]): string =>
+export const buildGuardPrompt = (text: string, payoffs: string[]): string =>
   `PASSAGE (shown to the reader):\n${text}\n\n` +
   `HIDDEN FUTURE FACTS (the reader must NOT learn these yet):\n` +
   payoffs.map((p, i) => `${i + 1}. ${p}`).join('\n') +
@@ -37,7 +37,7 @@ export const checkPayoffLeak = async (
 ): Promise<boolean> => {
   if (!text || payoffSummaries.length === 0) return false;
   try {
-    const data = await generateJson(buildPrompt(text, payoffSummaries), {
+    const data = await generateJson(buildGuardPrompt(text, payoffSummaries), {
       systemInstruction: GUARD_SYSTEM,
     });
     if (!data || typeof data.leaks !== 'boolean') return true;

@@ -10,10 +10,10 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import math
 import os
+import sys
 import time
 from typing import Dict, Any, List, Optional
 
@@ -26,8 +26,12 @@ from dotenv import load_dotenv
 # IMAGE_MODEL is centralized in ingestion/models.py. Dual import supports the package run mode
 # (pytest / `python -m`) and the standalone CLI (`uv run python ingestion/enrich_images.py`).
 try:
-    from .models import IMAGE_MODEL  # ingestion.enrich_images
+    from .gemini import generate_json  # ingestion.enrich_images
+    from .jsonl import emit_result
+    from .models import IMAGE_MODEL
 except ImportError:  # pragma: no cover - standalone CLI
+    from gemini import generate_json
+    from jsonl import emit_result
     from models import IMAGE_MODEL
 
 load_dotenv()
@@ -38,8 +42,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 ENRICHMENT_DELAY = 2.0            # seconds between individual enrichment calls
 ENRICHMENT_BATCH_SIZE = 5         # images per batch before longer pause
 ENRICHMENT_BATCH_PAUSE = 3.0      # seconds between enrichment batches
-BACKOFF_BASE_DELAY = 5.0          # base delay for exponential backoff
-BACKOFF_MAX_RETRIES = 3           # max retries on rate-limit errors
 
 
 def _format_duration(seconds: float) -> str:
@@ -50,20 +52,6 @@ def _format_duration(seconds: float) -> str:
     secs = seconds % 60
     return f"{minutes}m {secs:.0f}s"
 
-
-def _retry_with_backoff(fn, description: str = "API call", max_retries: int = BACKOFF_MAX_RETRIES, base_delay: float = BACKOFF_BASE_DELAY):
-    """Call fn(), retrying on rate-limit errors with exponential backoff."""
-    for attempt in range(max_retries + 1):
-        try:
-            return fn()
-        except Exception as e:
-            err_str = str(e).lower()
-            is_rate_limit = "429" in err_str or "resource" in err_str or "quota" in err_str or "rate" in err_str
-            if attempt == max_retries or not is_rate_limit:
-                raise
-            delay = base_delay * (3 ** attempt)
-            logging.warning(f"Rate limited during {description}. Waiting {delay:.0f}s before retry (attempt {attempt + 1}/{max_retries})...")
-            time.sleep(delay)
 
 DB_HOST = os.getenv("DB_HOST", "localhost")
 DB_PORT = os.getenv("DB_PORT", "5432")
@@ -200,6 +188,7 @@ def enrich_image(
     visual_description: str,
     context: str,
     characters: List[str],
+    story_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Use Gemini to enrich an image with full story context."""
     prompt = ENRICHMENT_PROMPT.format(
@@ -224,11 +213,12 @@ def enrich_image(
             ext = p.suffix.lower()
             mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
                     "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
-            parts.append(
-                genai_types.Part(
-                    inline_data=genai_types.Blob(mime_type=mime, data=p.read_bytes())
-                )
-            )
+            try:
+                data = p.read_bytes()
+            except OSError as e:
+                logging.warning(f"Enrichment failed: cannot read {p}: {e}")
+                return None
+            parts.append(genai_types.Part(inline_data=genai_types.Blob(mime_type=mime, data=data)))
 
     # Always include the text prompt (even without image, the visual description + context helps)
     if not parts:
@@ -237,16 +227,12 @@ def enrich_image(
     parts.append(genai_types.Part(text=prompt))
 
     try:
-        response = client.models.generate_content(
-            model=IMAGE_MODEL,
-            contents=[genai_types.Content(parts=parts)],
-        )
-        text = (response.text or "").strip()
-        if text.startswith("```"):
-            text = text.split("\n", 1)[1] if "\n" in text else text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        return json.loads(text.strip())
+        enriched = generate_json(
+            client, IMAGE_MODEL, [genai_types.Content(parts=parts)],
+            tier="main", story_id=story_id, context="enrich")
+        if enriched is None:
+            logging.warning("Enrichment failed: unparseable model output")
+        return enriched
     except Exception as e:
         logging.warning(f"Enrichment failed: {e}")
         return None
@@ -265,7 +251,7 @@ def enrich_story(story_id: str, client: genai.Client):
                 asset_total = len(assets)
                 if asset_total == 0:
                     logging.info("No assets to enrich — skipping.")
-                    return
+                    return {"enriched": 0, "failed": 0}
 
                 num_batches = math.ceil(asset_total / ENRICHMENT_BATCH_SIZE)
                 logging.info(f"Enriching {asset_total} assets in {num_batches} batches of {ENRICHMENT_BATCH_SIZE}...")
@@ -283,16 +269,10 @@ def enrich_story(story_id: str, client: genai.Client):
                         item_start = time.time()
                         context = get_surrounding_text(cursor, story_id, asset["href"])
 
-                        try:
-                            enriched = _retry_with_backoff(
-                                lambda a=asset, ctx=context: enrich_image(
-                                    client, a["href"], a["visual_description"] or "", ctx, characters,
-                                ),
-                                description=f"enrichment ({asset['href']})",
-                            )
-                        except Exception as e:
-                            logging.error(f"  [{global_idx + 1}/{asset_total}] Error: {asset['href']}: {e}")
-                            enriched = None
+                        enriched = enrich_image(
+                            client, asset["href"], asset["visual_description"] or "", context,
+                            characters, story_id,
+                        )
 
                         item_elapsed = time.time() - item_start
 
@@ -326,6 +306,7 @@ def enrich_story(story_id: str, client: genai.Client):
 
         total_elapsed = time.time() - start_time
         logging.info(f"Enrichment complete: {enriched_count} enriched, {failed_count} failed ({_format_duration(total_elapsed)})")
+        return {"enriched": enriched_count, "failed": failed_count}
     finally:
         conn.close()
 
@@ -339,7 +320,7 @@ def main():
 
     if not GEMINI_API_KEY:
         logging.error("GEMINI_API_KEY not set — cannot enrich images.")
-        return
+        sys.exit(1)
 
     client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -352,11 +333,13 @@ def main():
         finally:
             conn.close()
 
+        results = {}
         for story_id, title in stories:
             logging.info(f"\n=== Enriching: {title} ({story_id}) ===")
-            enrich_story(str(story_id), client)
+            results[str(story_id)] = enrich_story(str(story_id), client)
+        emit_result(stories=results)
     else:
-        enrich_story(args.story_id, client)
+        emit_result(story_id=args.story_id, **enrich_story(args.story_id, client))
 
 
 if __name__ == "__main__":

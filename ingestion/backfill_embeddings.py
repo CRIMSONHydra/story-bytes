@@ -15,17 +15,24 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
 import time
-from typing import List
 
 import psycopg2
 from google import genai
-from google.genai import types as genai_types
 from dotenv import load_dotenv
+
+# Dual import: package run mode (`python -m`) and standalone CLI.
+try:
+    from .gemini import embed_documents
+    from .jsonl import emit_result
+    from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
+except ImportError:  # pragma: no cover - standalone CLI
+    from gemini import embed_documents
+    from jsonl import emit_result
+    from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -36,24 +43,10 @@ DB = dict(
     password=os.getenv("DB_PASSWORD", "postgres"),
 )
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-BASE_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-2")
-DIMENSIONS = int(os.getenv("GEMINI_EMBEDDING_DIMS", "1536"))
-DEFAULT_TAG = os.getenv("EMBEDDING_MODEL_TAG", f"{BASE_MODEL}/{DIMENSIONS}")
 
 
 def get_db_connection():
     return psycopg2.connect(**DB)
-
-
-def embed_documents(client: genai.Client, texts: List[str]) -> List[List[float]]:
-    """Embed DOCUMENT texts with gemini-embedding-2: no task_type (the instruction is in the
-    input), auto-normalized at the truncated MRL dimensionality."""
-    response = client.models.embed_content(
-        model=BASE_MODEL,
-        contents=[f"text: {t}" for t in texts],
-        config=genai_types.EmbedContentConfig(output_dimensionality=DIMENSIONS),
-    )
-    return [e.values for e in response.embeddings]
 
 
 def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, batch_size: int) -> dict:
@@ -88,7 +81,7 @@ def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, ba
             batch = rows[i:i + batch_size]
             texts = [r[1] for r in batch]
             try:
-                vectors = embed_documents(client, texts)
+                vectors = embed_documents(client, texts, story_id=story_id, context="backfill-embed")
             except Exception as e:  # noqa: BLE001
                 logging.error(f"Embedding batch failed for chapter {chapter_id}: {e}")
                 raise
@@ -100,7 +93,7 @@ def backfill_story(conn, client: genai.Client, story_id: str, model_tag: str, ba
                         VALUES (%s, %s, %s, %s)
                         ON CONFLICT (block_id, model) DO UPDATE SET vector = EXCLUDED.vector
                         """,
-                        (block_id, model_tag, DIMENSIONS, "[" + ",".join(str(v) for v in vector) + "]"),
+                        (block_id, model_tag, EMBEDDING_DIMENSIONS, "[" + ",".join(str(v) for v in vector) + "]"),
                     )
                     stats["embedded"] += 1
             conn.commit()  # checkpoint per batch
@@ -116,7 +109,7 @@ def main():
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--story-id", type=str)
     group.add_argument("--all", action="store_true")
-    ap.add_argument("--model-tag", type=str, default=DEFAULT_TAG)
+    ap.add_argument("--model-tag", type=str, default=EMBEDDING_MODEL_TAG)
     ap.add_argument("--batch-size", type=int, default=64)
     args = ap.parse_args()
 
@@ -139,7 +132,7 @@ def main():
             s = backfill_story(conn, client, str(sid), args.model_tag, args.batch_size)
             for k in totals:
                 totals[k] += s.get(k, 0)
-        print("BACKFILL_RESULT " + json.dumps({"model_tag": args.model_tag, **totals}))
+        emit_result(model_tag=args.model_tag, **totals)
     finally:
         conn.close()
 

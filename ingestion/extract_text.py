@@ -1,7 +1,7 @@
 """Extract plain-text / Markdown into the processed-JSON shape (M13).
 
-Splits on Markdown headings (`#`/`##`/`###`) or `Chapter N` / `Prologue` / `Epilogue` lines; if none
-are found the whole file becomes one chapter. `--single-chapter` forces one chapter (paste/append).
+Splits on Markdown headings (`#`/`##`/`###`) or a standalone short line after a blank line that starts
+with Chapter / Ch. / Part / Prologue / Epilogue / Interlude; if none are found the whole file becomes one chapter. `--single-chapter` forces one chapter (paste/append).
 Output matches the EPUB/comic extractors so `load_to_db.py` consumes it unchanged.
 
 Usage:
@@ -10,15 +10,22 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import re
 import sys
 from pathlib import Path
 from typing import List, Tuple
 
+try:  # dual import: package (pytest / -m) vs standalone (ingestion/ on sys.path)
+    from ingestion.extractor_common import run_extraction, volume_hint, write_output
+    from ingestion.front_matter import is_front_matter
+except ImportError:  # pragma: no cover - standalone CLI
+    from extractor_common import run_extraction, volume_hint, write_output
+    from front_matter import is_front_matter
+
 _HEADING = re.compile(r"^\s{0,3}#{1,3}\s+(.*\S)\s*$")
-_CHAPTER = re.compile(r"^\s*(chapter\s+[\w\d]+.*|prologue|epilogue|interlude)\s*$", re.IGNORECASE)
+_CHAPTER = re.compile(r"^(?:(?:chapter|part|prologue|epilogue|interlude)\b|ch\.)", re.IGNORECASE)
+_MAX_HEADING_CHARS = 80
 
 
 def split_chapters(text: str) -> List[Tuple[str, str]]:
@@ -32,35 +39,60 @@ def split_chapters(text: str) -> List[Tuple[str, str]]:
         if body:
             chapters.append((cur_title, body))
 
+    after_blank = True
     for line in text.splitlines():
+        stripped = line.strip()
+        standalone = after_blank and len(stripped) <= _MAX_HEADING_CHARS
+        after_blank = not stripped
         heading = _HEADING.match(line)
         if heading:
             flush()
             cur_title, cur_lines[:] = heading.group(1).strip(), []
-        elif _CHAPTER.match(line):
+        elif standalone and _CHAPTER.match(stripped):
             flush()
-            cur_title, cur_lines[:] = line.strip(), []
+            cur_title, cur_lines[:] = stripped, []
         else:
             cur_lines.append(line)
     flush()
     return chapters
 
 
+def chapters_from_pairs(pairs: List[Tuple[str, str]], title_hint: str) -> List[dict]:
+    """Chapter records from [(title, body), ...]."""
+    single_chapter = len(pairs) == 1
+    chapters = []
+    for i, (title, body) in enumerate(pairs):
+        # A lone untitled chapter (a headingless file) takes the story title, not "Chapter 1".
+        name = title or (title_hint if single_chapter else f"Chapter {i + 1}")
+        chapters.append(
+            {
+                "title": name,
+                "order": i,
+                "is_front_matter": is_front_matter(name, body),
+                "content": [{"type": "text", "text": body}],
+                "text": body,
+                "raw_html": [],
+            }
+        )
+    return chapters
+
+
 def build_chapters(text: str, title_hint: str, single: bool) -> List[dict]:
     pairs = [(title_hint, text.strip())] if single else (split_chapters(text) or [(title_hint, text.strip())])
-    pairs = [(t, b) for (t, b) in pairs if b.strip()]
-    single_chapter = len(pairs) == 1
-    return [
-        {
-            # A lone untitled chapter (a headingless file) takes the story title, not "Chapter 1".
-            "title": title or (title_hint if single_chapter else f"Chapter {i + 1}"),
-            "order": i,
-            "content": [{"type": "text", "text": body}],
-            "text": body,
-            "raw_html": [],
-        }
-        for i, (title, body) in enumerate(pairs)
-    ]
+    return chapters_from_pairs([(t, b) for (t, b) in pairs if b.strip()], title_hint)
+
+
+def story_title(stem: str, title_override: str | None) -> str:
+    return title_override or re.sub(r"[_-]+", " ", stem).strip() or stem
+
+
+def story_data(title: str, stem: str, chapters: List[dict]) -> dict:
+    """The processed-JSON document for a plain-text story (shared with extract_pdf)."""
+    return {
+        "title": title, "authors": [], "identifier": stem, "language": "en",
+        "content_type": "novel", "chapter_breaks_detected": len(chapters) > 1,
+        "volume_number_hint": volume_hint(title), "chapters": chapters,
+    }
 
 
 def main() -> None:
@@ -74,17 +106,14 @@ def main() -> None:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
 
-    text = args.input.read_text(encoding="utf-8", errors="replace")
-    stem = args.input.stem
-    title = args.title or re.sub(r"[_-]+", " ", stem).strip() or stem
-    data = {
-        "title": title, "authors": [], "identifier": stem, "language": "en",
-        "content_type": "novel", "chapters": build_chapters(text, title, args.single_chapter),
-    }
-    args.output.mkdir(parents=True, exist_ok=True)
-    out_path = args.output / f"{stem}.json"
-    out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    logging.info(f"Wrote {out_path} ({len(data['chapters'])} chapters)")
+    def process(source: Path) -> Path:
+        text = source.read_text(encoding="utf-8", errors="replace")
+        title = story_title(source.stem, args.title)
+        chapters = build_chapters(text, title, args.single_chapter)
+        data = story_data(title, source.stem, chapters)
+        return write_output(data, args.output, source.stem)
+
+    run_extraction([args.input], process)
 
 
 if __name__ == "__main__":

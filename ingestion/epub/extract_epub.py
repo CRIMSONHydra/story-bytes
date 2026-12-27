@@ -1,14 +1,24 @@
 import argparse
-import json
 import logging
 import posixpath
 import re
+import sys
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence
-from urllib.parse import urljoin
+from typing import Dict, Iterable, List, Optional, Sequence
+from urllib.parse import unquote, urljoin
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 from ebooklib import ITEM_DOCUMENT, ITEM_IMAGE, epub
+
+try:  # dual import: package (pytest / -m) vs standalone CLI
+    from ingestion.extractor_common import ImageWriter, run_extraction, volume_hint, write_output
+    from ingestion.front_matter import is_front_matter
+except ImportError:  # pragma: no cover - standalone CLI
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from extractor_common import ImageWriter, run_extraction, volume_hint, write_output
+    from front_matter import is_front_matter
+
+MAX_INFERRED_TITLE_CHARS = 80
 
 
 def metadata_values(book: epub.EpubBook, namespace: str, name: str) -> List[str]:
@@ -23,16 +33,20 @@ def resolve_href(base: str, src: Optional[str]) -> Optional[str]:
     if not src:
         return None
     base_dir = posixpath.dirname(base)
-    return posixpath.normpath(urljoin(f"{base_dir}/", src))
+    return posixpath.normpath(urljoin(f"{base_dir}/" if base_dir else "", src))
 
 
-def flatten_toc(toc: Sequence) -> List[epub.Link]:
-    items: List[epub.Link] = []
+def flatten_toc(toc: Sequence) -> list:
+    """TOC entries in reading order, including section headers that link somewhere."""
+    items: list = []
 
     def _walk(entries: Sequence) -> None:
         for entry in entries:
             if isinstance(entry, epub.Link):
                 items.append(entry)
+            elif isinstance(entry, epub.Section):
+                if entry.href:
+                    items.append(entry)
             elif isinstance(entry, (list, tuple)):
                 _walk(entry)
             else:
@@ -48,7 +62,10 @@ BLOCK_TAGS = frozenset({"p", "div", "section", "article", "blockquote", "li", "h
 SCENE_BREAK_RE = re.compile(r"^\s*(\*{3,}|[—–-]{3,}|#\s*#\s*#)\s*$")
 
 
-def extract_blocks_from_html(item: epub.EpubHtml) -> List[dict]:
+def extract_blocks_from_html(
+    item: epub.EpubHtml, anchors: frozenset = frozenset(), positions: Optional[Dict[str, int]] = None
+) -> List[dict]:
+    """Blocks of one document. For each id in `anchors`, `positions` gets the block index it starts at."""
     soup = BeautifulSoup(item.get_content(), "lxml-xml")
     body = soup.body or soup
     blocks: List[dict] = []
@@ -61,6 +78,7 @@ def extract_blocks_from_html(item: epub.EpubHtml) -> List[dict]:
             if text:
                 # Detect scene breaks like *** or ---
                 if SCENE_BREAK_RE.match(text):
+                    buffer.clear()  # or flush_text() re-enters here with the same words forever
                     flush_text()
                     blocks.append({"type": "text", "text": "***"})
                 else:
@@ -82,6 +100,10 @@ def extract_blocks_from_html(item: epub.EpubHtml) -> List[dict]:
                 buffer.append(text)
         elif isinstance(node, Tag) and node.name:
             tag = node.name.lower()
+            anchor = node.get("id") or (node.get("name") if tag == "a" else None)
+            if positions is not None and anchor in anchors and anchor not in positions:
+                flush_text()
+                positions[anchor] = len(blocks)
             if tag == "img":
                 flush_text()
                 src = resolve_href(item.get_name(), node.get("src"))
@@ -115,78 +137,126 @@ def infer_title_from_blocks(blocks: List[dict]) -> Optional[str]:
     return None
 
 
+def spine_documents(book: epub.EpubBook) -> list:
+    spine_ids = [entry[0] if isinstance(entry, tuple) else entry for entry in book.spine]
+    items = [book.get_item_with_id(i) for i in spine_ids if i and i != "nav"]
+    return [item for item in items if item is not None]
+
+
+def toc_targets(book: epub.EpubBook, documents: list) -> List[tuple]:
+    """(title, spine index, fragment) for each TOC entry that points into the spine."""
+    spine_map = {item.get_id(): index for index, item in enumerate(documents)}
+    targets = []
+    for link in flatten_toc(book.toc):
+        href, _, fragment = (link.href or "").partition("#")
+        item = (book.get_item_with_href(href) or book.get_item_with_href(unquote(href))) if href else None
+        if item is not None and item.get_id() in spine_map:
+            targets.append((link.title, spine_map[item.get_id()], unquote(fragment)))
+    return targets
+
+
+def read_spine(documents: list, targets: List[tuple]) -> tuple:
+    """One block stream for the whole spine, each document's (start, end) and the anchor positions."""
+    stream: List[dict] = []
+    ranges: List[tuple] = []
+    anchor_positions: Dict[tuple, int] = {}
+    for index, item in enumerate(documents):
+        start = len(stream)
+        if item.get_type() == ITEM_DOCUMENT:
+            anchors = frozenset(frag for _, i, frag in targets if i == index and frag)
+            found: Dict[str, int] = {}
+            stream.extend(extract_blocks_from_html(item, anchors, found))
+            anchor_positions.update({(index, frag): start + pos for frag, pos in found.items()})
+        elif item.get_type() == ITEM_IMAGE:
+            stream.append({"type": "image", "src": item.get_name(), "alt": None})
+        ranges.append((start, len(stream)))
+    return stream, ranges, anchor_positions
+
+
+def chapter_starts(targets: List[tuple], ranges: List[tuple], anchor_positions: dict) -> List[tuple]:
+    """(spine index, block position, title) where each TOC chapter begins, in reading order."""
+    last_in_document: Dict[int, int] = {}
+    located = []
+    for title, index, fragment in targets:
+        position = ranges[index][0]
+        if fragment:
+            position = anchor_positions.get((index, fragment), -1)
+            if position < 0:
+                # Unsplittable: give the text to the LATER title so it is never unlocked early.
+                logging.warning("TOC anchor #%s not found", fragment)
+                position = last_in_document.get(index, ranges[index][0])
+        last_in_document[index] = position
+        located.append((index, position, title))
+    located.sort(key=lambda start: start[:2])
+    # Entries at the same spot are one chapter; the last (most specific) title wins.
+    return list({(index, position): (index, position, title) for index, position, title in located}.values())
+
+
+def chapter_title(toc_title: Optional[str], blocks: List[dict], order: int) -> str:
+    """The TOC title, else a short first line. Never a slice of prose, which would spoil the chapter."""
+    if toc_title:
+        return toc_title
+    first_line = (infer_title_from_blocks(blocks) or "").split("\n")[0]
+    if first_line and len(first_line) <= MAX_INFERRED_TITLE_CHARS:
+        return first_line
+    return f"Chapter {order + 1}"
+
+
 def build_chapters(book: epub.EpubBook) -> List[dict]:
-    spine_ids: List[str] = []
-    for entry in book.spine:
-        identifier = entry[0] if isinstance(entry, tuple) else entry
-        if identifier and identifier != "nav":
-            spine_ids.append(identifier)
+    documents = spine_documents(book)
+    targets = toc_targets(book, documents)
+    stream, ranges, anchor_positions = read_spine(documents, targets)
+    if targets:
+        starts = chapter_starts(targets, ranges, anchor_positions)
+    else:
+        starts = [(i, start, None) for i, (start, end) in enumerate(ranges) if end > start]
+    if not starts:
+        return []
 
-    spine_items = [book.get_item_with_id(identifier) for identifier in spine_ids]
-    spine_map = {item.get_id(): index for index, item in enumerate(spine_items) if item is not None}
-
-    toc_links = flatten_toc(book.toc)
-    toc_entries = []
-    for link in toc_links:
-        href = (link.href or "").split("#")[0]
-        if not href:
-            continue
-        item = book.get_item_with_href(href)
-        if not item:
-            continue
-        item_id = item.get_id()
-        if item_id not in spine_map:
-            continue
-        toc_entries.append(
-            {
-                "title": link.title,
-                "item": item,
-                "spine_index": spine_map[item_id],
-            }
-        )
-
-    toc_entries.sort(key=lambda entry: entry["spine_index"])
+    # The first chapter also owns everything in the spine ahead of it.
+    bounds = [(0, 0)] + [start[:2] for start in starts[1:]] + [(len(documents), len(stream))]
+    members_by_chapter = [
+        [i for i, (start, end) in enumerate(ranges) if lower <= (i, end) and upper > (i, start)]
+        for lower, upper in zip(bounds, bounds[1:])
+    ]
+    # A file split across chapters keeps its raw HTML only with the last of them (spoiler-safe).
+    raw_html_owner = {i: order for order, members in enumerate(members_by_chapter) for i in members}
 
     chapters: List[dict] = []
-    for idx, entry in enumerate(toc_entries):
-        start = entry["spine_index"]
-        end = toc_entries[idx + 1]["spine_index"] if idx + 1 < len(toc_entries) else len(spine_items)
-        segment_items = [spine_items[i] for i in range(start, end) if spine_items[i] is not None]
-
-        content_blocks: List[dict] = []
-        source_ids: List[str] = []
-        source_hrefs: List[str] = []
-        raw_html_parts: List[str] = []
-
-        for segment_item in segment_items:
-            source_ids.append(segment_item.get_id())
-            source_hrefs.append(segment_item.get_name())
-
-            if segment_item.get_type() == ITEM_DOCUMENT:
-                blocks = extract_blocks_from_html(segment_item)
-                content_blocks.extend(blocks)
-                raw_html_parts.append(segment_item.get_content().decode("utf-8", errors="ignore"))
-            elif segment_item.get_type() == ITEM_IMAGE:
-                content_blocks.append(
-                    {"type": "image", "src": segment_item.get_name(), "alt": None}
-                )
-
-        chapter_text = aggregate_chapter_text(content_blocks)
-        chapter_title = entry["title"] or infer_title_from_blocks(content_blocks)
-
+    for order, ((_, _, toc_title), members) in enumerate(zip(starts, members_by_chapter)):
+        blocks = stream[bounds[order][1]:bounds[order + 1][1]]
+        text = aggregate_chapter_text(blocks)
+        title = chapter_title(toc_title, blocks, order)
         chapters.append(
             {
-                "title": chapter_title,
-                "order": idx,
-                "sources": source_hrefs,
-                "source_ids": source_ids,
-                "content": content_blocks,
-                "text": chapter_text,
-                "raw_html": raw_html_parts,
+                "title": title,
+                "order": order,
+                "is_front_matter": is_front_matter(title, text),
+                "sources": [documents[i].get_name() for i in members],
+                "source_ids": [documents[i].get_id() for i in members],
+                "content": blocks,
+                "text": text,
+                "raw_html": [
+                    documents[i].get_content().decode("utf-8", errors="ignore")
+                    for i in members
+                    if raw_html_owner[i] == order and documents[i].get_type() == ITEM_DOCUMENT
+                ],
             }
         )
-
     return chapters
+
+
+def volume_number_hint(book: epub.EpubBook, title: Optional[str]) -> Optional[int]:
+    """Calibre's series index if it is a whole number, else a volume named in the title."""
+    for _, attrs in book.get_metadata("OPF", "meta") + book.get_metadata("OPF", "calibre:series_index"):
+        if (attrs or {}).get("name") == "calibre:series_index":
+            try:
+                index = float(attrs.get("content", ""))
+            except ValueError:
+                break
+            if index.is_integer():
+                return int(index)
+    return volume_hint(title)
 
 
 def serialise_book(book: epub.EpubBook) -> dict:
@@ -194,28 +264,36 @@ def serialise_book(book: epub.EpubBook) -> dict:
     creator_meta = metadata_values(book, "DC", "creator")
     identifier_meta = metadata_values(book, "DC", "identifier")
     language_meta = metadata_values(book, "DC", "language")
+    title = title_meta[0] if title_meta else getattr(book, "title", None)
+    chapters = build_chapters(book)
     return {
-        "title": title_meta[0] if title_meta else getattr(book, "title", None),
+        "title": title,
         "authors": creator_meta,
         "identifier": identifier_meta[0] if identifier_meta else getattr(book, "uid", None),
         "language": language_meta[0] if language_meta else None,
-        "chapters": build_chapters(book),
+        "chapter_breaks_detected": len(chapters) > 1,
+        "volume_number_hint": volume_number_hint(book, title),
+        "chapters": chapters,
     }
 
 
-def ensure_dir(path: Path) -> Path:
-    path.mkdir(parents=True, exist_ok=True)
-    return path
+def write_images(book: epub.EpubBook, chapters: List[dict], writer: ImageWriter) -> None:
+    """Point each image block's `src` at a written file; `archive_path` keeps the in-EPUB path."""
+    for block in (b for chapter in chapters for b in chapter["content"] if b["type"] == "image"):
+        path = block["src"]
+        block["archive_path"] = path
+        item = (book.get_item_with_href(path) or book.get_item_with_href(unquote(path))) if path else None
+        if item is None:
+            logging.warning("Image not found in EPUB: %s", path)
+        block["src"] = writer.write(item.get_content(), item.get_name()) if item is not None else None
 
 
 def process_epub(epub_path: Path, output_dir: Path) -> Path:
     logging.info("Processing %s", epub_path)
     book = epub.read_epub(str(epub_path))
     data = serialise_book(book)
-    output_path = ensure_dir(output_dir) / f"{epub_path.stem}.json"
-    output_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    logging.info("Saved %s", output_path)
-    return output_path
+    write_images(book, data["chapters"], ImageWriter(output_dir, epub_path.stem))
+    return write_output(data, output_dir, epub_path.stem)
 
 
 def iter_epubs(path: Path) -> Iterable[Path]:
@@ -249,12 +327,7 @@ def configure_logging(verbose: bool) -> None:
 def main() -> None:
     args = parse_args()
     configure_logging(args.verbose)
-    ensure_dir(args.output)
-    for epub_file in iter_epubs(args.input):
-        try:
-            process_epub(epub_file, args.output)
-        except Exception:
-            logging.exception("Failed to process %s", epub_file)
+    run_extraction(iter_epubs(args.input), lambda epub_file: process_epub(epub_file, args.output))
 
 
 if __name__ == "__main__":

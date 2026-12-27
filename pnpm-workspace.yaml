@@ -1,3 +1,8 @@
 packages:
   - backend
   - frontend
+# pnpm 10+ blocks dependency build scripts unless listed: esbuild fetches/verifies its platform binary;
+# protobufjs (via @google/genai) only prints a version notice.
+allowBuilds:
+  esbuild: true
+  protobufjs: false

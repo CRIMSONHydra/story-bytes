@@ -67,7 +67,8 @@ function groupBySeries(stories: AdminStory[]): SeriesGroup[] {
 export default function AdminPage() {
   const [stories, setStories] = useState<AdminStory[]>([]);
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
+  // A job saved by an earlier visit is still in flight, so the form starts locked.
+  const [uploading, setUploading] = useState(() => localStorage.getItem(JOB_STORAGE_KEY) !== null);
   const [uploadStatus, setUploadStatus] = useState('');
   const [jobEvents, setJobEvents] = useState<JobEvent[]>([]);
   const [file, setFile] = useState<File | null>(null);
@@ -76,15 +77,19 @@ export default function AdminPage() {
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const fetchStories = () => {
-    setLoading(true);
+  const loadStories = () => {
     fetch(`${API_BASE}/api/admin/stories`)
       .then(res => { if (!res.ok) throw new Error('Failed'); return res.json(); })
       .then((data: AdminStory[]) => { setStories(data); setLoading(false); })
       .catch(() => setLoading(false));
   };
 
-  useEffect(fetchStories, []);
+  const reloadStories = () => {
+    setLoading(true);
+    loadStories();
+  };
+
+  useEffect(loadStories, []);
 
   useEffect(() => {
     apiGet<UsageSummary>('/api/admin/usage').then(setUsage).catch(() => setUsage(null));
@@ -113,9 +118,9 @@ export default function AdminPage() {
   };
 
   // Poll a job until it reaches a terminal state, streaming its stage events into the UI.
+  // The caller locks the form (`uploading`) before polling starts.
   const pollJob = (jobId: string) => {
     if (pollRef.current) clearInterval(pollRef.current);
-    setUploading(true);
     let attempts = 0;
     const MAX_ATTEMPTS = 150; // ~5 min at 2s — bounds polling if a job wedges (e.g. worker crash)
     const stop = () => {
@@ -132,7 +137,7 @@ export default function AdminPage() {
         if (isTerminal(job.status)) {
           stop();
           localStorage.removeItem(JOB_STORAGE_KEY);
-          if (job.status === 'completed') { setFile(null); setSelectedSeries(''); fetchStories(); }
+          if (job.status === 'completed') { setFile(null); setSelectedSeries(''); reloadStories(); }
         } else if (attempts >= MAX_ATTEMPTS) {
           stop();
           setUploadStatus('Still processing — stopped polling. Reload the page to resume tracking.');

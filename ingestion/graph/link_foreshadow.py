@@ -18,7 +18,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -27,14 +26,17 @@ from typing import Any, Dict, List, Optional
 
 import psycopg2
 from google import genai
-from google.genai import types as genai_types
 from dotenv import load_dotenv
 
 try:
     from . import prompts, writer, guard
+    from ..gemini import generate_json
+    from ..jsonl import emit_result
 except ImportError:  # pragma: no cover
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from graph import prompts, writer, guard  # type: ignore
+    from gemini import generate_json  # type: ignore
+    from jsonl import emit_result  # type: ignore
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", stream=sys.stderr)
@@ -58,18 +60,6 @@ def get_db_connection():
     return psycopg2.connect(host=DB_HOST, port=DB_PORT, dbname=DB_NAME, user=DB_USER, password=DB_PASSWORD)
 
 
-def _parse_json(text: str) -> Optional[dict]:
-    t = (text or "").strip()
-    if t.startswith("```"):
-        t = t.split("\n", 1)[1] if "\n" in t else t[3:]
-        if t.endswith("```"):
-            t = t[:-3]
-    try:
-        return json.loads(t.strip())
-    except (json.JSONDecodeError, ValueError):
-        return None
-
-
 def format_beats(beats: List[Dict[str, Any]]) -> str:
     return "\n".join(
         f"ch{b['chapter_order']}: {b['thread']} — {b['beat_kind']} — {b['description']}"
@@ -77,40 +67,32 @@ def format_beats(beats: List[Dict[str, Any]]) -> str:
     )
 
 
-def generate_links(client: genai.Client, beats: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def generate_links(client: genai.Client, beats: List[Dict[str, Any]],
+                   story_id: Optional[str] = None) -> List[Dict[str, Any]]:
     prompt = prompts.build_foreshadow_prompt(format_beats(beats))
-    response = client.models.generate_content(
-        model=prompts.GRAPH_MODEL,
-        contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-        config=genai_types.GenerateContentConfig(
-            system_instruction=prompts.FORESHADOW_SYSTEM,
-            response_mime_type="application/json",
-        ),
+    data = generate_json(
+        client, prompts.GRAPH_MODEL, prompt, tier="main", story_id=story_id, context="graph-link",
+        system_instruction=prompts.FORESHADOW_SYSTEM,
     )
-    data = _parse_json(response.text or "")
     if not data or not isinstance(data.get("links"), list):
         return []
     return data["links"]
 
 
-def generate_hint(client: genai.Client, setup_summary: str) -> Optional[str]:
+def generate_hint(client: genai.Client, setup_summary: str, story_id: Optional[str] = None) -> Optional[str]:
     """Generate an emphasis hint from the SETUP ONLY. The payoff is never in this prompt."""
     prompt = prompts.build_hint_prompt(setup_summary)
-    response = client.models.generate_content(
-        model=prompts.GRAPH_MODEL,
-        contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-        config=genai_types.GenerateContentConfig(
-            system_instruction=prompts.HINT_SYSTEM,
-            response_mime_type="application/json",
-        ),
+    data = generate_json(
+        client, prompts.GRAPH_MODEL, prompt, tier="main", story_id=story_id, context="graph-link",
+        system_instruction=prompts.HINT_SYSTEM,
     )
-    data = _parse_json(response.text or "")
     if data and isinstance(data.get("hint"), str) and data["hint"].strip():
         return data["hint"].strip()
     return None
 
 
-def build_link(client: genai.Client, raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def build_link(client: genai.Client, raw: Dict[str, Any],
+               story_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Validate a raw link, generate + guard its hint. Returns a row dict or None if invalid."""
     try:
         setup_ch = int(raw["setup_chapter"])
@@ -128,17 +110,17 @@ def build_link(client: genai.Client, raw: Dict[str, Any]) -> Optional[Dict[str, 
         significance = "notable"
 
     # Generate the hint from setup only, then guard it against the payoff.
-    hint = generate_hint(client, setup_summary)
+    hint = generate_hint(client, setup_summary, story_id)
     guard_status = "clean"
     if not hint:
         hint, guard_status = GENERIC_HINT, "blocked"
     else:
-        leaked = guard.check_payoff_leak(client, hint, payoff_summary)
+        leaked = guard.check_payoff_leak(client, hint, payoff_summary, story_id)
         if leaked:
             # One regeneration attempt.
             time.sleep(CALL_DELAY)
-            retry = generate_hint(client, setup_summary)
-            if retry and not guard.check_payoff_leak(client, retry, payoff_summary):
+            retry = generate_hint(client, setup_summary, story_id)
+            if retry and not guard.check_payoff_leak(client, retry, payoff_summary, story_id):
                 hint, guard_status = retry, "flagged"
             else:
                 hint, guard_status = GENERIC_HINT, "blocked"
@@ -165,10 +147,9 @@ def link_story(story_id: str, client: genai.Client, rebuild: bool = False) -> Di
             beats = writer.load_thread_beats(cur, story_id)
         if len(beats) < 2:
             logging.info("Not enough thread beats to link — skipping.")
-            print("FORESHADOW_RESULT " + json.dumps({"story_id": story_id, **stats}))
             return stats
 
-        raw_links = generate_links(client, beats)
+        raw_links = generate_links(client, beats, story_id)
         stats["candidates"] = len(raw_links)
         time.sleep(CALL_DELAY)
 
@@ -180,7 +161,7 @@ def link_story(story_id: str, client: genai.Client, rebuild: bool = False) -> Di
         conn.commit()
 
         for raw in raw_links:
-            link = build_link(client, raw)
+            link = build_link(client, raw, story_id)
             time.sleep(CALL_DELAY)
             if not link:
                 continue
@@ -194,7 +175,6 @@ def link_story(story_id: str, client: genai.Client, rebuild: bool = False) -> Di
                          f"[{link['significance']}/{link['guard_status']}]: {link['emphasis_hint']}")
     finally:
         conn.close()
-    print("FORESHADOW_RESULT " + json.dumps({"story_id": story_id, **stats}))
     return stats
 
 
@@ -220,11 +200,13 @@ def main():
                 stories = cur.fetchall()
         finally:
             conn.close()
+        results = {}
         for sid, title in stories:
             logging.info(f"=== Foreshadow linking: {title} ({sid}) ===")
-            link_story(str(sid), client, args.rebuild)
+            results[str(sid)] = link_story(str(sid), client, args.rebuild)
+        emit_result(stories=results)
     else:
-        link_story(args.story_id, client, args.rebuild)
+        emit_result(story_id=args.story_id, **link_story(args.story_id, client, args.rebuild))
 
 
 if __name__ == "__main__":

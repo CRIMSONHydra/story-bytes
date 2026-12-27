@@ -3,25 +3,20 @@
  * Handles text generation and embedding generation using the @google/genai SDK.
  */
 
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, type GenerateContentResponseUsageMetadata } from '@google/genai';
 import { env } from '../config/env';
-import { MAIN_MODEL, LITE_MODEL, EMBEDDING_MODEL_ID, EMBEDDING_DIMENSIONS } from '../config/models';
+import { MAIN_MODEL, LITE_MODEL, EMBEDDING_MODEL_ID, EMBEDDING_DIMENSIONS, thinkingConfigFor } from '../config/models';
 import { recordUsage } from './usage';
+import { tokenCounts } from './tokens';
 
-/** Extract token counts from a Gemini response and record them (fire-and-forget). */
+/** Record a Gemini response's token counts (fire-and-forget). */
 const track = (
   context: string,
   model: string,
-  usageMetadata: { promptTokenCount?: number; candidatesTokenCount?: number } | undefined,
+  usageMetadata: GenerateContentResponseUsageMetadata | undefined,
   storyId?: string,
 ): void => {
-  recordUsage({
-    context,
-    model,
-    inputTokens: usageMetadata?.promptTokenCount ?? 0,
-    outputTokens: usageMetadata?.candidatesTokenCount ?? 0,
-    storyId,
-  });
+  recordUsage({ context, model, ...tokenCounts(usageMetadata), storyId });
 };
 
 // Lazily initialize the Google GenAI client. Deferring construction until first use avoids the
@@ -47,7 +42,7 @@ const genAIModels = () => {
 export const getModel = () => {
   return {
     /**
-     * Generates text content using Gemini 2.5 Flash model.
+     * Generates text content using the main model (default thinking).
      * @param prompt - The text prompt to send to the model
      * @returns Promise resolving to response object with text() method
      */
@@ -84,11 +79,13 @@ export const generateJson = async (
   options?: { model?: string; systemInstruction?: string; usageContext?: string; storyId?: string },
 ): Promise<Record<string, unknown> | null> => {
   const model = options?.model ?? LITE_MODEL;
+  const thinkingConfig = thinkingConfigFor(model);
   const response = await genAIModels().generateContent({
     model,
     contents: prompt,
     config: {
       responseMimeType: 'application/json',
+      ...(thinkingConfig ? { thinkingConfig } : {}),
       ...(options?.systemInstruction ? { systemInstruction: options.systemInstruction } : {}),
     },
   });

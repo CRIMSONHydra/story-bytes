@@ -6,7 +6,7 @@
 
 import { pool } from '../db/pool';
 import { logger } from './logger';
-import { costFor, isPriced } from './pricing';
+import { costFor, costForImage, isPriced } from './pricing';
 
 export interface UsageRecord {
   context: string;
@@ -57,11 +57,13 @@ export const getUsageSummary = async (): Promise<UsageSummary> => {
   const summary: UsageRow[] = rows.map((r) => {
     const inputTokens = Number(r.input_tokens);
     const outputTokens = Number(r.output_tokens);
-    const costUsd = costFor(r.model, inputTokens, outputTokens);
+    const calls = Number(r.calls);
+    // Image models are only recorded on success, one row per image.
+    const costUsd = costFor(r.model, inputTokens, outputTokens) + costForImage(r.model, calls);
     return {
       model: r.model,
       context: r.context,
-      calls: Number(r.calls),
+      calls,
       inputTokens,
       outputTokens,
       costUsd: Number(costUsd.toFixed(6)),

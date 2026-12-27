@@ -1,13 +1,19 @@
 """Tests for ingestion/epub/extract_epub.py."""
 
+import json
+
 import pytest
+from ebooklib import epub
 
 from ingestion.epub.extract_epub import (
     aggregate_chapter_text,
+    flatten_toc,
+    process_epub,
     infer_title_from_blocks,
     normalise_whitespace,
     resolve_href,
 )
+from ingestion.tests.helpers import PNG, make_epub, result_event, run_script
 
 
 # ---------------------------------------------------------------------------
@@ -161,3 +167,138 @@ class TestInferTitleFromBlocks:
             {"type": "text", "text": "Fallback Title"},
         ]
         assert infer_title_from_blocks(blocks) == "Fallback Title"
+
+
+# ---------------------------------------------------------------------------
+# End-to-end extraction
+# ---------------------------------------------------------------------------
+
+def _extract(tmp_path, **kwargs):
+    src = make_epub(tmp_path / "book.epub", **kwargs)
+    out = tmp_path / "out"
+    return json.loads(process_epub(src, out).read_text()), out
+
+
+def _texts(chapter):
+    return " ".join(b["text"] for b in chapter["content"] if b["type"] == "text")
+
+
+class TestSceneBreaks:
+    @pytest.mark.parametrize("marker", ["***", "---", "# # #"])
+    def test_scene_break_paragraph_does_not_recurse(self, tmp_path, marker):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", f"<p>one</p><p>{marker}</p><p>two</p>")],
+                           toc=[("One", "a.xhtml")])
+        blocks = data["chapters"][0]["content"]
+        assert [b["text"] for b in blocks] == ["one", "***", "two"]
+
+
+class TestChapterBoundaries:
+    def test_no_toc_gives_one_chapter_per_spine_document(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", "<p>A</p>"), ("b.xhtml", "<p>B</p>"),
+                                           ("blank.xhtml", ""), ("c.xhtml", "<p>C</p>")])
+        assert [_texts(c) for c in data["chapters"]] == ["A", "B", "C"]
+        assert [c["order"] for c in data["chapters"]] == [0, 1, 2]
+        assert data["chapter_breaks_detected"] is True
+
+    def test_no_toc_single_document(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", "<p>A</p>")])
+        assert len(data["chapters"]) == 1
+        assert data["chapter_breaks_detected"] is False
+
+    def test_spine_content_before_first_toc_entry_is_kept(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("pre.xhtml", "<p>before</p>"), ("a.xhtml", "<p>A</p>"),
+                                           ("b.xhtml", "<p>B</p>")],
+                           toc=[("One", "a.xhtml"), ("Two", "b.xhtml")])
+        assert [c["title"] for c in data["chapters"]] == ["One", "Two"]
+        assert _texts(data["chapters"][0]) == "before A"
+
+    def test_several_anchors_into_one_file_split_at_the_anchors(self, tmp_path):
+        body = ('<p>intro</p><h1 id="c1">H1</h1><p>first</p>'
+                '<h1><a id="c2"/>H2</h1><p>second</p>')
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", body)],
+                           toc=[("One", "a.xhtml#c1"), ("Two", "a.xhtml#c2")])
+        assert [c["title"] for c in data["chapters"]] == ["One", "Two"]
+        assert _texts(data["chapters"][0]) == "intro H1\n\nfirst"
+        assert _texts(data["chapters"][1]) == "H2\n\nsecond"
+        assert data["chapter_breaks_detected"] is True
+        # The file's raw HTML holds chapter two, so chapter one must not carry it.
+        assert data["chapters"][0]["raw_html"] == []
+        assert len(data["chapters"][1]["raw_html"]) == 1
+
+    def test_missing_anchor_is_attributed_to_the_later_chapter(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", '<p id="c1">first</p><p>second</p>')],
+                           toc=[("One", "a.xhtml#c1"), ("Two", "a.xhtml#gone")])
+        assert [c["title"] for c in data["chapters"]] == ["Two"]
+
+    def test_nested_section_link_starts_its_own_chapter(self):
+        links = flatten_toc([(epub.Section("Part 2", "p.xhtml"), [epub.Link("c.xhtml", "Ch", "c")])])
+        assert [link.href for link in links] == ["p.xhtml", "c.xhtml"]
+
+    def test_front_matter_flag(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", "<p>x</p>"), ("b.xhtml", "<p>y</p>")],
+                           toc=[("Table of Contents", "a.xhtml"), ("The Discovery", "b.xhtml")])
+        assert [c["is_front_matter"] for c in data["chapters"]] == [True, False]
+
+
+class TestVolumeHint:
+    def test_from_calibre_series_index(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", "<p>A</p>")], title="Book Vol. 9",
+                           extra_meta='<meta name="calibre:series_index" content="3.0"/>')
+        assert data["volume_number_hint"] == 3
+
+    def test_from_title(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", "<p>A</p>")], title="Saga - Volume 04")
+        assert data["volume_number_hint"] == 4
+
+    def test_absent(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", "<p>A</p>")], title="Facebook 3 Evol 2")
+        assert data["volume_number_hint"] is None
+
+
+class TestImages:
+    def test_images_are_written_and_src_is_relative(self, tmp_path):
+        data, out = _extract(tmp_path, docs=[("Text/a.xhtml", '<p>A</p><img src="../Images/p.png"/>')],
+                             images={"Images/p.png": PNG})
+        image = [b for b in data["chapters"][0]["content"] if b["type"] == "image"][0]
+        assert image["src"].startswith("book_images/") and image["src"].endswith(".png")
+        assert (out / image["src"]).read_bytes() == PNG
+        assert image["archive_path"] == "Images/p.png"
+
+    def test_missing_image_has_null_src(self, tmp_path):
+        data, _ = _extract(tmp_path, docs=[("a.xhtml", '<p>A</p><img src="nope.png"/>')])
+        image = data["chapters"][0]["content"][-1]
+        assert image["src"] is None and image["archive_path"] == "nope.png"
+
+
+class TestCli:
+    def test_success_emits_result_line(self, tmp_path):
+        src = make_epub(tmp_path / "book.epub", docs=[("a.xhtml", "<p>A</p>")])
+        proc = run_script("epub/extract_epub.py", src, "-o", tmp_path / "out")
+        assert proc.returncode == 0, proc.stderr
+        event = result_event(proc)
+        assert event["chapters"] == 1
+        assert event["chapter_breaks_detected"] is False
+        assert event["output"].endswith("book.json")
+
+    def test_corrupted_epub_exits_non_zero(self, tmp_path):
+        bad = tmp_path / "bad.epub"
+        bad.write_bytes(b"not a zip")
+        proc = run_script("epub/extract_epub.py", bad, "-o", tmp_path / "out")
+        assert proc.returncode == 1
+        assert '"result"' not in proc.stdout
+
+    def test_one_bad_file_in_a_directory_fails_the_run(self, tmp_path):
+        make_epub(tmp_path / "a.epub", docs=[("a.xhtml", "<p>A</p>")])
+        (tmp_path / "b.epub").write_bytes(b"junk")
+        proc = run_script("epub/extract_epub.py", tmp_path, "-o", tmp_path / "out")
+        assert proc.returncode == 1
+        assert (tmp_path / "out" / "a.json").exists()
+
+    def test_empty_directory_exits_non_zero(self, tmp_path):
+        proc = run_script("epub/extract_epub.py", tmp_path, "-o", tmp_path / "out")
+        assert proc.returncode == 1
+
+    def test_epub_without_content_exits_non_zero(self, tmp_path):
+        src = make_epub(tmp_path / "book.epub", docs=[("a.xhtml", "")])
+        proc = run_script("epub/extract_epub.py", src, "-o", tmp_path / "out")
+        assert proc.returncode == 1

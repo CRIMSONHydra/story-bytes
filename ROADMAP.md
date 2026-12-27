@@ -388,6 +388,11 @@ Deferred within the plan (noted, non-blocking): `chapter_micro_summaries` retrie
 comic reference images (M17), live internet-fetch for theories (M19, ToS-gated — paste covers it), seed-dump `SEED_DEMO`
 reconciliation (§7, human decision).
 
+- ✅ (2026-12-26) Models pinned to `gemini-3.8-flash` / `gemini-3.5-flash-lite` / `gemini-nano-banana-3`;
+  `@google/genai` and `google-genai` on 3.x.
+
+---
+
 ## Phase Dependencies
 
 ```
