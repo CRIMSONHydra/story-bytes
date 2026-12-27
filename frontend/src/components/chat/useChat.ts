@@ -5,6 +5,9 @@ import type { SeriesVolume } from '../../api/types';
 import type { Boundary, ChatMode, ChatReply, Message } from './types';
 
 const HISTORY_TURNS = 10;
+// The server's caps (controllers/chat.ts): a longer answer is cut when sent back as history.
+export const MAX_QUERY_CHARS = 4000;
+const MAX_HISTORY_CHARS = 8000;
 
 export const GREETING: Message = {
   role: 'ai',
@@ -33,7 +36,7 @@ const toHistory = (messages: Message[], limit: Boundary, volumes: SeriesVolume[]
   // A turn from beyond the limit now chosen is not sent on: it may tell of what is now unread.
   .filter((m) => !m.local && (!m.at || within(m.at, limit, volumes)))
   .slice(-HISTORY_TURNS)
-  .map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content }));
+  .map((m) => ({ role: m.role === 'ai' ? 'assistant' : 'user', content: m.content.slice(0, MAX_HISTORY_CHARS) }));
 
 export function useChat(shared?: Conversation, volumes: SeriesVolume[] = []) {
   const [ownMessages, setOwnMessages] = useState<Message[]>([GREETING]);

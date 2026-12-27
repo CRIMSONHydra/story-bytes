@@ -156,7 +156,7 @@ export default function GraphPage() {
   // An emptied canvas is kept too, so the next graph is drawn on it.
   const hasCanvas = !!shown && (shown !== graph || hasEntities);
   // Back to where the reader is, not to a boundary they peeked at.
-  const readingAt = current !== null && current >= 0 ? current : displayChapter;
+  const readingAt = current !== null && current >= 0 ? current : 0;
 
   const legendTypes = shown
     ? Array.from(new Set(shown.entities.map(e => e.entityType.toLowerCase())))
@@ -221,6 +221,7 @@ export default function GraphPage() {
         <button
           type="button"
           className={`graph-threads-toggle ${showThreads ? 'active' : ''}`}
+          aria-pressed={showThreads}
           onClick={() => setShowThreads(v => !v)}
         >
           {showThreads ? 'Hide threads' : 'Show threads'}

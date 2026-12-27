@@ -198,11 +198,13 @@ const formatGraphContext = (entities: GraphEntity[], edges: NamedEdge[]): string
     const aka = e.aliases.length > 0 ? ` (aka ${e.aliases.join(', ')})` : '';
     const state = e.latestState ? ` — ${e.latestState}` : '';
     const rels = edges
-      .filter((r) => r.sourceName === e.name || r.targetName === e.name)
+      // By id: two characters can share a display name.
+      .filter((r) => r.sourceId === e.entityId || r.targetId === e.entityId)
       .slice(0, 6)
       .map((r) => {
-        const other = r.sourceName === e.name ? r.targetName : r.sourceName;
-        const dir = r.sourceName === e.name ? `${r.relType} -> ${other}` : `${other} ${r.relType} ->`;
+        const outgoing = r.sourceId === e.entityId;
+        const other = outgoing ? r.targetName : r.sourceName;
+        const dir = outgoing ? `${r.relType} -> ${other}` : `${other} ${r.relType} ->`;
         const since = chapterRef(r.sinceChapter, r.sinceVolume);
         const until = r.untilChapter !== null
           ? ` (${since}–${chapterRef(r.untilChapter, r.untilVolume)})`
@@ -333,11 +335,12 @@ export const answerQuery = async (
       .slice(0, 8)
       .map((f) => f.item);
 
-    // Step 3: Image retrieval — from asset embeddings + from matched chapters
-    const matchedChapterOrders = [...new Set(mergedBlocks.map(b => b.chapter_order))];
+    // Step 3: Image retrieval — from asset embeddings + from matched chapters. Chapter numbers
+    // restart in each volume, so a chapter is named with the volume it was matched in.
+    const matchedChapters = mergedBlocks.map(b => ({ storyId: b.story_id, chapterOrder: b.chapter_order }));
     const [relevantImages, chapterImages] = await Promise.all([
       findRelevantImages(embedding, scope),
-      getImagesFromChapters(matchedChapterOrders, storyId, boundary),
+      getImagesFromChapters(matchedChapters, scope),
     ]);
 
     let externalContext = '';

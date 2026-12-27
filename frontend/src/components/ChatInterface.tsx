@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { ChatMessages } from './chat/ChatMessages';
 import { SpoilerSelector } from './chat/SpoilerSelector';
 import type { Boundary, ChatMode } from './chat/types';
-import { useChat, type Conversation } from './chat/useChat';
+import { MAX_QUERY_CHARS, useChat, type Conversation } from './chat/useChat';
 import { TheorySubmit } from './TheorySubmit';
 import { useSeriesVolumes } from '../hooks/useSeriesVolumes';
 
@@ -63,6 +63,7 @@ export default function ChatInterface({
               key={m.mode}
               type="button"
               className={`mode-btn ${mode === m.mode ? 'active' : ''}`}
+              aria-pressed={mode === m.mode}
               onClick={() => setMode(m.mode)}
               title={m.title}
             >
@@ -91,6 +92,7 @@ export default function ChatInterface({
         <input
           type="text"
           aria-label="Your question"
+          maxLength={MAX_QUERY_CHARS}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder={MODES.find((m) => m.mode === mode)?.placeholder}

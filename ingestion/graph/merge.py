@@ -63,7 +63,8 @@ class EntityIndex:
     def __init__(self) -> None:
         self._canonical: Dict[str, str] = {}  # normalized canonical -> canonical display
         self._names: Dict[str, Set[str]] = {}  # normalized full name/alias -> canonicals
-        self._tokens: Dict[str, Set[str]] = {}  # given name / surname -> canonicals
+        self._tokens: Dict[str, Set[str]] = {}  # given name -> canonicals
+        self._surnames: Dict[str, Set[str]] = {}  # surname -> canonicals; only ever makes a token ambiguous
 
     def add(self, canonical_name: str, aliases: Iterable[str] = ()) -> None:
         canon_norm = normalize_name(canonical_name)
@@ -74,8 +75,10 @@ class EntityIndex:
             if not variants:
                 continue
             self._names.setdefault(variants[0], set()).add(canonical_name)
-            for token in variants[1:] or variants:
-                self._tokens.setdefault(token, set()).add(canonical_name)
+            # The given name (or a one-word name) only: a bare surname could be any of the family.
+            self._tokens.setdefault(variants[-1], set()).add(canonical_name)
+            if len(variants) > 1:
+                self._surnames.setdefault(variants[1], set()).add(canonical_name)
 
     def _full_name(self, norm: str) -> Optional[str]:
         if norm in self._canonical:
@@ -83,22 +86,27 @@ class EntityIndex:
         return _only(self._names.get(norm))
 
     def _single_token(self, token: str) -> Optional[str]:
-        return _only(self._tokens.get(token))
+        """The one entity known by this given name, unless it is also another's surname."""
+        given = self._tokens.get(token)
+        if not given or _only(given | self._surnames.get(token, set())) is None:
+            return None
+        return _only(given)
 
     def resolve(self, name: str, llm_known_entity: Optional[str] = None) -> Optional[str]:
         """Return the canonical name this mention refers to, or None if it's new.
 
         Order: (a) exact normalized match on the full name; (b) the LLM's own
-        known_entity hint (it saw the digest); (c) a single token carried by exactly one
-        entity. A multi-word mention never matches on its surname, and matches on its given
-        name only an entity known by that name alone ("Paul" -> "Paul Greyrat").
+        known_entity hint (it saw the digest); (c) a given name carried by exactly one
+        entity. A surname alone never matches, nor does a title with one name ("Mrs. Greyrat"),
+        and a multi-word mention matches on its given name only an entity known by that name
+        alone ("Paul Greyrat" -> "Paul").
         """
         for candidate in (name, llm_known_entity):
             norm = normalize_name(candidate or "")
             if not norm:
                 continue
             found = self._full_name(norm)
-            if found is None and " " not in norm:
+            if found is None and " " not in norm and not _is_titled_single(candidate):
                 found = self._single_token(norm)
             if found:
                 return found

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ApiError } from './client';
-import { errorMessage } from './errors';
+import { errorMessage, ownerErrorMessage } from './errors';
 
 describe('errorMessage', () => {
   it.each([
@@ -24,5 +24,25 @@ describe('errorMessage', () => {
   it('falls back for anything it does not know', () => {
     expect(errorMessage(new ApiError(500, 'INTERNAL', 'x'), 'fallback')).toBe('fallback');
     expect(errorMessage(new TypeError('offline'), 'fallback')).toBe('fallback');
+  });
+});
+
+describe('sign-in limits and owner actions', () => {
+  it.each([
+    ['LOGIN_RATE_LIMITED', 'Too many sign-in attempts — try again in 15 minutes.'],
+    ['SIGNUP_RATE_LIMITED', 'Too many sign-ups from this network — try again later.'],
+  ])('words %s', (code, message) => {
+    expect(errorMessage(new ApiError(429, code, code), 'fallback')).toBe(message);
+  });
+
+  it.each([
+    ['local', 'Save the admin token on the Admin page.'],
+    ['accounts', 'Sign in again.'],
+  ] as const)('gives the remedy for a 401 in %s mode', (mode, message) => {
+    expect(ownerErrorMessage(new ApiError(401, 'UNAUTHORIZED', 'x'), 'fallback', mode)).toBe(message);
+  });
+
+  it('words other failures as usual', () => {
+    expect(ownerErrorMessage(new ApiError(500, 'INTERNAL', 'x'), 'fallback', 'local')).toBe('fallback');
   });
 });

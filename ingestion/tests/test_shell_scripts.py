@@ -75,3 +75,30 @@ def test_upgrade_dry_run_writes_nothing(tmp_path):
     calls = _upgrade(tmp_path, "--dry-run", "vol")
     assert not (tmp_path / "backups").exists()
     assert "exec " not in calls and "--entrypoint mv" not in calls
+
+
+@pytest.mark.parametrize("url, extra, refused", [
+    ("http://192.168.1.20", {}, True),
+    ("http://localhost:pw@evil.example", {}, True),
+    ("http://192.168.1.20", {"ALLOW_INSECURE": "1"}, False),
+    ("https://books.example", {}, False),
+    ("http://localhost:5001", {}, False),
+    ("http://127.0.0.1", {}, False),
+])
+def test_seed_demo_keeps_the_cookie_off_plain_http(tmp_path, url, extra, refused):
+    (tmp_path / "scripts/lib").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts/seed_demo.sh", tmp_path / "scripts")
+    shutil.copy(ROOT / "scripts/lib/env_file.sh", tmp_path / "scripts/lib")
+    (tmp_path / "dataset/gutenberg-1342").mkdir(parents=True)
+    (tmp_path / "dataset/gutenberg-1342/pg1342.epub").write_bytes(b"x")
+    log = tmp_path / "curl.log"
+    fake = tmp_path / "bin/curl"
+    fake.parent.mkdir()
+    fake.write_text('#!/usr/bin/env bash\necho "$*" >> "$LOG"\ncat >/dev/null\n')
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake.parent}:{os.environ['PATH']}", "LOG": str(log),
+           "SESSION_COOKIE": "sb_session=secret", "ADMIN_TOKEN": "", **extra}
+    done = subprocess.run(["bash", str(tmp_path / "scripts/seed_demo.sh"), url], env=env,
+                          capture_output=True, text=True)
+    assert (done.returncode == 2) is refused
+    assert log.exists() is not refused

@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fail, mockApi, position } from '../test/api';
 import ChatPage from './ChatPage';
 
-const volume = (id: string, n: number) => ({
-  story_id: id, story_title: `Saga ${n}`, volume_number: n,
+const volume = (id: string, n: number, numbered = true) => ({
+  story_id: id, story_title: `Saga ${n}`, volume_number: numbered ? n : null,
   chapters: [{ chapter_order: 1, title: `V${n} One` }, { chapter_order: 2, title: `V${n} Two` }],
 });
 
@@ -43,6 +43,18 @@ describe('ChatPage', () => {
     const limit = screen.getByRole('combobox', { name: /spoiler limit/i }) as HTMLSelectElement;
     await vi.waitFor(() => expect(limit.value).toBe('v1:1'));
     expect(screen.getAllByRole('group').map((g) => g.getAttribute('label'))).toEqual(['Vol. 1', 'Vol. 2']);
+  });
+
+  it('names an unnumbered volume by its title', async () => {
+    mockApi([
+      [/progress/, () => position(1)],
+      [/series-chapters/, () => [volume('v1', 1), volume('v2', 2, false)]],
+      [/api\/stories$/, () => [{ story_id: 'v1', title: 'Saga 1', series_title: 'Saga', volume_number: 1 }]],
+    ]);
+    render(<MemoryRouter><ChatPage /></MemoryRouter>);
+    await choose();
+    await screen.findByRole('option', { name: 'V2 Two' });
+    expect(screen.getAllByRole('group').map((g) => g.getAttribute('label'))).toEqual(['Vol. 1', 'Saga 2']);
   });
 
   it('does not call a story unread when its position cannot be loaded', async () => {

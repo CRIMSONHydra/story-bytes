@@ -11,6 +11,11 @@ import './TheorySubmit.css';
 
 /** Consecutive failed status checks before giving up. */
 const MAX_POLL_ERRORS = 5;
+const POLL_INTERVAL_MS = 2000;
+/** A check that has not answered by then counts as failed, so the next one can run. */
+const CHECK_TIMEOUT_MS = 10_000;
+/** The server's minimum (controllers/theories.ts). */
+const MIN_THEORY_CHARS = 20;
 
 interface Props {
   storyId: string;
@@ -21,12 +26,12 @@ export function TheorySubmit({ storyId }: Props) {
   const [sourceUrl, setSourceUrl] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const mounted = useRef(true);
 
   const stopPolling = () => {
-    if (pollRef.current) clearInterval(pollRef.current);
+    if (pollRef.current) clearTimeout(pollRef.current);
     pollRef.current = null;
   };
 
@@ -44,7 +49,9 @@ export function TheorySubmit({ storyId }: Props) {
     stopPolling();
     let attempts = 0;
     let errors = 0;
+    let done = false;
     const finish = (message: string) => {
+      done = true;
       stopPolling();
       setBusy(false);
       setStatus(message);
@@ -52,7 +59,7 @@ export function TheorySubmit({ storyId }: Props) {
     const tick = async () => {
       attempts += 1;
       try {
-        const s = await getSubmission(submissionId);
+        const s = await getSubmission(submissionId, AbortSignal.timeout(CHECK_TIMEOUT_MS));
         if (!mounted.current) return;
         errors = 0;
         if (isTerminal(s.status)) {
@@ -71,12 +78,20 @@ export function TheorySubmit({ storyId }: Props) {
         }
       }
     };
-    void tick();
-    pollRef.current = setInterval(() => void tick(), 2000);
+    // Chained, so a slow answer never overlaps the next check.
+    const run = async () => {
+      await tick();
+      if (!done && mounted.current) pollRef.current = setTimeout(() => void run(), POLL_INTERVAL_MS);
+    };
+    void run();
   };
 
   const submit = async () => {
     if (!text.trim() || busy) return;
+    if (text.trim().length < MIN_THEORY_CHARS) {
+      setStatus(`Write at least ${MIN_THEORY_CHARS} characters so there is something to classify.`);
+      return;
+    }
     setBusy(true);
     setStatus('Classifying…');
     try {

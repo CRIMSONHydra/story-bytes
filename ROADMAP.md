@@ -34,12 +34,12 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
 | Accounts | Optional `AUTH_MODE=accounts`: login page, sessions, private libraries, per-account limits and usage |
 | Models | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-nano-banana-3`, `gemini-4-helium` (graph), `gemini-embedding-2` (1536) |
 | Operations | Docker Compose (PostgreSQL 19), migrate at boot, unprivileged backend, loopback by default, CI with drift check and image smoke test |
-| Tests | Backend 609 unit + 220 integration, frontend 189, Python 597 |
+| Tests | Backend 643 unit + 242 integration, frontend 205, Python 727 |
 
 ## Known limitations
 
 - Comic citations reach the chapter, not the cited page.
-- No quotas or billing. Needed before signup is opened to the public.
+- No quotas or billing (see "Before opening signup").
 - The old seed dump (full book text) is still in git history and in previously published Docker Hub images.
   Purging both is a maintainer step, deferred.
 - Renumbering, regrouping, reordering or deleting chapters drops cross-volume character links until
@@ -48,12 +48,25 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
   family name, is not linked to their earlier self.
 - `gemini-4-helium` has no price in usage reports; the other prices are unverified estimates.
 
+## Before opening signup
+
+Signup is off by default. Do not turn it on for the public until these are done:
+
+- [ ] Per-account quotas and billing
+- [ ] A global cap on image generation across accounts (today's cap is per account, so it grows with signups)
+
 ## Next
 
 - [ ] Comic page citations
 - [ ] Relink identities automatically after a renumber, regroup or chapter reorder/delete
-- [ ] Quotas and billing
 - [ ] Purge the seed dump from git history and Docker Hub (maintainer step)
+- [ ] Local library: rebuild the graph of vols 3-5 and vol 2 chapters 13-14 with the evidence-checked
+  extractor (about $27 at about $0.67 per chapter; the Google project's monthly spend cap stopped the
+  2026-12-27 run). The new empty-reply warning in the extraction log says whether 13-14 were blocked.
+- [ ] Rerun the vol 1 eval after the guard's proper-name rule (last measured: 0/13 leaks, helpfulness 5/8,
+  before that rule); then look at the retrieval miss on `help-green-hair`
+- [ ] Graph extraction keeps generic nouns as entity names ("midwife", "magical power"); filter them or
+  tighten the prompt before the next full rebuild
 - Deferred from the improvement plan: chapter micro-summaries retrieval tier and reranker, comic reference
   images for portraits, live internet fetching of theories (terms of service; pasting covers it)
 - Ideas not scheduled: annotations in the reader and in retrieval

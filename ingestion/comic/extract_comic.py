@@ -34,13 +34,16 @@ Output JSON structure (matches EPUB extraction):
 """
 
 import argparse
+import io
 import logging
 import posixpath
 import re
 import sys
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, List, Optional, Tuple
+
+from PIL import Image
 
 try:  # dual import: package (pytest / -m) vs standalone CLI
     from ingestion.extractor_common import ImageWriter, run_extraction, volume_hint, write_output
@@ -52,7 +55,7 @@ except ImportError:  # pragma: no cover - standalone CLI
 
 logger = logging.getLogger(__name__)
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tiff", ".webp"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 
 
 def natural_sort_key(name: str) -> List:
@@ -184,13 +187,18 @@ def build_chapter_data(
     source_names: List[str] = []
     ocr_texts: List[str] = []
 
+    skipped = 0
     for page_name, page_data in chapter_pages:
+        viewable = _viewable(page_data, page_name)
+        if viewable is None:
+            skipped += 1
+            continue
         source_names.append(page_name)
-
+        stored_data, stored_name = viewable
         # Image block
         content_blocks.append({
             "type": "image",
-            "src": writer.write(page_data, page_name),
+            "src": writer.write(stored_data, stored_name),
             "archive_path": page_name,
             "alt": None,
         })
@@ -214,7 +222,23 @@ def build_chapter_data(
         "content": content_blocks,
         "text": aggregated_text,
         "raw_html": [],
+        "skipped_pages": skipped,
     }
+
+
+def _viewable(data: bytes, name: str) -> Optional[Tuple[bytes, str]]:
+    """TIFF pages become PNG: browsers cannot show TIFF, and the image store does not take it.
+    None for a TIFF that cannot be read."""
+    if PurePosixPath(name).suffix.lower() not in (".tif", ".tiff"):
+        return data, name
+    png = io.BytesIO()
+    try:
+        with Image.open(io.BytesIO(data)) as page:
+            page.convert("RGB").save(png, format="PNG")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+        logger.warning("Skipping unreadable page %s: %s", name, error)
+        return None
+    return png.getvalue(), str(PurePosixPath(name).with_suffix(".png"))
 
 
 def _run_ocr(image_data: bytes, lang: str = "eng", manga: bool = False) -> Optional[str]:
@@ -274,24 +298,29 @@ def process_comic(
     writer = ImageWriter(output_dir, archive_path.stem)
     logger.info("Organized into %d chapter(s)", len(groups))
 
-    chapters = []
-    for i, (title, chapter_pages) in enumerate(groups):
+    chapters, skipped = [], 0
+    for title, chapter_pages in groups:
         chapter = build_chapter_data(
             chapter_pages,
-            chapter_order=i,
+            chapter_order=len(chapters),
             writer=writer,
             title=title,
             ocr_lang=ocr_lang,
             enable_ocr=enable_ocr,
             manga_ocr=manga_ocr,
         )
+        skipped += chapter.pop("skipped_pages")
+        if not chapter["content"]:  # every page unreadable: not a chapter, nor a boundary
+            continue
         chapters.append(chapter)
         logger.info(
             "  Chapter %d: %d pages, %d content blocks",
-            i + 1,
+            len(chapters),
             len(chapter_pages),
             len(chapter["content"]),
         )
+    if chapter_breaks is None:
+        breaks_detected = len(chapters) > 1
 
     data = {
         "title": archive_path.stem,
@@ -301,6 +330,7 @@ def process_comic(
         "content_type": content_type,
         "chapter_breaks_detected": breaks_detected,
         "volume_number_hint": volume_hint(archive_path.stem),
+        "skipped_pages": skipped,
         "chapters": chapters,
     }
 

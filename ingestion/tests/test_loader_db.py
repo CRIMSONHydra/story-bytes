@@ -334,8 +334,10 @@ class TestAppendToStory:
         load(pg, self._extra(tmp_path), tmp_path, "--append-to-story", story)
         longer = book.rewrite(book.data["chapters"] + [chapter(3, text("From the file."))])
         with pytest.raises(LoadError, match="appended"):
-            load(pg, longer, tmp_path)
+            load(pg, longer, tmp_path, "--series-title", "Elsewhere")
         assert chapters_of(pg, story)[-1] == (3, "New")
+        # A refused load changes nothing about the story itself either.
+        assert value(pg, "SELECT COUNT(*) FROM stories WHERE series_title = 'Elsewhere'") == 0
         load(pg, longer, tmp_path, "--mode", "replace")
         assert chapters_of(pg, story)[-1] == (3, "Chapter 3")
 

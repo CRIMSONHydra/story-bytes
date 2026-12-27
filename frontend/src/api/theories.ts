@@ -15,8 +15,8 @@ export interface TheorySubmission {
 export const submitTheory = (storyId: string, text: string, sourceUrl?: string): Promise<{ submissionId: string; status: string }> =>
   apiPost(`/api/stories/${storyId}/theories`, sourceUrl ? { text, sourceUrl } : { text });
 
-export const getSubmission = (submissionId: string): Promise<TheorySubmission> =>
-  apiGet(`/api/theories/${submissionId}`);
+export const getSubmission = (submissionId: string, signal?: AbortSignal): Promise<TheorySubmission> =>
+  apiGet(`/api/theories/${submissionId}`, signal);
 
 export const isTerminal = (status: TheorySubmission['status']): boolean =>
   status === 'completed' || status === 'failed';

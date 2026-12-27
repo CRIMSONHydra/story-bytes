@@ -68,6 +68,19 @@ class TestHeadingRules:
         text = "intro\n\nPartly cloudy\n\nChapters passed\n\nbody"
         assert len(split_chapters(text)) == 1
 
+    @pytest.mark.parametrize("line", [
+        "Part of me wanted to stay.", "part two of the plan", "Part did not end there.",
+        "chapter 3 of my life", "Chapter and verse",
+    ])
+    def test_wrapped_prose_is_not_a_heading(self, line):
+        assert [t for t, _ in split_chapters(f"intro\n\n{line}\n\nbody")] == [""]
+
+    def test_number_words_past_twenty_split_chapters(self):
+        headings = ["Chapter Twenty-Nine", "Chapter Thirty", "Chapter Forty-Two", "Chapter Forty Three",
+                    "Chapter One Hundred", "Chapter One Hundred and Five", "Part Ninety-nine"]
+        text = "intro\n\n" + "\n\n".join(f"{h}\n\nbody" for h in headings)
+        assert [t for t, _ in split_chapters(text)] == ["", *headings]
+
     def test_front_matter_flag(self):
         chapters = build_chapters("# Copyright\n\nAll rights reserved\n\n# The Discovery\n\nbody", "B", False)
         assert [c["is_front_matter"] for c in chapters] == [True, False]

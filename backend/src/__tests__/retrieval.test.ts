@@ -177,7 +177,7 @@ describe('retrieval queries', () => {
   it('keyword and chapter-image queries throw instead of returning []', async () => {
     vi.mocked(pool.query).mockRejectedValue(new Error('db down') as never);
     await expect(findBlocksByKeyword('Aria', 's', 1)).rejects.toThrow('db down');
-    await expect(getImagesFromChapters([1], 's', 1)).rejects.toThrow('db down');
+    await expect(getImagesFromChapters([{ storyId: 's', chapterOrder: 1 }], { storyId: 's', priorVolumeIds: [], maxChapterOrder: 1 })).rejects.toThrow('db down');
   });
 
   it('keyword search does not query for an empty tsquery', async () => {

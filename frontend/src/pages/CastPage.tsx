@@ -7,13 +7,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import Lightbox from '../components/Lightbox';
-import { errorMessage } from '../api/errors';
+import { ownerErrorMessage } from '../api/errors';
+import { useAuth } from '../hooks/useAuth';
 import { useProgress } from '../hooks/useProgress';
 import { listCast, generateEntityImage, generatedImageUrl, type CastMember } from '../api/cast';
 import './CastPage.css';
 
 export default function CastPage() {
   const { storyId } = useParams<{ storyId: string }>();
+  const { authMode } = useAuth();
   const { furthest, loading, error: progressError } = useProgress(storyId);
   // null until something has been read: there is no boundary then, and nothing to ask for.
   const boundary = furthest !== null && furthest >= 0 ? furthest : null;
@@ -37,9 +39,9 @@ export default function CastPage() {
     listCast(storyId, boundary)
       .then((d) => { if (shown.current === asked) setAnswer({ scope: asked, cast: d.cast }); })
       .catch((err: unknown) => {
-        if (shown.current === asked) setFailure({ scope: asked, message: errorMessage(err, 'Failed to load cast') });
+        if (shown.current === asked) setFailure({ scope: asked, message: ownerErrorMessage(err, 'Failed to load cast', authMode) });
       });
-  }, [storyId, boundary]);
+  }, [storyId, boundary, authMode]);
 
   useEffect(refresh, [refresh]);
 
@@ -51,7 +53,7 @@ export default function CastPage() {
       if (res.status === 'ready') refresh();
       else setBusy((b) => ({ ...b, [m.entityId]: res.reason ?? res.status }));
     } catch (err) {
-      setBusy((b) => ({ ...b, [m.entityId]: errorMessage(err, 'Failed') }));
+      setBusy((b) => ({ ...b, [m.entityId]: ownerErrorMessage(err, 'Failed', authMode) }));
     }
   };
 

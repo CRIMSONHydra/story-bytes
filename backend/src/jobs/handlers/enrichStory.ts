@@ -34,7 +34,14 @@ export const runEnrichPipeline = async (
   try {
     if (!(await setIngestStatus(jobId, 'active'))) return;
     await ev('progress', 'Enriching images with story context');
-    await enrich(data.storyId);
+    // A failure here is reported after the siblings have had their turn.
+    let ownFailure: unknown;
+    try {
+      await enrich(data.storyId);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      ownFailure = error;
+    }
 
     // Re-enrich the whole series so cross-volume character references resolve.
     const seriesTitle = await getSeriesTitleForStory(data.storyId);
@@ -51,6 +58,7 @@ export const runEnrichPipeline = async (
         }
       }
     }
+    if (ownFailure !== undefined) throw ownFailure;
     if (!(await setIngestStatus(jobId, 'completed'))) return; // cancelled meanwhile
     await ev('progress', 'Enrichment complete');
   } catch (error) {

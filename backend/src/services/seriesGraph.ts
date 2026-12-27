@@ -43,6 +43,14 @@ export const storyHasGraph = async (scope: GraphScope): Promise<boolean> => {
   return (result.rowCount ?? 0) > 0;
 };
 
+/** The volume an entity's row belongs to, or null if there is no such entity. */
+export const getEntityStoryId = async (entityId: string): Promise<string | null> => {
+  const result = await pool.query<{ story_id: string }>(
+    'SELECT story_id FROM kg_entities WHERE entity_id = $1', [entityId],
+  );
+  return result.rows[0]?.story_id ?? null;
+};
+
 /** Full spoiler-safe graph slice for the browsable graph page. */
 export const getSeriesGraph = async (scope: GraphScope, types?: string[]): Promise<GraphData> => {
   const { nodes, edges } = await loadSeriesView(scope);
@@ -189,6 +197,8 @@ export const getMainCast = async (scope: GraphScope, limit = 6) => {
 };
 
 export interface NamedEdge {
+  sourceId: string;
+  targetId: string;
   sourceName: string;
   targetName: string;
   relType: string;
@@ -201,7 +211,7 @@ export interface NamedEdge {
 
 /**
  * GraphRAG context: the characters the query names (whole words, visible names and aliases only) and
- * their directly visible relationships, with neighbour names resolved.
+ * their directly visible relationships, newest first, with neighbour names resolved.
  */
 export const linkGraph = async (
   query: string,
@@ -223,9 +233,11 @@ export const linkGraph = async (
     entities: linked.map(toEntity),
     edges: edges
       .filter((e) => ids.has(e.sourceId) || ids.has(e.targetId))
+      // The view lists them in reading order; the limit should cut the oldest.
+      .reverse()
       .slice(0, edgeLimit)
-      .map(({ sourceId, targetId, relId: _relId, ...edge }) => ({
-        ...edge, sourceName: names.get(sourceId) ?? '', targetName: names.get(targetId) ?? '',
+      .map(({ relId: _relId, ...edge }) => ({
+        ...edge, sourceName: names.get(edge.sourceId) ?? '', targetName: names.get(edge.targetId) ?? '',
       })),
   };
 };

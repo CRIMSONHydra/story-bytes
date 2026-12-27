@@ -12,6 +12,7 @@
 import { pool } from '../db/pool';
 import { generateJson } from './llm';
 import { logger } from './logger';
+import { escapeRegex, namesFoundInReadText } from './readText';
 import { listSeriesVolumes, priorVolumesOf } from './spoilerScope';
 
 export const GUARD_SYSTEM =
@@ -53,8 +54,6 @@ export const checkPayoffLeak = async (
 
 /** Shorter names ("Zed", "Roa") collide with ordinary words too often to block on. */
 const MIN_PROPER_NAME_LENGTH = 4;
-/** All-lowercase names have no proper-noun form to tell them from prose, so they must be longer. */
-const MIN_PLAIN_NAME_LENGTH = 5;
 
 interface EntityNameRow {
   entity_id: string;
@@ -130,21 +129,64 @@ const seriesIdentities = (rows: EntityNameRow[]): ((id: string) => string) => {
 /** Is `name` a run of whole words within `full` ("Paul" in "Paul Greyrat")? */
 const partOf = (name: string, full: string): boolean => ` ${full} `.includes(` ${name} `);
 
-/** Whole-word match. A capitalised name matches only as written ("Hope" is not "I hope so"). */
+/**
+ * Whole-word match of a proper name (one with an uppercase letter), only as written ("Hope" is not
+ * "I hope so"). All-lowercase names ("narrator", "demon race") are descriptors or extraction noise,
+ * not reveals a lexical check can catch, so they never match.
+ */
 const mentions = (text: string, name: string): boolean => {
-  const proper = /\p{Lu}/u.test(name);
-  if (name.length < (proper ? MIN_PROPER_NAME_LENGTH : MIN_PLAIN_NAME_LENGTH)) return false;
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, proper ? 'u' : 'iu').test(text);
+  if (!/\p{Lu}/u.test(name) || name.length < MIN_PROPER_NAME_LENGTH) return false;
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(name)}(?![\\p{L}\\p{N}_])`, 'u').test(text);
+};
+
+interface Candidate {
+  entityId: string;
+  name: string;
+}
+
+/**
+ * Names in `answer` that the graph says the reader has not met: any name of an entity with neither its
+ * canonical name nor an alias visible at `boundary` (including every entity of a later or unnumbered
+ * volume), or a later name of a visible entity (the masked man's real name). A name that some visible
+ * entity also uses is excluded (entities are stored per volume, so a returning character has a row
+ * in each), and so is a shorter form of a visible name of the same series identity.
+ */
+const unmetMentions = (
+  answer: string,
+  rows: EntityNameRow[],
+  storyId: string,
+  priorVolumeIds: ReadonlySet<string>,
+  boundary: number,
+): Candidate[] => {
+  const entities = [...groupEntityNames(rows, storyId, priorVolumeIds, boundary)];
+  const known = new Set(entities.flatMap(([, names]) => names.visible.map(normalize)));
+  const identity = seriesIdentities(rows);
+  /** Per series identity: how many rows it has and the names the reader met it under. */
+  const series = new Map<string, { rows: number; met: string[] }>();
+  for (const [entityId, names] of entities) {
+    const key = identity(entityId);
+    const group = series.get(key) ?? { rows: 0, met: [] };
+    group.rows += 1;
+    group.met.push(...names.visible.map(normalize));
+    series.set(key, group);
+  }
+  return entities.flatMap(([entityId, names]) => {
+    const unmet = names.visible.length > 0 ? names.future : names.all;
+    const group = series.get(identity(entityId));
+    const isKnown = (n: string): boolean =>
+      known.has(n) || (!!group && group.rows > 1 && group.met.some((full) => partOf(n, full)));
+    return unmet
+      .filter((n) => !isKnown(normalize(n)) && mentions(answer, n))
+      .map((name) => ({ entityId, name }));
+  });
 };
 
 /**
- * True if `answer` names something the reader has not met: any name of an entity with neither its
- * canonical name nor an alias visible at `boundary` (including every entity of a later or unnumbered
- * volume), or a later name of a visible entity (the masked man's real name). A name that some visible
- * entity also uses is not a leak (entities are stored per volume, so a returning character has a row
- * in each), and nor is a shorter form of a visible name of the same series identity. Errors count as
- * a leak.
+ * True if `answer` introduces a name the reader has not read. Only proper names (containing an
+ * uppercase letter) are checked: one the graph marks as unmet (see
+ * `unmetMentions`) that also occurs nowhere in the text read so far (every chapter of the prior
+ * volumes and this one up to `boundary`, front matter excluded). A name already on the page is no
+ * leak, whichever entity the graph gives it to. Errors count as a leak.
  */
 export const checkFutureEntityMentions = async (
   answer: string,
@@ -153,7 +195,7 @@ export const checkFutureEntityMentions = async (
 ): Promise<boolean> => {
   try {
     const volumes = await listSeriesVolumes(storyId);
-    const priorVolumeIds = new Set(priorVolumesOf(volumes, storyId).map((v) => v.storyId));
+    const priorVolumeIds = priorVolumesOf(volumes, storyId).map((v) => v.storyId);
     const otherVolumeIds = volumes.map((v) => v.storyId).filter((id) => id !== storyId);
     const { rows } = await pool.query<EntityNameRow>(
       `SELECT e.entity_id, e.story_id, e.canonical_name, e.first_chapter_order, e.series_root_id,
@@ -166,30 +208,19 @@ export const checkFutureEntityMentions = async (
        WHERE e.story_id = ANY($1::uuid[])`,
       [[storyId, ...otherVolumeIds]],
     );
-    const entities = [...groupEntityNames(rows, storyId, priorVolumeIds, boundary)];
-    const known = new Set(entities.flatMap(([, names]) => names.visible.map(normalize)));
-    const identity = seriesIdentities(rows);
-    /** Per series identity: how many rows it has and the names the reader met it under. */
-    const series = new Map<string, { rows: number; met: string[] }>();
-    for (const [entityId, names] of entities) {
-      const key = identity(entityId);
-      const group = series.get(key) ?? { rows: 0, met: [] };
-      group.rows += 1;
-      group.met.push(...names.visible.map(normalize));
-      series.set(key, group);
-    }
-    for (const [entityId, names] of entities) {
-      const unmet = names.visible.length > 0 ? names.future : names.all;
-      const group = series.get(identity(entityId));
-      const isKnown = (n: string): boolean =>
-        known.has(n) || (!!group && group.rows > 1 && group.met.some((full) => partOf(n, full)));
-      const leaked = unmet.some((n) => !isKnown(normalize(n)) && mentions(answer, n));
-      if (leaked) {
-        logger.warn({ entityId, storyId, boundary }, 'Answer names an entity the reader has not met');
-        return true;
-      }
-    }
-    return false;
+    const candidates = unmetMentions(answer, rows, storyId, new Set(priorVolumeIds), boundary);
+    if (candidates.length === 0) return false;
+    const read = await namesFoundInReadText(
+      [...new Set(candidates.map((c) => c.name))],
+      { storyId, priorVolumeIds, boundary },
+    );
+    const leak = candidates.find((c) => !read.has(c.name));
+    if (!leak) return false;
+    logger.warn(
+      { entityId: leak.entityId, name: leak.name, storyId, boundary },
+      'Answer names an entity the reader has not met',
+    );
+    return true;
   } catch (err) {
     logger.error({ err, storyId }, 'Future-entity guard failed; treating the answer as a leak');
     return true;

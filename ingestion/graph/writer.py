@@ -14,19 +14,24 @@ VALID_BEAT_KINDS = {"setup", "development", "foreshadowing", "payoff", "resoluti
 GUARDED_LINKS_SINCE = 2
 
 
-def load_entity_index(cursor, story_id: str, chapter_order: int) -> Tuple[EntityIndex, Dict[str, str]]:
+def entity_type_of(raw: Optional[str]) -> str:
+    return raw if isinstance(raw, str) and raw in VALID_ENTITY_TYPES else "character"
+
+
+def load_entity_index(
+        cursor, story_id: str, chapter_order: int) -> Tuple[EntityIndex, Dict[Tuple[str, str], str]]:
     """Build an EntityIndex from what is known by `chapter_order`, plus a map
-    canonical_name -> entity_id for FK wiring."""
+    (entity_type, canonical_name) -> entity_id for FK wiring."""
     index = EntityIndex()
-    name_to_id: Dict[str, str] = {}
+    name_to_id: Dict[Tuple[str, str], str] = {}
     cursor.execute(
-        """SELECT entity_id, canonical_name FROM kg_entities
+        """SELECT entity_id, entity_type, canonical_name FROM kg_entities
            WHERE story_id = %s AND first_chapter_order <= %s""",
         (story_id, chapter_order),
     )
     rows = cursor.fetchall()
-    for entity_id, canonical in rows:
-        name_to_id[canonical] = str(entity_id)
+    for entity_id, entity_type, canonical in rows:
+        name_to_id[(entity_type, canonical)] = str(entity_id)
     # Attach aliases.
     if rows:
         cursor.execute(
@@ -38,7 +43,7 @@ def load_entity_index(cursor, story_id: str, chapter_order: int) -> Tuple[Entity
         alias_map: Dict[str, List[str]] = {}
         for canonical, alias in cursor.fetchall():
             alias_map.setdefault(canonical, []).append(alias)
-        for canonical in name_to_id:
+        for _, canonical in name_to_id:
             index.add(canonical, alias_map.get(canonical, []))
     return index, name_to_id
 
@@ -55,8 +60,7 @@ def upsert_entity(
 
     Moving an entity earlier replaces its description: the old one came from a later chapter.
     """
-    if entity_type not in VALID_ENTITY_TYPES:
-        entity_type = "character"
+    entity_type = entity_type_of(entity_type)
     cursor.execute(
         """
         INSERT INTO kg_entities (story_id, entity_type, canonical_name, description, first_chapter_order)

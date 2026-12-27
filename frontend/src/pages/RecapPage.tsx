@@ -149,7 +149,7 @@ export default function RecapPage() {
       )}
 
       {/* An unread volume of a series still has the earlier volumes to recap. */}
-      {unread && !hasAnyContent && <p className="recap-status">Start reading to see characters</p>}
+      {unread && !hasAnyContent && <p className="recap-status">Start reading to get a recap.</p>}
 
       {!loading && !error && recap && (!unread || hasAnyContent) && (
         <div className="recap-body">

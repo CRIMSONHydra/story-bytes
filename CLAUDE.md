@@ -58,7 +58,8 @@ story-bytes/
 ### Services (`backend/src/services/`)
 
 - **RAG:** `rag.ts`, `retrieval.ts` (all vector/keyword/image searches), `fusion.ts`, `contextBuilder.ts`,
-  `promptBuilder.ts`, `generator.ts`, `rewrite.ts`, `llm.ts`, `answerGuard.ts` (future-entity guard)
+  `promptBuilder.ts`, `generator.ts`, `rewrite.ts`, `llm.ts`, `answerGuard.ts` (future-entity guard),
+  `readText.ts` (names already in the read text)
 - **Spoiler scope:** `spoilerScope.ts` (boundary + `listSeriesVolumes`), `progress.ts`
 - **Graph:** `graph.ts`, `seriesGraph.ts`, `seriesNodes.ts` (one node per character), `seriesLinks.ts`,
   `seriesNarrative.ts`, `recap.ts`, `canon.ts`, `imageGen.ts`, `generatedStore.ts`
@@ -83,8 +84,8 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 609 unit, 220 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 189) · pytest (ingestion and eval: 597)
+- **Testing:** Vitest 5 + Supertest (backend: 643 unit, 242 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 189) · pytest (ingestion and eval: 727)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -112,11 +113,11 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 609, frontend 189
+pnpm test                  # Unit suites (pnpm -r): backend 643, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 220 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 242 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 597 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 727 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
@@ -148,9 +149,10 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   `job_events` (async ingestion; pg-boss owns its own `pgboss.*` schema), `llm_usage` (token accounting).
   Accounts: `accounts`, `sessions`, `image_generation_account_days`. Also `knowledge_documents`,
   `theory_submissions`, `rag_traces`, `entity_appearance_facts`, `generated_images`, `image_generation_days`.
-- Migrations run `1700000000000` to `1700000000019` (`db/migrations/`): `..._legacy_front_matter` (012) is a
+- Migrations run `1700000000000` to `1700000000020` (`db/migrations/`): `..._legacy_front_matter` (012) is a
   data-only backfill of `is_front_matter`; 013 series graph, 014 missing portraits, 015 job queue, 016 upload
-  confirmation, 017 reading position, 018 accounts, 019 foreign-key indexes.
+  confirmation, 017 reading position, 018 accounts, 019 foreign-key indexes, 020
+  clears image enrichment so it is redone with the name filter (a backfill restores it).
 - Knowledge-graph + foreshadowing tables (Improvement Plan M14): `kg_entities`, `kg_entity_aliases`,
   `kg_entity_states`, `kg_relationships`, `kg_events`, `kg_event_participants`, `kg_plot_threads`,
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
@@ -175,7 +177,9 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 - Ingest data: `uv run --project ingestion python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
   (story identity = `sha256:` of that file; images go to `$DATA_DIR/stories/<story_id>/assets/` and
   `chapter_blocks.image_src` = `assets/<sha256>.<ext>`; asset `href` is unique per story; chapters carry
-  `metadata.origin` = `file`|`append`, and a diff re-ingest never removes non-`file` chapters)
+  `metadata.origin` = `file`|`append`, and a diff re-ingest never removes non-`file` chapters. A file chapter
+  found by content hash under another number was moved by the reader and is left there
+  (`chapters_moved_kept`); a new or changed chapter that would land on it fails the load)
 - Extract knowledge graph: `uv run --project ingestion python ingestion/graph/extract_graph.py --story-id <uuid>`
   then `... ingestion/graph/link_foreshadow.py --story-id <uuid>`
 
@@ -204,7 +208,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/jobs/:jobId` | Ingest job status + event stream |
 | GET/POST | `/api/admin/jobs`, `/api/admin/jobs/:jobId/cancel` | Recent ingest jobs; cancel |
 | GET/PATCH/DELETE | `/api/admin/stories`, `/api/admin/stories/:storyId` | Library admin; PATCH `{seriesTitle?, volumeNumber?}`. `volume_number` is the only series order; NULL is never a prior volume |
-| POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set (graph → foreshadow → appearance) |
+| POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set (graph → foreshadow → appearance → image enrichment) |
 | GET | `/api/admin/usage`, `/api/admin/traces/:traceId` | LLM token usage + read-time cost; one RAG trace |
 | GET/POST | `/api/stories/:id/cast`, `/entities/:entityId/image`, `/api/generated-images/:id` | Character cast + spoiler-safe image generation |
 | GET | `/api/stories/:id/graph`, `/entities`, `/threads`, `/api/entities/:id?storyId=` | Series-wide graph to `?upToChapter=N` of the story being read |
@@ -243,7 +247,9 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   chapter, else furthest chapter read (never the current position), else `-1` (nothing visible), clamped to the story's last chapter.
 - Summaries (`services/summaryService.ts`) use the "story so far" prompt in `promptBuilder.ts`. Bump
   `SUMMARY_PROMPT_VERSION` when it changes; it is part of the cache key.
-- Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical).
+- Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical),
+  which checks proper names (containing an uppercase letter) only;
+  a name that already occurs in the text read so far (`services/readText.ts`) is never a leak.
   Foreshadowing answers also pass `checkPayoffLeak`. Both fail closed.
 - Readers only see foreshadow links with `guard_status = 'clean'` and `prompt_version >= 2`.
 - `services/llm.ts` callers state `tier: 'main' | 'lite'`; lite uses minimal thinking.
@@ -321,7 +327,9 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   failed ("interrupted by shutdown") before pg-boss drains; a signal more than 1 s later kills them
   outright and exits. Reconciliation never touches a job this process is running.
 - **Busy stories:** while a job is `queued`/`active` for a story, reorder, chapter delete, front-matter
-  toggle, paste-append and series/volume changes answer **409 `STORY_BUSY`**. Series relinking and
+  toggle, paste-append, story deletion and series/volume changes answer **409 `STORY_BUSY`**. Deleting a
+  story also removes `<DATA_DIR>/stories/<id>` and the pending uploads only it could take; flagging a
+  chapter as front matter drops everything extracted from it. Series relinking and
   series/volume changes share a Postgres advisory lock. `extract_graph.py` skips (counts `stale`) a
   chapter that moved while it was being extracted. `GET /api/jobs/:jobId` drops script stderr unless
   the request passes `adminAuth`.

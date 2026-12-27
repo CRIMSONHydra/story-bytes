@@ -45,7 +45,7 @@ describe('RecapPage', () => {
 
   it('shows an empty state, never chapter -1 or 0, when nothing has been read', async () => {
     renderRecap(() => recap('', -1));
-    expect(await screen.findByText('Start reading to see characters')).toBeInTheDocument();
+    expect(await screen.findByText('Start reading to get a recap.')).toBeInTheDocument();
     expect(screen.queryByText(/as of chapter/)).not.toBeInTheDocument();
   });
 
@@ -120,7 +120,7 @@ describe('RecapPage', () => {
   it('shows what earlier volumes hold for a volume not yet started', async () => {
     renderRecap(() => recap('## Saga, Vol. 1\n\nAria left.', -1));
     expect(await screen.findByText('Aria left.')).toBeInTheDocument();
-    expect(screen.queryByText('Start reading to see characters')).not.toBeInTheDocument();
+    expect(screen.queryByText('Start reading to get a recap.')).not.toBeInTheDocument();
     expect(screen.queryByText(/as of chapter/)).not.toBeInTheDocument();
   });
 

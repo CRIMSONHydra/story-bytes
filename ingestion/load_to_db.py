@@ -27,7 +27,7 @@ from ingestion import db, gemini  # noqa: E402
 from ingestion.jsonl import emit_event  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir, tag_assets  # noqa: E402
 from ingestion.loader.chapters import (  # noqa: E402
-    ImageSources, LoadError, append_chapter, sync_chapters, validate_input,
+    ImageSources, LoadError, append_chapter, check_diff_conflicts, sync_chapters, validate_input,
 )
 from ingestion.loader.embed import block_coverage, embed_assets, embed_blocks  # noqa: E402
 from ingestion.loader.story import (  # noqa: E402
@@ -77,7 +77,7 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
         return story_id, title, content_type, counts, images
 
     if args.source_path and not args.source_path.is_file():
-        raise LoadError(f"Source file not found: {args.source_path}")
+        raise LoadError(f"Source file not found: {args.source_path.name}")
     options = StoryOptions(
         content_type=resolve_content_type(data, args.format),
         # Without the original file, the extracted JSON is the best stand-in; never the file name.
@@ -90,6 +90,9 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
     )
     with conn, conn.cursor() as cur:
         story_id = upsert_story(cur, data, options)
+        # Inside the same transaction: a refused load leaves the story row as it was.
+        if args.mode == "diff":
+            check_diff_conflicts(cur, story_id, chapters)
     # Committed: tells the backend which story is being written, so it can hold off chapter edits.
     emit_event("progress", stage="story", story_id=story_id)
     images = ImageSources(json_dir, story_dir(data_dir, story_id))
@@ -123,13 +126,14 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
         chapters=len(chapters), blocks=total_blocks,
         mode="append-to-story" if args.append_to_story else args.mode,
         chapters_written=counts["written"], chapters_skipped=counts["skipped"],
-        chapters_removed=counts["removed"], chapters_kept=counts["kept"], images_stored=images.stored,
+        chapters_removed=counts["removed"], chapters_kept=counts["kept"],
+        chapters_moved_kept=counts["moved_kept"], images_stored=images.stored,
         images_skipped=images.skipped, text_blocks=text_blocks, embedded=embedded,
         # A refused run can also leave image descriptions without vectors.
         partial=embedded < text_blocks or rate_limited,
     )
     if result["partial"]:
-        reason = ("Gemini rate limit reached" if rate_limited
+        reason = ("Gemini is rate limited, unavailable or refused the key" if rate_limited
                   else "no GEMINI_API_KEY" if not client else "some blocks failed to embed")
         next_step = ("the chapter's embeddings will finish when you resume, or re-upload the same file "
                      "to the same story." if args.append_to_story
@@ -191,6 +195,8 @@ def main() -> None:
         emit_event("result", **run_load(conn, client, args))
     except LoadError as e:
         logging.error("%s", e)
+        # The backend shows this as the job's error.
+        emit_event("result", status="error", message=str(e))
         sys.exit(1)
     finally:
         conn.close()

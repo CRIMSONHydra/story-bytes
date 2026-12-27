@@ -113,7 +113,7 @@ const send = async <T>(path: string, options: RequestOptions, userId: string | n
 
 /** The server's answer for an `x-user-id` that is not one of the caller's profiles. */
 const isUnknownProfile = (error: unknown): boolean =>
-  error instanceof ApiError && error.status === 404 && error.message === 'Unknown user profile';
+  error instanceof ApiError && error.code === 'UNKNOWN_PROFILE';
 
 export const apiRequest = async <T>(path: string, options: RequestOptions = {}): Promise<T> => {
   const userId = getCurrentUserId();

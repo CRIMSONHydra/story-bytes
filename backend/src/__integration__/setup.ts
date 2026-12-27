@@ -23,13 +23,25 @@ interface IntegrationDb {
 let dbName: string | null = null;
 let closeAppPool: (() => Promise<void>) | null = null;
 
-const runOnServer = async (sql: string): Promise<void> => {
+const runOnServer = async <T extends object>(sql: string, params: string[] = []): Promise<T[]> => {
   const client = new Client({ connectionString: process.env.TEST_DATABASE_URL });
   await client.connect();
   try {
-    await client.query(sql);
+    return (await client.query<T>(sql, params)).rows;
   } finally {
     await client.end();
+  }
+};
+
+/**
+ * Pool.end() resolves before the server has closed its sessions, and forcing the drop then kills one
+ * whose error nothing handles, failing the run. Wait (at most 5 s) for them to go.
+ */
+const waitForSessionsToEnd = async (name: string): Promise<void> => {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const sessions = await runOnServer('SELECT 1 FROM pg_stat_activity WHERE datname = $1', [name]);
+    if (sessions.length === 0) return;
+    await new Promise((done) => setTimeout(done, 100));
   }
 };
 
@@ -42,6 +54,7 @@ export const teardownIntegrationDb = async (): Promise<void> => {
     await closeAppPool?.();
   } finally {
     closeAppPool = null;
+    await waitForSessionsToEnd(name);
     await runOnServer(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     dbName = null;
   }

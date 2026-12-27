@@ -356,3 +356,20 @@ def test_a_dropped_alias_reopens_the_next_chapter_that_writes_it(pg, own_text, e
         writer.delete_chapter_rows(cur, story_id, 1)
     status = dict(_rows(pg, "SELECT chapter_order, status FROM kg_extraction_runs WHERE story_id = %s", story_id))
     assert status == {1: "succeeded", 2: expected}
+
+
+def test_a_relationship_to_a_name_two_kinds_of_thing_share_is_not_guessed(pg, monkeypatch):
+    chapter_text = "Alice lives in Rose. Rose waved at Alice."
+    story_id = _story(pg, chapter_text)
+    reply = {
+        "entities": [
+            _entity("Alice", "Alice lives in Rose.", type=["not", "a", "type"]),
+            _entity("Rose", "Alice lives in Rose.", type="location"),
+            _entity("Rose", "Rose waved at Alice."),
+        ],
+        "relationships": [{"source_name": "Alice", "target_name": "Rose", "rel_type": "located_in",
+                           "evidence_quote": "Alice lives in Rose."}],
+    }
+    totals, _ = _run(monkeypatch, story_id, {"Alice lives": reply})
+    assert totals["failed"] == 0 and totals["relationships"] == 0
+    assert _rows(pg, "SELECT entity_type FROM kg_entities WHERE canonical_name = 'Alice'") == [("character",)]

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import psycopg2
 import pytest
 from google import genai
-from google.genai import errors
+from google.genai import errors, types as genai_types
 
 from ingestion import gemini, models
 
@@ -153,6 +153,64 @@ class TestGenerate:
         config = client.models.generate_content.call_args.kwargs["config"]
         assert config.system_instruction == "sys"
         assert config.response_schema is not None
+
+
+def _reply(text=None, *, block=None, finish=None):
+    """A real SDK response, so the enum and missing-field shapes match the live ones."""
+    return genai_types.GenerateContentResponse(
+        prompt_feedback=genai_types.GenerateContentResponsePromptFeedback(block_reason=block) if block else None,
+        candidates=[genai_types.Candidate(
+            finish_reason=finish,
+            content=genai_types.Content(parts=[genai_types.Part(text=text)]) if text else None,
+        )] if finish or text else None,
+    )
+
+
+def _warnings(caplog):
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+class TestReplyDiagnostics:
+    def _text(self, response):
+        return gemini.generate_text(_text_client(response), "m", "secret prompt", tier="main",
+                                    story_id=None, context="graph-extract")
+
+    def _json(self, response):
+        return gemini.generate_json(_text_client(response), "m", "secret prompt", tier="main",
+                                    story_id=None, context="graph-extract")
+
+    def test_blocked_prompt_names_the_block_reason(self, usage, caplog):
+        assert self._text(_reply(block="PROHIBITED_CONTENT")) == ""
+        [message] = _warnings(caplog)
+        assert "graph-extract" in message and "PROHIBITED_CONTENT" in message
+        assert "secret prompt" not in message
+
+    def test_stopped_candidate_names_the_finish_reason(self, usage, caplog):
+        assert self._text(_reply(finish="SAFETY")) == ""
+        [message] = _warnings(caplog)
+        assert "graph-extract" in message and "SAFETY" in message
+
+    def test_no_candidates_and_no_feedback_still_warns(self, usage, caplog):
+        assert self._text(_reply()) == ""
+        [message] = _warnings(caplog)
+        assert "graph-extract" in message
+
+    def test_empty_json_reply_warns_once(self, usage, caplog):
+        assert self._json(_reply(finish="RECITATION")) is None
+        [message] = _warnings(caplog)
+        assert "RECITATION" in message
+
+    def test_invalid_json_names_finish_reason_and_length_not_text(self, usage, caplog):
+        text = '{"entities": [{"name": "Aria"'
+        assert self._json(_reply(text, finish="MAX_TOKENS")) is None
+        [message] = _warnings(caplog)
+        assert "graph-extract" in message and "MAX_TOKENS" in message
+        assert str(len(text)) in message and "Aria" not in message
+
+    @pytest.mark.parametrize("text", ['{"a": 1}', "null", "```json\nnull\n```"])
+    def test_valid_json_reply_is_silent(self, usage, caplog, text):
+        self._json(_reply(text, finish="STOP"))
+        assert _warnings(caplog) == []
 
 
 def _fake_conn():

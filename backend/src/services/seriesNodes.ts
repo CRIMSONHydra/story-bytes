@@ -205,8 +205,11 @@ export const loadSeriesView = async (scope: GraphScope): Promise<SeriesView> => 
   ]);
   const nodes = groupRows(entityResult.rows, scope).map((members) => toNode(members, scope));
   const edges = collapseEdges(edgeResult.rows, nodes, scope);
-  for (const node of nodes) {
-    node.degree = edges.filter((e) => e.sourceId === node.entityId || e.targetId === node.entityId).length;
+  const degrees = new Map<string, number>();
+  for (const { sourceId, targetId } of edges) {
+    degrees.set(sourceId, (degrees.get(sourceId) ?? 0) + 1);
+    degrees.set(targetId, (degrees.get(targetId) ?? 0) + 1);
   }
+  for (const node of nodes) node.degree = degrees.get(node.entityId) ?? 0;
   return { nodes, edges };
 };

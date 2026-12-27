@@ -5,7 +5,9 @@
  */
 
 import { pool } from '../db/pool';
-import { anchorAssets, deleteChapterDerived, invalidateSummaries, remapChapterOrders } from './chapterRemap';
+import {
+  anchorAssets, deleteChapterDerived, invalidateSummaries, purgeChapterDerived, remapChapterOrders,
+} from './chapterRemap';
 import { assertStoriesIdle } from './storyBusy';
 import { withStoryLock } from './storyLock';
 
@@ -51,8 +53,8 @@ export const updateChapter = async (
   const storyId = await storyIdOf(chapterId);
   if (!storyId) return null;
   await withStoryLock(storyId, async (client) => {
-    const { rows } = await client.query<{ is_front_matter: boolean }>(
-      'SELECT is_front_matter FROM chapters WHERE chapter_id = $1 FOR UPDATE',
+    const { rows } = await client.query<{ is_front_matter: boolean; chapter_order: number }>(
+      'SELECT is_front_matter, chapter_order FROM chapters WHERE chapter_id = $1 FOR UPDATE',
       [chapterId],
     );
     if (!rows[0]) return;
@@ -67,6 +69,9 @@ export const updateChapter = async (
       [chapterId, fields.title ?? null, fields.isFrontMatter ?? null],
     );
     if (toggled) {
+      // A front-matter chapter is not story content, so nothing extracted from it may stay visible.
+      // Unflagging needs nothing: the next backfill extracts it again.
+      if (fields.isFrontMatter) await purgeChapterDerived(client, storyId, rows[0].chapter_order);
       await anchorAssets(client, storyId);
       await invalidateSummaries(client, storyId);
     }

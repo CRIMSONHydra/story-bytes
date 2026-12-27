@@ -181,28 +181,38 @@ export const findRelevantImages = async (
     [toVector(embedding), scope.storyId, scope.maxChapterOrder, limit, EMBEDDING_MODEL_TAG, scope.priorVolumeIds],
   );
 
-/** Illustrations from the chapters whose text matched. */
+/** A chapter a search matched, named with its volume: numbers restart in each one. */
+export interface MatchedChapter {
+  storyId: string;
+  chapterOrder: number;
+}
+
+/**
+ * Illustrations from the chapters whose text matched. Prior volumes are wholly readable; the current
+ * one only up to the boundary.
+ */
 export const getImagesFromChapters = async (
-  chapterOrders: number[],
-  storyId: string,
-  currentChapter?: number,
+  chapters: MatchedChapter[],
+  scope: Pick<SpoilerScope, 'storyId' | 'priorVolumeIds' | 'maxChapterOrder'>,
   limit = 5,
 ): Promise<ChapterImage[]> => {
-  if (chapterOrders.length === 0) return [];
+  if (chapters.length === 0) return [];
 
   const result = await pool.query<ChapterImage>(
     `SELECT DISTINCT cb.image_src, c.chapter_order, c.title, c.story_id
-     FROM chapter_blocks cb
-     JOIN chapters c ON cb.chapter_id = c.chapter_id
+     FROM unnest($1::uuid[], $2::int[]) AS matched(story_id, chapter_order)
+     JOIN chapters c ON c.story_id = matched.story_id AND c.chapter_order = matched.chapter_order
+     JOIN chapter_blocks cb ON cb.chapter_id = c.chapter_id
      WHERE cb.block_type = 'image'
        AND cb.image_src IS NOT NULL
        AND c.is_front_matter = false
-       AND c.story_id = $1
-       AND c.chapter_order = ANY($2::int[])
-       AND ($3::int IS NULL OR c.chapter_order <= $3)
-     ORDER BY c.chapter_order ASC
-     LIMIT $4`,
-    [storyId, chapterOrders, currentChapter ?? null, limit],
+       AND ((c.story_id = $3 AND c.chapter_order <= $4) OR c.story_id = ANY($5::uuid[]))
+     ORDER BY c.chapter_order, c.story_id
+     LIMIT $6`,
+    [
+      chapters.map((c) => c.storyId), chapters.map((c) => c.chapterOrder),
+      scope.storyId, scope.maxChapterOrder, scope.priorVolumeIds, limit,
+    ],
   );
   return result.rows;
 };

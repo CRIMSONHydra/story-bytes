@@ -1,7 +1,12 @@
 """Tests for ingestion/comic/extract_comic.py."""
 
+import io
 import json
+import zipfile
 
+
+import pytest
+from PIL import Image
 
 from ingestion.comic.extract_comic import (
     group_into_chapters,
@@ -10,7 +15,7 @@ from ingestion.comic.extract_comic import (
     parse_chapter_breaks,
     process_comic,
 )
-from ingestion.tests.helpers import make_cbz, result_event, run_script
+from ingestion.tests.helpers import PNG, make_cbz, result_event, run_script
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +250,45 @@ class TestProcessComic:
         data, _ = _extract(tmp_path, ["a/1.png", "a/2.png", "b/1.png"], chapter_breaks=[0, 1])
         assert [len(_pages(c)) for c in data["chapters"]] == [1, 2]
         assert data["chapter_breaks_detected"] is True
+
+
+@pytest.mark.parametrize("name", ["p1.tif", "p1.tiff"])
+def test_tiff_pages_are_stored_as_png(tmp_path, name):
+    page = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(page, format="TIFF")
+    src = tmp_path / "book.cbz"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr(name, page.getvalue())
+    out = tmp_path / "out"
+    data = json.loads(process_comic(src, out).read_text())
+
+    block = data["chapters"][0]["content"][0]
+    assert block["archive_path"] == name and block["src"].endswith(".png")
+    with Image.open(out / block["src"]) as stored:
+        assert stored.format == "PNG"
+
+
+def test_an_unreadable_tiff_page_is_skipped_and_counted(tmp_path):
+    src = tmp_path / "book.cbz"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("1.tif", b"not a tiff")
+        archive.writestr("2.png", PNG)
+    data = json.loads(process_comic(src, tmp_path / "out").read_text())
+
+    assert data["skipped_pages"] == 1
+    assert _pages(data["chapters"][0]) == ["2.png"]
+    assert data["chapters"][0]["sources"] == ["2.png"] and "skipped_pages" not in data["chapters"][0]
+
+
+def test_a_folder_with_no_readable_page_is_not_a_chapter(tmp_path):
+    src = tmp_path / "book.cbz"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("a/1.tif", b"not a tiff")
+        archive.writestr("b/1.png", PNG)
+    data = json.loads(process_comic(src, tmp_path / "out").read_text())
+
+    assert [(c["title"], c["order"]) for c in data["chapters"]] == [("b", 0)]
+    assert data["chapter_breaks_detected"] is False and data["skipped_pages"] == 1
 
 
 class TestComicCli:

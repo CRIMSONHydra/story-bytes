@@ -28,6 +28,20 @@ const submit = async () => {
 };
 const accepted = () => reply(202, { chapterId: 'c', order: 4, blocks: 1, jobId: 'j1' });
 
+describe('ChapterManager access', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('says what to do when the admin token is missing', async () => {
+    mockApi([[/chapters\/manage/, () => fail(401, 'UNAUTHORIZED')]]);
+    render(
+      <MemoryRouter initialEntries={['/story/s1/manage']}>
+        <Routes><Route path="/story/:storyId/manage" element={<ChapterManager />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Save the admin token on the Admin page.')).toBeInTheDocument();
+  });
+});
+
 describe('ChapterManager append', () => {
   afterEach(() => vi.unstubAllGlobals());
 

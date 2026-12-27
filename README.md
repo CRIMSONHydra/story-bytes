@@ -338,7 +338,8 @@ re-ingest with a different `--volume-number` / `--series-title`) and
 reordering or deleting chapters **drop** the series' links, so a name cannot merge two characters before
 the story reveals it. They show as separate characters until you run `--relink-series` or the backfill
 (`POST /api/admin/stories/:storyId/backfill`). Either covers one series: after moving a volume to another
-series, run it for a volume of the new series and for one left in the old.
+series, run it for a volume of the new series and for one left in the old. A backfill also names the
+characters in any image that has none yet (needed once after upgrading, which clears the earlier names).
 
 Known limitation: a returning character who is introduced by a description and only named later in a
 volume is not linked to their earlier self.
@@ -393,8 +394,8 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ### Running Tests
 
 ```bash
-pnpm test                                              # backend (609) + frontend (189) via pnpm -r
-uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (597)
+pnpm test                                              # backend (643) + frontend (205) via pnpm -r
+uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (727)
 # set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both
@@ -404,7 +405,7 @@ Backend tests use Vitest + Supertest (`backend/src/__tests__/`); frontend uses V
 Library + jsdom (`*.test.tsx` beside the code).
 
 The real-Postgres integration suite (`backend/src/__integration__/`, spoiler canary sweep) creates and drops
-its own `story_bytes_it_*` database on the given server (220 tests), and skips when `TEST_DATABASE_URL` is unset:
+its own `story_bytes_it_*` database on the given server (242 tests), and skips when `TEST_DATABASE_URL` is unset:
 
 ```bash
 TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:5433/postgres pnpm --filter backend test:integration

@@ -41,6 +41,20 @@ describe('GraphPage', () => {
     expect(calls.some((c) => c.path.includes('/graph?'))).toBe(false);
   });
 
+  it.each([null, -1])('links back to the first chapter when the current one is %s', async (current) => {
+    const calls = renderGraph(5, '/story/s1/graph', current);
+    await vi.waitFor(() => expect(calls.some((c) => c.path.endsWith('/graph?upToChapter=5'))).toBe(true));
+    expect(screen.getByRole('link', { name: /back to reading/i })).toHaveAttribute('href', '/story/s1/chapter/0');
+  });
+
+  it('says whether the threads panel is open', async () => {
+    renderGraph(5);
+    const toggle = screen.getByRole('button', { name: 'Show threads' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('starts at the furthest chapter and links back to the current one', async () => {
     const calls = renderGraph(5, '/story/s1/graph', 2);
     await vi.waitFor(() => expect(calls.some((c) => c.path.endsWith('/graph?upToChapter=5'))).toBe(true));

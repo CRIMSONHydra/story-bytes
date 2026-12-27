@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 # IMAGE_MODEL is centralized in ingestion/models.py. Dual import supports the package run mode
 # (pytest / `python -m`) and the standalone CLI (`uv run python ingestion/enrich_images.py`).
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root, for `ingestion.*`
+from ingestion.graph.evidence import contains_name  # noqa: E402
 from ingestion.graph.prompts import MANUSCRIPT_CLAUSE  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir  # noqa: E402
 
@@ -70,10 +71,8 @@ You are analyzing an image from a story. You have:
 
 Based on ALL of this information, return a JSON object with:
 - "characters": Array of full character names identified in the image
-- "location": Specific location name from the story
-- "scene": Brief description of the scene
 
-If you can't determine a field with confidence, use null.
+If you can't identify anyone with confidence, use an empty array.
 Return ONLY valid JSON, no markdown formatting.
 
 SURROUNDING TEXT:
@@ -234,84 +233,101 @@ def enrich_image(
         enriched = generate_json(
             client, IMAGE_MODEL, [genai_types.Content(parts=parts)],
             tier="main", story_id=story_id, context="enrich")
-        if enriched is None:
-            logging.warning("Enrichment failed: unparseable model output")
+        if not isinstance(enriched, dict):
+            logging.warning("Enrichment failed: the model output is not a JSON object")
+            return None
         return enriched
     except Exception as e:
         logging.warning(f"Enrichment failed: {e}")
         return None
 
 
+def keep_supported_names(enriched: Dict[str, Any], known: List[str], context: str) -> int:
+    """Drop the character names that neither the chapter-bounded list nor the surrounding text writes:
+    the model knows them from outside what the reader has read. Free text cannot be checked that way, so
+    any location or scene it volunteers is dropped too. Returns how many names were dropped."""
+    for field in ("location", "scene"):
+        enriched.pop(field, None)
+    raw = enriched.get("characters")
+    names = raw if isinstance(raw, list) else ([raw] if raw else [])
+    kept = [
+        name for name in names
+        if isinstance(name, str)
+        and (contains_name(name, context) or any(contains_name(name, other) for other in known))
+    ]
+    enriched["characters"] = kept
+    return len(names) - len(kept)
+
+
 def enrich_story(story_id: str, client: genai.Client):
-    """Enrich all un-enriched assets for a story."""
+    """Enrich all un-enriched assets for a story, one transaction per asset so a re-run resumes."""
     conn = get_db_connection()
     try:
-        with conn:
+        with conn.cursor() as cursor:
+            assets = get_assets_to_enrich(cursor, story_id)
+        conn.commit()
+        asset_total = len(assets)
+        counts = {"enriched": 0, "failed": 0, "dropped_names": 0}
+        if asset_total == 0:
+            logging.info("No assets to enrich — skipping.")
+            return counts
+
+        num_batches = math.ceil(asset_total / ENRICHMENT_BATCH_SIZE)
+        logging.info(f"Enriching {asset_total} assets in {num_batches} batches of {ENRICHMENT_BATCH_SIZE}...")
+        start_time = time.time()
+
+        for index, asset in enumerate(assets):
+            done = index + 1
+            item_start = time.time()
+            chapter = asset["first_chapter_order"]
             with conn.cursor() as cursor:
-                assets = get_assets_to_enrich(cursor, story_id)
-                asset_total = len(assets)
-                if asset_total == 0:
-                    logging.info("No assets to enrich — skipping.")
-                    return {"enriched": 0, "failed": 0}
+                context = get_surrounding_text(cursor, story_id, asset["href"], chapter)
+                characters = get_story_characters(cursor, story_id, chapter)
+            conn.commit()  # no transaction held open across the model call
 
-                num_batches = math.ceil(asset_total / ENRICHMENT_BATCH_SIZE)
-                logging.info(f"Enriching {asset_total} assets in {num_batches} batches of {ENRICHMENT_BATCH_SIZE}...")
+            enriched = enrich_image(
+                client, asset["href"], asset["visual_description"] or "", context, characters, story_id,
+            )
 
-                enriched_count = 0
-                failed_count = 0
-                start_time = time.time()
+            if enriched:
+                counts["dropped_names"] += keep_supported_names(enriched, characters, context)
+                with conn.cursor() as cursor:
+                    cursor.execute(
+                        "UPDATE assets SET enriched_metadata = %s, updated_at = NOW() WHERE asset_id = %s",
+                        # `names_checked` tells migration 020 these names were filtered.
+                        (Json({**enriched, "names_checked": True}), asset["asset_id"]),
+                    )
+                conn.commit()
+                counts["enriched"] += 1
+                remaining = (time.time() - start_time) / done * (asset_total - done)
+                logging.info(f"  [{done}/{asset_total}] Enriched: {asset['href']} "
+                             f"({_format_duration(time.time() - item_start)}, "
+                             f"~{_format_duration(remaining)} remaining)")
+            else:
+                counts["failed"] += 1
+                logging.warning(f"  [{done}/{asset_total}] Failed: {asset['href']}")
 
-                for batch_idx in range(0, asset_total, ENRICHMENT_BATCH_SIZE):
-                    batch = assets[batch_idx:batch_idx + ENRICHMENT_BATCH_SIZE]
-                    batch_num = batch_idx // ENRICHMENT_BATCH_SIZE + 1
+            time.sleep(ENRICHMENT_DELAY)
+            if done % ENRICHMENT_BATCH_SIZE == 0 and done < asset_total:
+                logging.info(f"  Batch {done // ENRICHMENT_BATCH_SIZE}/{num_batches} complete; "
+                             f"pausing {ENRICHMENT_BATCH_PAUSE:.0f}s")
+                time.sleep(ENRICHMENT_BATCH_PAUSE)
 
-                    for i, asset in enumerate(batch):
-                        global_idx = batch_idx + i
-                        item_start = time.time()
-                        chapter = asset["first_chapter_order"]
-                        context = get_surrounding_text(cursor, story_id, asset["href"], chapter)
-                        characters = get_story_characters(cursor, story_id, chapter)
-
-                        enriched = enrich_image(
-                            client, asset["href"], asset["visual_description"] or "", context,
-                            characters, story_id,
-                        )
-
-                        item_elapsed = time.time() - item_start
-
-                        if enriched:
-                            cursor.execute(
-                                """
-                                UPDATE assets
-                                SET enriched_metadata = %s, updated_at = NOW()
-                                WHERE asset_id = %s
-                                """,
-                                (Json(enriched), asset["asset_id"]),
-                            )
-                            enriched_count += 1
-                            # Calculate ETA
-                            total_elapsed = time.time() - start_time
-                            done = global_idx + 1
-                            avg_per_item = total_elapsed / done
-                            remaining = avg_per_item * (asset_total - done)
-                            logging.info(f"  [{done}/{asset_total}] Enriched: {asset['href']} ({_format_duration(item_elapsed)}, ~{_format_duration(remaining)} remaining)")
-                        else:
-                            failed_count += 1
-                            logging.warning(f"  [{global_idx + 1}/{asset_total}] Failed: {asset['href']}")
-
-                        time.sleep(ENRICHMENT_DELAY)
-
-                    logging.info(f"  Batch {batch_num}/{num_batches} complete ({min(batch_idx + ENRICHMENT_BATCH_SIZE, asset_total)}/{asset_total} assets)")
-
-                    if batch_idx + ENRICHMENT_BATCH_SIZE < asset_total:
-                        logging.info(f"  Pausing {ENRICHMENT_BATCH_PAUSE:.0f}s between batches...")
-                        time.sleep(ENRICHMENT_BATCH_PAUSE)
-
-        total_elapsed = time.time() - start_time
-        logging.info(f"Enrichment complete: {enriched_count} enriched, {failed_count} failed ({_format_duration(total_elapsed)})")
-        return {"enriched": enriched_count, "failed": failed_count}
+        logging.info(f"Enrichment complete: {counts['enriched']} enriched, {counts['failed']} failed, "
+                     f"{counts['dropped_names']} unsupported names dropped "
+                     f"({_format_duration(time.time() - start_time)})")
+        return counts
     finally:
         conn.close()
+
+
+def _finish(all_counts, **result) -> None:
+    """Emit the result line; exit 1 when assets were attempted and every one failed."""
+    failed = sum(c.get("failed", 0) for c in all_counts)
+    if failed and not any(c.get("enriched", 0) for c in all_counts):
+        emit_result(status="error", error=f"all {failed} attempted image(s) failed", **result)
+        sys.exit(1)
+    emit_result(**result)
 
 
 def main():
@@ -340,9 +356,10 @@ def main():
         for story_id, title in stories:
             logging.info(f"\n=== Enriching: {title} ({story_id}) ===")
             results[str(story_id)] = enrich_story(str(story_id), client)
-        emit_result(stories=results)
+        _finish(results.values(), stories=results)
     else:
-        emit_result(story_id=args.story_id, **enrich_story(args.story_id, client))
+        counts = enrich_story(args.story_id, client)
+        _finish([counts], story_id=args.story_id, **counts)
 
 
 if __name__ == "__main__":

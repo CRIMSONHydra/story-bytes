@@ -52,6 +52,19 @@ describe('runPythonJson', () => {
     ).rejects.toThrow(/exited 3.*boom happened/s);
   });
 
+  it('quotes the reason a failing script gives in its result, not its stderr', async () => {
+    const emit = ['-e', `process.stderr.write('trace');
+      console.log(JSON.stringify({ event: 'result', status: 'error', message: 'Missing images' }));
+      process.exit(1);`];
+    await expect(runPythonJson(process.cwd(), emit, { command: [node] })).rejects.toThrow(/^Missing images$/);
+  });
+
+  it('takes the reason from `error` when there is no `message`', async () => {
+    const emit = ['-e', `console.log(JSON.stringify({ event: 'result', status: 'error', error: 'all 2 failed' }));
+      process.exit(1);`];
+    await expect(runPythonJson(process.cwd(), emit, { command: [node] })).rejects.toThrow(/^all 2 failed$/);
+  });
+
   it('rejects when the process exceeds the timeout', async () => {
     const emit = ['-e', `setTimeout(() => {}, 10000)`];
     await expect(
