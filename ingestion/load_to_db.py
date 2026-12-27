@@ -27,7 +27,7 @@ from ingestion import db, gemini  # noqa: E402
 from ingestion.jsonl import emit_event  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir, tag_assets  # noqa: E402
 from ingestion.loader.chapters import (  # noqa: E402
-    ImageSources, LoadError, append_chapter, sync_chapters, validate_input,
+    ImageSources, LoadError, append_chapter, check_diff_conflicts, sync_chapters, validate_input,
 )
 from ingestion.loader.embed import block_coverage, embed_assets, embed_blocks  # noqa: E402
 from ingestion.loader.story import (  # noqa: E402
@@ -77,6 +77,9 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
     )
     with conn, conn.cursor() as cur:
         story_id = upsert_story(cur, data, options)
+        # Inside the same transaction: a refused load leaves the story row as it was.
+        if args.mode == "diff":
+            check_diff_conflicts(cur, story_id, chapters)
     # Committed: tells the backend which story is being written, so it can hold off chapter edits.
     emit_event("progress", stage="story", story_id=story_id)
     images = ImageSources(json_dir, story_dir(data_dir, story_id))
