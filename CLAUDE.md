@@ -84,8 +84,8 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 681 unit, 266 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 227) · pytest (ingestion and eval: 798)
+- **Testing:** Vitest 5 + Supertest (backend: 683 unit, 266 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 227) · pytest (ingestion and eval: 802)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -113,11 +113,11 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 681, frontend 227
+pnpm test                  # Unit suites (pnpm -r): backend 683, frontend 227
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
   pnpm --filter backend test:integration        # 266 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 798 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 802 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
