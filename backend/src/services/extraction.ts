@@ -19,7 +19,8 @@ export interface Extraction {
 }
 
 /** The extractors name their output after the input file. */
-export const extractionName = (filename: string): string => `${filename.replace(/\.[^.]+$/, '')}.json`;
+// The stem as Python's Path.stem has it: a name like ".txt" has no extension to drop.
+export const extractionName = (filename: string): string => `${parse(filename).name}.json`;
 
 export const readExtraction = async (path: string): Promise<Extraction> =>
   JSON.parse(await readFile(path, 'utf8')) as Extraction;

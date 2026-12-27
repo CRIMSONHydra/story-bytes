@@ -9,7 +9,7 @@ export const sendImage = (res: Response, data: Buffer, mime: string): void => {
     'Content-Type': mime,
     // With accounts, a shared cache must not hold a private image, and the browser asks again so
     // the next account on the machine is checked.
-    'Cache-Control': env.authMode === 'accounts' ? 'private, no-cache' : 'public, max-age=86400',
+    'Cache-Control': env.authMode === 'accounts' ? 'private, no-cache' : 'private, max-age=86400',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'",
   });
