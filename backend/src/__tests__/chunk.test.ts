@@ -45,3 +45,14 @@ describe('embeddingInput', () => {
     expect(context.endsWith('END')).toBe(true);
   });
 });
+
+describe('embeddingInput with characters outside the basic plane', () => {
+  it('never cuts one in half', () => {
+    const previous = `\u{1F642}${'a'.repeat(CONTEXT_MAX_CHARS - 1)}`;
+    expect(embeddingInput(previous, 'next')).toBe(`${previous}\n\nnext`);
+  });
+
+  it('counts characters, not UTF-16 units, as the ingestion side does', () => {
+    expect(embeddingInput('\u{1F642}'.repeat(9), 'next')).toBe('next');
+  });
+});
