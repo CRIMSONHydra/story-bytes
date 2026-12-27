@@ -96,7 +96,8 @@ export const updateUser = async (
 /** Requests without an `x-user-id` header act as the default profile, so it cannot be removed. */
 export const deleteUser = async (userId: string): Promise<boolean> => {
   const fallback = env.authMode === 'accounts' ? await defaultProfileId() : DEFAULT_USER_ID;
-  if (userId === fallback) throw conflict('The default profile cannot be deleted');
+  // The database compares ids without regard to case, so this must too.
+  if (userId.toLowerCase() === fallback) throw conflict('The default profile cannot be deleted');
   const own = ownedBy('account_id', 2);
   const { rowCount } = await pool.query(`DELETE FROM users WHERE user_id = $1${own.sql}`, [userId, ...own.params]);
   return (rowCount ?? 0) > 0;

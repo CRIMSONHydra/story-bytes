@@ -5,7 +5,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { redactStderr, runPythonJson } from '../services/pythonRunner';
+import { publicMessage, redactStderr, runPythonJson } from '../services/pythonRunner';
+import { extractionName } from '../services/extraction';
 
 const node = process.execPath;
 
@@ -129,4 +130,25 @@ describe('redactStderr', () => {
     expect(redactStderr('Python process timed out after 5ms: secret\nmore')).toBe('Python process timed out after 5ms');
     expect(redactStderr('Unsupported file type: .xyz')).toBe('Unsupported file type: .xyz');
   });
+});
+
+describe('publicMessage', () => {
+  it.each([
+    ["ENOENT: no such file or directory, open '/app/processed/j/.json'", "ENOENT: no such file or directory, open '<path>'"],
+    ["[Errno 2] No such file or directory: '/home/me/My Books/x.pdf'", "[Errno 2] No such file or directory: '<path>'"],
+    ['Could not read /srv/data/pending/1/x.json: bad', 'Could not read <path>: bad'],
+    ['Python process exited with code 1: Traceback /app/x.py', 'Python process exited with code 1'],
+    ['See https://ai.google.dev/gemini-api/docs for quota', 'See https://ai.google.dev/gemini-api/docs for quota'],
+    ['This file has 3 chapters and/or pages', 'This file has 3 chapters and/or pages'],
+  ])('hides server paths in %s', (message, expected) => {
+    expect(publicMessage(message)).toBe(expected);
+  });
+});
+
+describe('extractionName', () => {
+  it.each([['book.epub', 'book.json'], ['a.b.txt', 'a.b.json'], ['.txt', '.txt.json']])(
+    'names the output of %s as the extractors do', (file, name) => {
+      expect(extractionName(file)).toBe(name);
+    },
+  );
 });

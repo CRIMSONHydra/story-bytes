@@ -27,7 +27,7 @@ const interruptRunningJobs = async (): Promise<void> => {
 export const createShutdown = (steps: ShutdownSteps) => {
   let startedAt: number | undefined;
 
-  return async (): Promise<void> => {
+  const shutdown = async (): Promise<void> => {
     if (startedAt !== undefined) {
       if (Date.now() - startedAt < DUPLICATE_SIGNAL_MS) return;
       killAllScripts();
@@ -46,4 +46,6 @@ export const createShutdown = (steps: ShutdownSteps) => {
       steps.exit(0);
     }
   };
+  /** True from the first signal on: nothing new may be started. */
+  return Object.assign(shutdown, { begun: (): boolean => startedAt !== undefined });
 };

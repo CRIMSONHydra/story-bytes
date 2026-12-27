@@ -4,6 +4,7 @@
  */
 
 import { pool } from '../db/pool';
+import { currentAccountId } from './requestContext';
 
 export interface TheorySubmission {
   submissionId: string;
@@ -28,13 +29,34 @@ const map = (r: Row): TheorySubmission => ({
 
 const COLS = 'submission_id, status, chunks_kept, error, created_at';
 
-export const createSubmission = async (storyId: string, userId?: string, sourceUrl?: string): Promise<string> => {
-  const { rows } = await pool.query<{ submission_id: string }>(
-    `INSERT INTO theory_submissions (story_id, user_id, source_url, status)
-     VALUES ($1, $2, $3, 'queued') RETURNING submission_id`,
-    [storyId, userId ?? null, sourceUrl ?? null],
-  );
-  return rows[0].submission_id;
+/**
+ * Null if the story is no longer the caller's. The story is locked first, so a claim-local running now
+ * finishes before ownership is checked, and one starting now waits for this submission.
+ */
+export const createSubmission = async (
+  storyId: string, userId?: string, sourceUrl?: string,
+): Promise<string | null> => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const owned = await client.query(
+      'SELECT 1 FROM stories WHERE story_id = $1 AND account_id = $2 FOR SHARE', [storyId, currentAccountId()],
+    );
+    const { rows } = owned.rowCount
+      ? await client.query<{ submission_id: string }>(
+        `INSERT INTO theory_submissions (story_id, user_id, source_url, status)
+         VALUES ($1, $2, $3, 'queued') RETURNING submission_id`,
+        [storyId, userId ?? null, sourceUrl ?? null],
+      )
+      : { rows: [] };
+    await client.query('COMMIT');
+    return rows[0]?.submission_id ?? null;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 };
 
 /** Force a submission to 'failed' — a fallback for when the Python pipeline never reaches terminal. */
