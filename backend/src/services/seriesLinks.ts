@@ -28,6 +28,15 @@ export const lockSeries = async (client: PoolClient, storyId: string, titles: st
   );
 };
 
+/** `lockSeries` for the series the story is in now, if any. */
+export const lockStorySeries = async (client: PoolClient, storyId: string): Promise<void> => {
+  const { rows } = await client.query<{ series_title: string | null }>(
+    'SELECT series_title FROM stories WHERE story_id = $1', [storyId],
+  );
+  const title = rows[0]?.series_title;
+  if (title) await lockSeries(client, [title]);
+};
+
 /**
  * Drop every identity link of the story and of its series, on the caller's transaction. Returns
  * true if there is a graph to relink.
