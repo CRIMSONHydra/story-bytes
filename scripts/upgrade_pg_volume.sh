@@ -8,8 +8,9 @@
 #   --yes     do not ask for confirmation
 #
 # Run `docker compose down` (without -v) first. Nothing is deleted: the database is dumped under
-# backups/, the old cluster stays in the volume (moved to pg18-backup/), and the new one is restored
-# beside it. DB_PASSWORD and DB_NAME are taken from the environment, else from .env.
+# backups/ (readable by you only), the old cluster stays in the volume (moved to pg18-backup/), and the
+# new one is restored beside it. DB_PASSWORD and DB_NAME are read the way `docker compose` reads them
+# (the environment, else .env).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,14 +32,12 @@ for arg in "$@"; do
   esac
 done
 
-# The value of a variable: the environment wins, then .env (quotes removed).
-setting() {
-  local value="${!1:-}"
-  if [[ -z "$value" && -f .env ]]; then
-    value="$(sed -n "s/^$1=//p" .env | tail -n 1 | tr -d '\r' | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/")"
-  fi
-  printf '%s' "$value"
-}
+command -v docker >/dev/null || die "docker is not installed"
+# Compose's own reading of .env and the environment (quoting, comments, interpolation), so that the new
+# cluster gets exactly the password the app will present.
+settings="$(docker compose config --environment)" \
+  || die "docker compose could not resolve the settings (see above; --environment needs a recent Compose)"
+setting() { sed -n "s/^$1=//p" <<<"$settings" | tail -n 1; }
 
 project="$(setting COMPOSE_PROJECT_NAME)"
 [[ -n "$project" ]] || project="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
@@ -51,7 +50,6 @@ DB_PASSWORD="$(setting DB_PASSWORD)"
 # Run one program on the volume, without starting a database.
 on_volume() { docker run --rm -v "$VOLUME:/pg" --entrypoint "$1" "$OLD_IMAGE" "${@:2}"; }
 
-command -v docker >/dev/null || die "docker is not installed"
 docker volume inspect "$VOLUME" >/dev/null 2>&1 || die "no volume named $VOLUME (see: docker volume ls)"
 [[ -z "$(docker ps -q --filter "volume=$VOLUME")" ]] || die "$VOLUME is in use; run 'docker compose down' first"
 if on_volume test -e /pg/pg18-backup 2>/dev/null; then
@@ -113,7 +111,10 @@ row_counts() {
     FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1"
 }
 
+# The dump holds the whole library: nobody else on this machine may read it.
+umask 077
 mkdir -p backups
+chmod 700 backups
 docker run -d --rm --name "$OLD_CONTAINER" -v "$VOLUME:/var/lib/postgresql" \
   -e POSTGRES_PASSWORD="$DB_PASSWORD" "$OLD_IMAGE" >/dev/null
 wait_ready "$OLD_CONTAINER"
