@@ -73,12 +73,13 @@ export const runLoad = async (
   if (!(await setIngestStatus(jobId, 'completed', { storyId: storyId ?? undefined }))) return null;
   // The loader explains here when some blocks were saved without embeddings.
   const warning = typeof load.result.message === 'string' ? load.result.message : null;
+  // The job is completed: a failed event write must not turn it into a failed load.
   if (load.result.partial === true) {
     const { embedded, text_blocks: textBlocks } = load.result;
-    await ev('partial', warning ?? 'Some text blocks have no embedding', { embedded, textBlocks });
+    await ev('partial', warning ?? 'Some text blocks have no embedding', { embedded, textBlocks }).catch(logJobError);
   }
   await ev('completed',
     warning ?? (storyId ? 'Loaded; enrichment queued' : 'Loaded (no story_id returned)'),
-    storyId ? { storyId } : undefined);
+    storyId ? { storyId } : undefined).catch(logJobError);
   return storyId;
 };

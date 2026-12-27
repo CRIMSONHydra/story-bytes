@@ -206,7 +206,7 @@ export const listIngestJobs = async (limit = 50): Promise<IngestJob[]> => {
 
 /**
  * Dedup on identical file bytes: the latest such job is reused if it is waiting for confirmation, if
- * it is still in flight (and showed life within the hour), or completed with a story that exists. A completed job whose story still has
+ * it is queued (however long; reconciliation fails orphans), running (and showed life within the hour), or completed with a story that exists. A completed job whose story still has
  * unembedded text or image descriptions is not reused, so uploading the file again resumes the load. The
  * filters mirror ingestion/loader/embed.py.
  */
@@ -218,8 +218,8 @@ export const findReusableJobBySha = async (sha: string): Promise<IngestJob | nul
        ORDER BY created_at DESC LIMIT 1
      )
      SELECT ${JOB_COLS} FROM latest
-     WHERE latest.status = 'awaiting_confirmation'
-        OR (latest.status <> 'completed' AND latest.updated_at > NOW() - INTERVAL '1 hour')
+     WHERE latest.status IN ('awaiting_confirmation', 'queued')
+        OR (latest.status = 'active' AND latest.updated_at > NOW() - INTERVAL '1 hour')
         OR (latest.status = 'completed' AND latest.story_id IS NOT NULL AND NOT EXISTS (
        SELECT 1 FROM chapters c JOIN chapter_blocks cb ON cb.chapter_id = c.chapter_id
        WHERE c.story_id = latest.story_id AND cb.block_type = 'text'
@@ -242,6 +242,7 @@ export const INTERRUPTED = 'interrupted by restart';
 /**
  * Fail the `active` rows nothing is running any more: past their timeout, or without a heartbeat
  * (confirmed loads wait again instead).
+ * Embed-chapter rows are not judged here: pg-boss retries them, so the queue decides (listQueuedJobs).
  * Theory submissions have no heartbeat, so only their timeout applies. Jobs running in this process
  * are left alone, however stale they look (a sleeping machine stops the heartbeat). Returns how many
  * rows it settled.
@@ -251,7 +252,7 @@ export const reconcileStaleJobs = async (): Promise<number> => {
   const stale = `j.status = 'active' AND j.queue = t.queue
        AND (COALESCE(j.started_at, j.updated_at) < NOW() - t.timeout_ms * INTERVAL '1 millisecond'
             OR j.updated_at < NOW() - $4::float8 * INTERVAL '1 millisecond')
-       AND j.job_id <> ALL($5::text[])`;
+       AND j.job_id <> ALL($5::text[]) AND j.queue <> 'embed-chapter'`;
   const timeouts = 'unnest($2::text[], $3::float8[]) AS t(queue, timeout_ms)';
   const params = (error: string) =>
     [error, Object.keys(JOB_TIMEOUT_MS), Object.values(JOB_TIMEOUT_MS), HEARTBEAT_LAPSE_MS, running];
@@ -277,12 +278,27 @@ export const reconcileStaleJobs = async (): Promise<number> => {
   return (released.rowCount ?? 0) + (jobs.rowCount ?? 0) + (theories.rowCount ?? 0);
 };
 
-/** Rows still `queued` after a minute, for checking against what the queue actually holds. */
-export const listQueuedJobs = async (): Promise<{ jobId: string; queue: string }[]> => {
-  const { rows } = await pool.query<{ job_id: string; queue: string }>(
-    `SELECT job_id, queue FROM ingest_jobs WHERE status = 'queued' AND updated_at < NOW() - INTERVAL '1 minute'`,
+/**
+ * Rows to check against what the queue actually holds, once quiet for a minute: every `queued` one, and
+ * `active` embed-chapter ones.
+ */
+export const listQueuedJobs = async (): Promise<{ jobId: string; queue: string; status: JobStatus }[]> => {
+  const { rows } = await pool.query<{ job_id: string; queue: string; status: JobStatus }>(
+    `SELECT job_id, queue, status FROM ingest_jobs
+     WHERE (status = 'queued' OR (status = 'active' AND queue = 'embed-chapter'))
+       AND updated_at < NOW() - INTERVAL '1 minute'`,
   );
-  return rows.map((r) => ({ jobId: r.job_id, queue: r.queue }));
+  return rows.map((r) => ({ jobId: r.job_id, queue: r.queue, status: r.status }));
+};
+
+/** Fail a row the queue no longer holds, unless it has moved on since it was sampled as `status`. */
+export const failOrphanedJob = async (jobId: string, status: JobStatus): Promise<boolean> => {
+  const { rowCount } = await pool.query(
+    `UPDATE ingest_jobs SET status = 'failed', error = $3, updated_at = NOW()
+     WHERE job_id = $1 AND status = $2`,
+    [jobId, status, INTERRUPTED],
+  );
+  return (rowCount ?? 0) > 0;
 };
 
 export const recordJobEvent = async (

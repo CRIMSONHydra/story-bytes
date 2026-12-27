@@ -129,8 +129,11 @@ describe.skipIf(!hasDb)('jobs (real Postgres)', () => {
   });
 
   it('reconciles active rows past their timeout or without a heartbeat, and theory submissions', async () => {
-    const overrun = await addJob({ queue: 'embed-chapter' });
-    await ago(overrun, '31 minutes', '0 minutes');
+    const overrun = await addJob({ queue: 'ingest' });
+    await ago(overrun, '9 hours', '0 minutes');
+    // pg-boss retries embedding jobs, so only the queue's own state settles them.
+    const embedding = await addJob({ queue: 'embed-chapter' });
+    await ago(embedding, '2 hours', '10 minutes');
     const silent = await addJob({ queue: 'backfill' });
     await ago(silent, '10 minutes', '6 minutes');
     const running = await addJob({ queue: 'backfill' });
@@ -148,7 +151,12 @@ describe.skipIf(!hasDb)('jobs (real Postgres)', () => {
     expect((await jobRow(waiting)).status).toBe('queued');
     const { rows } = await pool.query('SELECT status FROM theory_submissions WHERE submission_id = $1', [theory]);
     expect(rows[0].status).toBe('failed');
-    expect((await progress.listQueuedJobs()).map((j) => j.jobId)).toEqual([waiting]);
+    expect((await jobRow(embedding)).status).toBe('active');
+    expect((await progress.listQueuedJobs()).map((j) => j.jobId).sort()).toEqual([embedding, waiting].sort());
+
+    // A row that moved on since it was sampled keeps its result.
+    expect(await progress.failOrphanedJob(embedding, 'queued')).toBe(false);
+    expect(await progress.failOrphanedJob(embedding, 'active')).toBe(true);
   });
 
   it('reconciliation leaves alone the jobs this process is running', async () => {

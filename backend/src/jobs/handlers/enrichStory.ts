@@ -51,7 +51,7 @@ export const runEnrichPipeline = async (
         }
       }
     }
-    await setIngestStatus(jobId, 'completed');
+    if (!(await setIngestStatus(jobId, 'completed'))) return; // cancelled meanwhile
     await ev('progress', 'Enrichment complete');
   } catch (error) {
     // Non-fatal: the story is already ingested and readable.

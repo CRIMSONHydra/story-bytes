@@ -1,6 +1,9 @@
 /** The confirmed-upload queue on a real pg-boss: the same job id can be run again. */
 
 import { randomUUID } from 'crypto';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -18,8 +21,12 @@ const hasDb = Boolean(process.env.TEST_DATABASE_URL);
 describe.skipIf(!hasDb)('ingest-continue queue (real pg-boss)', () => {
   let pool: Pool;
   let queue: typeof import('../jobs/queue');
+  let dataDir: string;
 
   beforeAll(async () => {
+    // Starting the queue sweeps unused pending uploads: never the developer's own.
+    dataDir = await mkdtemp(join(tmpdir(), 'sb-queue-'));
+    vi.stubEnv('DATA_DIR', dataDir);
     ({ pool } = await setupIntegrationDb());
     queue = await import('../jobs/queue.js');
     await queue.startJobs();
@@ -28,6 +35,8 @@ describe.skipIf(!hasDb)('ingest-continue queue (real pg-boss)', () => {
   afterAll(async () => {
     await queue.stopJobs();
     await teardownIntegrationDb();
+    vi.unstubAllEnvs();
+    await rm(dataDir, { recursive: true, force: true });
   });
 
   it('accepts a job id again once an earlier attempt has finished', async () => {
