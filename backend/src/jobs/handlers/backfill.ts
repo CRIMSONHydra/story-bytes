@@ -49,7 +49,8 @@ export const runBackfillPipeline = async (
         },
       });
     }
-    await setIngestStatus(jobId, 'completed', { storyId: data.storyId });
+    // False if it was cancelled after the last step.
+    if (!(await setIngestStatus(jobId, 'completed', { storyId: data.storyId }))) return;
     await ev('completed', 'appearance', 'Backfill complete');
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -6,7 +6,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from psycopg2.extras import Json
 
@@ -174,8 +174,9 @@ def validate_input(json_dir: Path, chapters: List[Dict[str, Any]]) -> None:
 
 
 def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: ImageSources,
-                  mode: str) -> Dict[str, Any]:
-    """Make the story's chapters match the file, committing chapter by chapter."""
+                  mode: str, on_write: Callable[[Any], None] = lambda cur: None) -> Dict[str, Any]:
+    """Make the story's chapters match the file, committing chapter by chapter. `on_write` runs in the
+    transaction of every chapter written."""
     with conn, conn.cursor() as cur:
         existing = _existing_chapters(cur, story_id)
     new_orders = {c["order"] for c in chapters}
@@ -202,6 +203,7 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
                     cur.execute("DELETE FROM chapters WHERE chapter_id = %s", (old[0],))
                 insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_FILE)
                 _invalidate(cur, story_id, order)
+                on_write(cur)
                 counts["written"] += 1
             else:
                 counts["skipped"] += 1
@@ -234,7 +236,8 @@ def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
     return len(removable), kept
 
 
-def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSources) -> Dict[str, Any]:
+def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSources,
+                   on_write: Callable[[Any], None] = lambda cur: None) -> Dict[str, Any]:
     """Add one chapter after the story's last one. Re-running with the same chapter adds nothing."""
     rows, stored = plan_blocks(chapter, images)
     with conn, conn.cursor() as cur:
@@ -255,6 +258,7 @@ def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSo
         _invalidate(cur, story_id, order)
         anchor_assets(cur, story_id)
         cur.execute("UPDATE stories SET updated_at = NOW() WHERE story_id = %s", (story_id,))
+        on_write(cur)
     emit_event("progress", stage="chapter", title=chapter.get("title"), index=1, total=1,
                action="write", order=order)
     return {"written": 1, "skipped": 0, "removed": 0, "kept": []}
