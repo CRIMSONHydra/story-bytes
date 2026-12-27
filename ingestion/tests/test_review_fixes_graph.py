@@ -7,6 +7,7 @@ import pytest
 from ingestion import enrich_images as enrich
 from ingestion import models
 from ingestion.external import classify
+from ingestion.graph.extract_appearance import is_grounded
 from ingestion.graph import evidence, extract_graph, link_foreshadow as lf, writer
 from ingestion.graph.merge import EntityIndex
 
@@ -150,7 +151,7 @@ class TestEnrichmentRuns:
             enrich.enrich_story(story, MagicMock())
         with pg, pg.cursor() as cur:
             cur.execute("SELECT enriched_metadata FROM assets WHERE enriched_metadata <> '{}'")
-            assert cur.fetchall() == [({"characters": []},)]
+            assert cur.fetchall() == [({"characters": [], "names_checked": True},)]
 
     @pytest.mark.parametrize("replies, code", [([None, None], 1), ([None, {"scene": "s"}], None)])
     def test_exits_1_only_when_every_attempted_asset_failed(self, pg, monkeypatch, capsys, replies, code):
@@ -200,3 +201,17 @@ def test_the_pipeline_classifies_with_the_main_model():
     from ingestion.external import pipeline
 
     assert pipeline.MAIN_MODEL == models.MAIN_MODEL and not hasattr(pipeline, "GUARD_MODEL")
+
+
+def test_a_result_that_is_not_an_object_counts_as_a_failed_image(monkeypatch):
+    monkeypatch.setattr(enrich, "generate_json", lambda *a, **k: ["Aria"])
+    assert enrich.enrich_image(MagicMock(), None, "d", "c", []) is None
+
+
+@pytest.mark.parametrize("value, quote, grounded", [
+    ("6 ft", "He stood 6 ft tall beside her.", True),
+    ("6 ft", "He stood 16 ft tall.", False),
+    ("6 ft", "He stood 6 fth tall.", False),
+])
+def test_a_measurement_must_be_written_in_its_quote(value, quote, grounded):
+    assert is_grounded(value, quote) is grounded

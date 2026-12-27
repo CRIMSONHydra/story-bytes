@@ -233,8 +233,9 @@ def enrich_image(
         enriched = generate_json(
             client, IMAGE_MODEL, [genai_types.Content(parts=parts)],
             tier="main", story_id=story_id, context="enrich")
-        if enriched is None:
-            logging.warning("Enrichment failed: unparseable model output")
+        if not isinstance(enriched, dict):
+            logging.warning("Enrichment failed: the model output is not a JSON object")
+            return None
         return enriched
     except Exception as e:
         logging.warning(f"Enrichment failed: {e}")
@@ -293,7 +294,8 @@ def enrich_story(story_id: str, client: genai.Client):
                 with conn.cursor() as cursor:
                     cursor.execute(
                         "UPDATE assets SET enriched_metadata = %s, updated_at = NOW() WHERE asset_id = %s",
-                        (Json(enriched), asset["asset_id"]),
+                        # `names_checked` tells migration 020 these names were filtered.
+                        (Json({**enriched, "names_checked": True}), asset["asset_id"]),
                     )
                 conn.commit()
                 counts["enriched"] += 1
