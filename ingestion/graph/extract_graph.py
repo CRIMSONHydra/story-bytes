@@ -243,6 +243,10 @@ def _wipe_story_graph(cursor, story_id: str) -> None:
 
 def _still_at(cursor, chapter_id: str, order: int) -> bool:
     """True if the chapter still has this number; holds it there until the transaction ends."""
+    # The story first, as a story delete takes its locks: the graph inserts need it, and taking it after
+    # the chapter deadlocks with one.
+    cursor.execute("SELECT 1 FROM stories WHERE story_id = (SELECT story_id FROM chapters WHERE chapter_id = %s) "
+                   "FOR KEY SHARE", (chapter_id,))
     cursor.execute("SELECT chapter_order FROM chapters WHERE chapter_id = %s FOR SHARE", (chapter_id,))
     row = cursor.fetchone()
     return row is not None and row[0] == order

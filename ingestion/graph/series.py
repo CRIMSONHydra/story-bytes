@@ -47,7 +47,10 @@ def _series_story_ids(cursor, story_id: str) -> List[str]:
 def _lock_series(cursor, story_id: str, titles: List[str]) -> None:
     """Hold series of the story's account until the transaction ends; the backend takes the same locks
     when a series or volume number changes (services/seriesLinks.ts). Ordered, so two callers cannot
-    deadlock."""
+    deadlock: the account's own series lock comes first, because a relink following a moved story asks for
+    a second title while holding the first."""
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext('series:' || account_id::text)::bigint) "
+                   "FROM stories WHERE story_id = %s", (story_id,))
     cursor.execute(
         """SELECT pg_advisory_xact_lock(key)
            FROM (SELECT DISTINCT hashtext(s.account_id::text || ':' || t)::bigint AS key

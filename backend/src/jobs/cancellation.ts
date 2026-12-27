@@ -20,7 +20,8 @@ export const runTracked = async <T>(
     return await work(outer ? AbortSignal.any([controller.signal, outer]) : controller.signal);
   } finally {
     clearInterval(timer);
-    running.delete(jobId);
+    // A later run of the same job id (a confirmed load) may have registered meanwhile.
+    if (running.get(jobId) === controller) running.delete(jobId);
   }
 };
 

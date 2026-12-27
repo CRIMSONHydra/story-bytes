@@ -150,6 +150,11 @@ const REMAPPED_FURTHEST = `LEAST(p.last_chapter_order, GREATEST(-1, COALESCE(
   (SELECT MIN(m.new_order) - 1 FROM chapter_remap m WHERE m.old_order > p.last_chapter_order),
   (SELECT MAX(m.new_order) FROM chapter_remap m))))`;
 
+const REMAPPED_CURRENT = `COALESCE(
+  (SELECT m.new_order FROM chapter_remap m WHERE m.old_order <= p.current_chapter_order
+   ORDER BY m.old_order DESC LIMIT 1),
+  CASE WHEN p.current_chapter_order IS NOT NULL THEN -1 END)`;
+
 /**
  * Reader-unlock numbers mean "everything up to N", so moving them literally could expose chapters
  * that were never covered. Both are translated so they never unlock more than before.
@@ -165,11 +170,12 @@ const remapUnlocks = async (client: PoolClient, storyId: string): Promise<void> 
     [storyId],
   );
   // The current position is a bookmark, not an unlock: it follows its chapter, but stays within
-  // furthest-read. Both expressions see the row as it was before this statement.
+  // furthest-read. A number whose chapter was deleted means the chapter before it (as progress.ts reads
+  // it), or nothing (-1) if there is none. Both expressions see the row as it was before this statement.
   await client.query(
     `UPDATE reading_progress p
      SET last_chapter_order = ${REMAPPED_FURTHEST},
-         current_chapter_order = LEAST(${mapped('p.current_chapter_order')}, ${REMAPPED_FURTHEST})
+         current_chapter_order = LEAST(${REMAPPED_CURRENT}, ${REMAPPED_FURTHEST})
      WHERE p.story_id = $1`,
     [storyId],
   );
