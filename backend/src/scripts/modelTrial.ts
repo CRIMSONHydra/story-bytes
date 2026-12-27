@@ -85,9 +85,12 @@ const call = async (model: string, job: Job, headroomUsd = 0): Promise<Omit<Call
   let config: GenerateContentConfig = { ...job.config, maxOutputTokens: job.maxOutputTokens };
   let thinking = config.thinkingConfig ? 'minimal' : 'default';
   let retried = false;
+  // The system instruction is billed as input too.
+  const system = typeof job.config.systemInstruction === 'string' ? job.config.systemInstruction : '';
+  const inputEstimate = estimateTokens(system + job.prompt);
   for (;;) {
     const settle = budget.reserve(
-      estimateCost(model, estimateTokens(job.prompt), job.maxOutputTokens), headroomUsd,
+      estimateCost(model, inputEstimate, job.maxOutputTokens), headroomUsd,
     );
     const started = Date.now();
     try {
@@ -316,6 +319,8 @@ const portrait = async (model: string, prompt: string): Promise<ImageResult> => 
   const settle = budget.reserve(IMAGE_RESERVE_USD);
   const started = Date.now();
   const base = { model, ok: false, costUsd: 0, inputTokens: 0, outputTokens: 0 };
+  // Metrics of a call that succeeded, kept if saving the image then fails.
+  let spent: Pick<ImageResult, 'latencyMs' | 'costUsd' | 'inputTokens' | 'outputTokens'> | undefined;
   try {
     const res = await client.models.generateContent({
       model, contents: prompt, config: { httpOptions: { timeout: TIMEOUT_MS } },
@@ -327,6 +332,7 @@ const portrait = async (model: string, prompt: string): Promise<ImageResult> => 
     settle(costUsd);
     recordUsage({ context: 'trial', model, ...tokens });
     if (!image?.data) return { ...base, ...tokens, latencyMs, error: 'no image part' };
+    spent = { latencyMs, costUsd, ...tokens };
     const data = Buffer.from(image.data, 'base64');
     const dir = resolve(OUT_DIR, 'images');
     await mkdir(dir, { recursive: true });
@@ -334,7 +340,8 @@ const portrait = async (model: string, prompt: string): Promise<ImageResult> => 
     await writeFile(file, data);
     return { model, ok: true, latencyMs, costUsd, ...tokens, file, bytes: data.length };
   } catch (err) {
-    settle(0);
+    settle(0); // A no-op once the generation has been settled.
+    if (spent) return { ...base, ...spent, error: `image not saved: ${errorText(err)}` };
     return { ...base, latencyMs: Date.now() - started, error: errorText(err) };
   }
 };
@@ -353,9 +360,6 @@ const table = (results: CallResult[], candidates: string[], workload: string): s
 };
 
 const run = async (): Promise<void> => {
-  if (!env.geminiApiKey) throw new Error('GEMINI_API_KEY is not set');
-  client = new GoogleGenAI({ apiKey: env.geminiApiKey });
-
   const story = (await pool.query<{ story_id: string }>(
     'SELECT story_id FROM stories WHERE volume_number = 1 ORDER BY created_at LIMIT 1',
   )).rows[0];
@@ -363,13 +367,18 @@ const run = async (): Promise<void> => {
 
   const { jobs, chapters } = await buildJobs(story.story_id);
   const imagePrompt = await portraitPrompt(story.story_id);
-  const candidates = await discoverCandidates();
-  console.log(`candidates: ${candidates.join(', ')}; ${jobs.length} jobs each`);
+  // Needs no API key and no network.
   if (process.argv.includes('--dry-run')) {
+    console.log(`${jobs.length} jobs per candidate`);
     for (const job of jobs) console.log(`${job.workload} ${job.item}: ${job.prompt.length} chars`);
     console.log(imagePrompt);
     return;
   }
+
+  if (!env.geminiApiKey) throw new Error('GEMINI_API_KEY is not set');
+  client = new GoogleGenAI({ apiKey: env.geminiApiKey });
+  const candidates = await discoverCandidates();
+  console.log(`candidates: ${candidates.join(', ')}; ${jobs.length} jobs each`);
 
   await mkdir(OUT_DIR, { recursive: true });
   const results: CallResult[] = [];
