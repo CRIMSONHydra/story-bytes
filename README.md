@@ -396,8 +396,8 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ### Running Tests
 
 ```bash
-pnpm test                                              # backend (683) + frontend (227) via pnpm -r
-uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (802)
+pnpm test                                              # backend (684) + frontend (228) via pnpm -r
+uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (818)
 # set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both
@@ -407,7 +407,7 @@ Backend tests use Vitest + Supertest (`backend/src/__tests__/`); frontend uses V
 Library + jsdom (`*.test.tsx` beside the code).
 
 The real-Postgres integration suite (`backend/src/__integration__/`, spoiler canary sweep) creates and drops
-its own `story_bytes_it_*` database on the given server (266 tests), and skips when `TEST_DATABASE_URL` is unset:
+its own `story_bytes_it_*` database on the given server (268 tests), and skips when `TEST_DATABASE_URL` is unset:
 
 ```bash
 TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:5433/postgres pnpm --filter backend test:integration
