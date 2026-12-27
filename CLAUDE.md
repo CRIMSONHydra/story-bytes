@@ -84,8 +84,8 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 665 unit, 253 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 189) · pytest (ingestion and eval: 766)
+- **Testing:** Vitest 5 + Supertest (backend: 681 unit, 266 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 227) · pytest (ingestion and eval: 798)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -113,11 +113,11 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 665, frontend 205
+pnpm test                  # Unit suites (pnpm -r): backend 681, frontend 227
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 253 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 266 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 766 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 798 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
@@ -214,7 +214,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | POST | `/api/admin/ingest` | Async ingest → **202 {jobId}**. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter), `title` |
 | POST | `/api/admin/jobs/:jobId/confirm` | Answer for a break-less upload: `{as:'chapter', storyId, title?}` or `{as:'volume', seriesTitle?, volumeNumber?}` → 202 |
 | GET | `/api/jobs/:jobId` | Ingest job status + event stream |
-| GET/POST | `/api/admin/jobs`, `/api/admin/jobs/:jobId/cancel` | Recent ingest jobs; cancel |
+| GET/POST | `/api/admin/jobs`, `/api/admin/jobs/:jobId/cancel` | Recent ingest jobs (`?status=awaiting_confirmation`: every waiting one); cancel |
 | GET/PATCH/DELETE | `/api/admin/stories`, `/api/admin/stories/:storyId` | Library admin; PATCH `{seriesTitle?, volumeNumber?}`. `volume_number` is the only series order; NULL is never a prior volume |
 | POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set (graph → foreshadow → appearance → image enrichment) |
 | GET | `/api/admin/usage`, `/api/admin/traces/:traceId` | LLM token usage + read-time cost; one RAG trace |
