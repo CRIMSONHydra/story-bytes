@@ -308,7 +308,8 @@ describe('AdminPage', () => {
       const before = storyFetches(calls);
       // 150 polls, two seconds apart; stepped so each response is read before the next timer.
       for (let i = 0; i < 160; i += 1) await act(() => vi.advanceTimersByTimeAsync(2000));
-      expect(screen.getByText('interlude.txt is still running; reload later to see the result.')).toBeInTheDocument();
+      expect(screen.getByText(/interlude\.txt is still running/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Check again' })).toBeInTheDocument();
       expect(storyFetches(calls)).toBe(before);
 
       // Answering another upload reads the list again.
