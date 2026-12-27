@@ -84,8 +84,8 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 660 unit, 248 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 189) · pytest (ingestion and eval: 750)
+- **Testing:** Vitest 5 + Supertest (backend: 665 unit, 250 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 189) · pytest (ingestion and eval: 760)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -113,11 +113,11 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 660, frontend 205
+pnpm test                  # Unit suites (pnpm -r): backend 665, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 248 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 250 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 750 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 760 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
@@ -175,7 +175,8 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 - Renumbering/deleting chapters must go through `services/chapterRemap.ts`: it moves or removes every
   chapter-numbered column and drops cached summaries/portraits. **Add any new chapter-numbered column there.**
 - Front-matter chapters (ToC, credits, colour inserts, etc.; `ingestion/front_matter.py`) are filtered
-  from API responses. Character pages and galleries are ordinary chapters, read where the book prints them
+  from API responses. Character pages and galleries are ordinary chapters, read where the book prints them;
+  the loader clears the flag older processed JSON set on them
 - `assets.first_chapter_order` (NULL = hidden) is the earliest story chapter showing the image. An image
   only colour-insert pages show gets the story's last story chapter, because inserts depict later scenes.
   `anchor_assets` (`ingestion/loader/assets.py`) and `anchorAssets` (`services/chapterRemap.ts`) both apply
@@ -317,12 +318,14 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   the script's process group (SIGTERM, SIGKILL after 5 s). A script that exits 0 without a `result`
   event has failed. `reconcileJobs` (boot + every 5 min) fails rows nothing is running. Uploads of
   identical bytes reuse a job only if it is in flight (active within 1 h) or completed with a live story.
-- **Uploads without chapter breaks** (`chapter_breaks_detected` false, or at most one story chapter)
+- **Uploads without chapter breaks** (`chapter_breaks_detected` false, or at most one story chapter;
+  character pages, marked `is_character_page` by the extractors, do not count)
   stop after extraction as `awaiting_confirmation` with a `suggestion` (admin-only on `GET /api/jobs/:jobId`);
   the file and extraction wait in `<DATA_DIR>/pending/<jobId>/`. Confirming queues `ingest-continue` under
   the same job id (`chapter` appends, `volume` loads a new story). Waiting does not make a story busy;
   unconfirmed jobs are cancelled after 7 days (`awaiting_since`, set once), and reconciliation sweeps
-  unused pending files. A confirmed load that fails or is interrupted returns to waiting, files kept;
+  unused pending files. A chapter append takes the one story chapter plus any character pages, in file
+  order. A confirmed load that fails or is interrupted returns to waiting, files kept;
   if it had committed content, `suggestion.resumeOnly` is set and only `suggestion.target` is accepted
   (else 409 `CONFIRM_TARGET_PINNED`).
   A waiting job is reused for identical bytes, and a `targetStoryId` upload of them confirms it. An

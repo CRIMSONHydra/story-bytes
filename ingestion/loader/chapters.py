@@ -273,27 +273,35 @@ def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
     return len(removable), kept
 
 
-def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSources) -> Dict[str, Any]:
-    """Add one chapter after the story's last one. Re-running with the same chapter adds nothing."""
-    rows, stored = plan_blocks(chapter, images)
+def append_chapters(conn, story_id: str, chapters: List[Dict[str, Any]],
+                    images: ImageSources) -> Dict[str, Any]:
+    """Add chapters after the story's last one, in file order and in one transaction. A chapter the
+    story already holds is skipped, so re-running with the same chapters adds nothing."""
+    planned = [(c, *plan_blocks(c, images)) for c in sorted(chapters, key=lambda c: c["order"])]
+    added: List[Tuple[Dict[str, Any], int]] = []
     with conn, conn.cursor() as cur:
         # Serialises concurrent appends so max+1 cannot be handed out twice.
         cur.execute("SELECT 1 FROM stories WHERE story_id = %s FOR UPDATE", (story_id,))
-        cur.execute("SELECT chapter_order FROM chapters WHERE story_id = %s AND content_hash = %s",
-                    (story_id, chapter_content_hash(chapter)))
-        duplicate = cur.fetchone()
-        if duplicate:
-            logging.info("Chapter already present at order %s", duplicate[0])
-            return {"written": 0, "skipped": 1, "removed": 0, "kept": [], "moved_kept": []}
-        cur.execute("SELECT COALESCE(MAX(chapter_order), 0) + 1 FROM chapters WHERE story_id = %s",
-                    (story_id,))
-        order = cur.fetchone()[0]
-        for image in stored:
-            upsert_asset(cur, story_id, image)
-        insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_APPEND)
-        _invalidate(cur, story_id, order)
-        anchor_assets(cur, story_id)
-        cur.execute("UPDATE stories SET updated_at = NOW() WHERE story_id = %s", (story_id,))
-    emit_event("progress", stage="chapter", title=chapter.get("title"), index=1, total=1,
-               action="write", order=order)
-    return {"written": 1, "skipped": 0, "removed": 0, "kept": [], "moved_kept": []}
+        for chapter, rows, stored in planned:
+            cur.execute("SELECT chapter_order FROM chapters WHERE story_id = %s AND content_hash = %s",
+                        (story_id, chapter_content_hash(chapter)))
+            duplicate = cur.fetchone()
+            if duplicate:
+                logging.info("Chapter already present at order %s", duplicate[0])
+                continue
+            cur.execute("SELECT COALESCE(MAX(chapter_order), 0) + 1 FROM chapters WHERE story_id = %s",
+                        (story_id,))
+            order = cur.fetchone()[0]
+            for image in stored:
+                upsert_asset(cur, story_id, image)
+            insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_APPEND)
+            _invalidate(cur, story_id, order)
+            added.append((chapter, order))
+        if added:
+            anchor_assets(cur, story_id)
+            cur.execute("UPDATE stories SET updated_at = NOW() WHERE story_id = %s", (story_id,))
+    for index, (chapter, order) in enumerate(added, 1):
+        emit_event("progress", stage="chapter", title=chapter.get("title"), index=index, total=len(added),
+                   action="write", order=order)
+    return {"written": len(added), "skipped": len(chapters) - len(added), "removed": 0, "kept": [],
+            "moved_kept": []}

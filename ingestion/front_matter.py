@@ -54,6 +54,11 @@ def _is_front_matter_title(title: str) -> bool:
     )
 
 
+def is_character_page(title: Optional[str]) -> bool:
+    """True if the title names only character pages ("Characters", "Character Gallery Page")."""
+    return all(p in _CHARACTER_TITLES for p in _title_parts(title or "")[0])
+
+
 def is_color_insert(title: Optional[str]) -> bool:
     """True if any part of the title names a colour insert. Meaningful for front-matter chapters."""
     return any(p in _INSERT_TITLES for p in _title_parts(title or "")[0])

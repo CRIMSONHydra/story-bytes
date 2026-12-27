@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from ingestion.front_matter import (
-    _CHARACTER_TITLES, _INSERT_TITLES, is_color_insert, is_front_matter,
+    _CHARACTER_TITLES, _INSERT_TITLES, is_character_page, is_color_insert, is_front_matter,
 )
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
@@ -84,6 +84,14 @@ def test_character_pages_are_ordinary_chapters(title):
     assert is_front_matter(title, LONG_PROSE) is False
     assert is_front_matter(title, "") is False
     assert is_color_insert(title) is False
+    assert is_character_page(title) is True
+
+
+@pytest.mark.parametrize("title", [
+    None, "", "Chapter 1", "Contents and Characters", "Color Inserts", "The Characters We Become",
+])
+def test_other_titles_are_not_character_pages(title):
+    assert is_character_page(title) is False
 
 
 @pytest.mark.parametrize("title", ["Contents and Characters", "Color Inserts & Character Gallery"])

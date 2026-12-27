@@ -303,6 +303,51 @@ class TestIllustrations:
                                 (SELECT chapter_id FROM chapters WHERE title = 'Color Inserts')""") == 6
 
 
+class TestCharacterPages:
+    GALLERY = "Character Design Concept Gallery"
+
+    def _old_json(self, tmp_path) -> Book:
+        """As extracted before character pages became ordinary chapters."""
+        return Book(tmp_path, "a", "s", [
+            chapter(0, text(PROSE)),
+            chapter(1, image("gallery.png"), front=True, title=self.GALLERY),
+        ])
+
+    def test_an_old_flag_is_cleared_and_the_images_anchored(self, pg, tmp_path):
+        book = self._old_json(tmp_path)
+        story = load(pg, book, tmp_path)["story_id"]
+        assert value(pg, "SELECT is_front_matter FROM chapters WHERE title = %s", self.GALLERY) is False
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 1
+        again = load(pg, book, tmp_path)
+        assert (again["story_id"], again["chapters_written"]) == (story, 0)
+
+    def test_character_pages_are_appended_with_the_chapter_in_file_order(self, pg, tmp_path):
+        story = load(pg, _three(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [
+            chapter(0, image("cast.png"), front=True, title="Characters"),
+            chapter(1, text("A wholly new chapter arrived."), title="The Gate"),
+        ])
+        result = load(pg, extra, tmp_path, "--append-to-story", story)
+        assert (result["chapters_written"], result["chapters_skipped"]) == (2, 0)
+        assert rows(pg, """SELECT chapter_order, title, is_front_matter FROM chapters
+                           WHERE chapter_order > 2 ORDER BY 1""") == [
+            (3, "Characters", False), (4, "The Gate", False)]
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 3
+        again = load(pg, extra, tmp_path, "--append-to-story", story)
+        assert (again["chapters_written"], again["chapters_skipped"]) == (0, 2)
+        assert value(pg, "SELECT COUNT(*) FROM chapters") == 5
+
+    def test_two_story_chapters_are_still_refused(self, pg, tmp_path):
+        story = load(pg, _three(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [
+            chapter(0, text("One new chapter here.")), chapter(1, text("Another new one.")),
+            chapter(2, image("cast.png"), title="Characters"),
+        ])
+        with pytest.raises(LoadError, match="JSON has 2"):
+            load(pg, extra, tmp_path, "--append-to-story", story)
+        assert value(pg, "SELECT COUNT(*) FROM chapters") == 3
+
+
 class TestDiff:
     def test_removed_tail_is_deleted_and_caches_invalidated(self, pg, tmp_path):
         book = _three(tmp_path)
