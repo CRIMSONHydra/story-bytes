@@ -69,15 +69,17 @@ BLOCK_TAGS = frozenset({
 SCENE_BREAK_RE = re.compile(r"^\s*(\*{3,}|[—–-]{3,}|#\s*#\s*#)\s*$")
 # A drop cap set in its own block: one capital, perhaps behind an opening quote.
 DROP_CAP_RE = re.compile(r"[\"'“‘]?[A-Z]")
-DROP_CAP_MARK_RE = re.compile(r"drop-?cap|initial|first-letter", re.IGNORECASE)
+DROP_CAP_MARK_RE = re.compile(r"drop-?cap|initial|first-letter", re.IGNORECASE)  # in class names
+# In a style only the property that makes a drop cap counts: "initial" there is also a CSS reset value.
+DROP_CAP_STYLE_RE = re.compile(r"(?:^|;)\s*(?:-\w+-)?initial-letter\s*:", re.IGNORECASE)
 DROP_CAP_WRAPPERS = frozenset({"span", "b", "big"})
 
 
 def is_drop_cap_markup(node: NavigableString) -> bool:
     """True if the text is wrapped inline, or its block or a wrapper is classed or styled as a drop cap."""
     for tag in node.parents:
-        attributes = f"{tag.get('class', '')} {tag.get('style', '')}"
-        if tag.name.lower() in DROP_CAP_WRAPPERS or DROP_CAP_MARK_RE.search(attributes):
+        if (tag.name.lower() in DROP_CAP_WRAPPERS or DROP_CAP_MARK_RE.search(str(tag.get("class", "")))
+                or DROP_CAP_STYLE_RE.search(str(tag.get("style", "")))):
             return True
         if tag.name.lower() in BLOCK_TAGS:
             # A drop-cap container may hold its own paragraph.
@@ -120,9 +122,10 @@ def extract_blocks_from_html(
     owner = None  # the block element the last buffered text belongs to
     marked = False  # the buffered paragraph carries drop-cap markup
     drop_cap = False  # the last paragraph is a lone marked capital, awaiting the rest of its word
+    spaced = False  # a space was written after that capital
 
     def flush_paragraph() -> None:
-        nonlocal marked, drop_cap
+        nonlocal marked, drop_cap, spaced
         if buffer:
             raw = "".join(buffer)
             text = normalise_whitespace(raw)
@@ -134,12 +137,15 @@ def extract_blocks_from_html(
                     blocks.append({"type": "text", "text": "***"})
                 elif paragraphs and drop_cap and text[0].islower():
                     # A written space ("I" + " was") is a word break; indentation is not.
-                    gap = " " if raw.startswith((" ", "\xa0")) else ""
+                    gap = " " if spaced or raw.startswith((" ", "\xa0")) else ""
                     paragraphs[-1] += gap + text
                     drop_cap = False
                 else:
                     paragraphs.append(text)
                     drop_cap = marked and DROP_CAP_RE.fullmatch(text) is not None
+                    # Trailing space with a line break in it is indentation, not a word break.
+                    tail = raw[len(raw.rstrip()):]
+                    spaced = bool(tail) and "\n" not in tail
             buffer.clear()
             marked = False
 
