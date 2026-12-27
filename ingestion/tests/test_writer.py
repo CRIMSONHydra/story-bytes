@@ -304,3 +304,41 @@ class TestIncremental:
         totals, model = _run(monkeypatch, story_id, self.REPLIES)
         assert totals["skipped"] == 2 and len(model.prompts) == 1
         assert set(_names(pg)) == {"Aria"}
+
+
+@pytest.mark.parametrize("reply", [{"entities": ["Aria"]}, {"events": "none"}, {"relationships": [None]}])
+def test_a_malformed_reply_fails_the_chapter_instead_of_emptying_it(monkeypatch, reply):
+    monkeypatch.setattr(graph, "generate_json", Model({"lantern": reply}))
+    assert graph.extract_chapter(MagicMock(), "t", 1, "", ONE) is None
+
+
+def test_empty_and_absent_lists_are_a_valid_reply(monkeypatch):
+    monkeypatch.setattr(graph, "generate_json", Model({"lantern": {"entities": [], "events": None}}))
+    assert graph.extract_chapter(MagicMock(), "t", 1, "", ONE) == {key: [] for key in graph._LIST_KEYS}
+
+
+def test_replacing_a_chapter_reopens_the_later_chapters_whose_facts_go_with_it(pg):
+    story_id = _story(pg, ONE, TWO, "Nothing else happens.")
+    with pg, pg.cursor() as cur:
+        aria = writer.upsert_entity(cur, story_id, "Aria", "character", None, 1)
+        bram = writer.upsert_entity(cur, story_id, "Bram", "character", None, 2)
+        writer.add_relationship(cur, story_id, bram, aria, "friend_of", None, "new", 1)
+        writer.add_relationship(cur, story_id, bram, aria, "friend_of", None, "ended", 2)
+        writer.add_event(cur, story_id, 3, "Return", None, None, [aria])
+        for order in (1, 2, 3):
+            writer.mark_run(cur, story_id, order, "graph", "m", 1, "succeeded", content_hash="h")
+        writer.delete_chapter_rows(cur, story_id, 1)
+    status = dict(_rows(pg, "SELECT chapter_order, status FROM kg_extraction_runs WHERE story_id = %s", story_id))
+    assert status == {1: "succeeded", 2: "pending", 3: "pending"}
+
+
+def test_replacing_a_chapter_nothing_later_depends_on_reopens_nothing(pg):
+    story_id = _story(pg, ONE, TWO)
+    with pg, pg.cursor() as cur:
+        writer.upsert_entity(cur, story_id, "Aria", "character", None, 1)
+        writer.upsert_entity(cur, story_id, "Bram", "character", None, 2)
+        for order in (1, 2):
+            writer.mark_run(cur, story_id, order, "graph", "m", 1, "succeeded", content_hash="h")
+        writer.delete_chapter_rows(cur, story_id, 1)
+    status = dict(_rows(pg, "SELECT chapter_order, status FROM kg_extraction_runs WHERE story_id = %s", story_id))
+    assert status == {1: "succeeded", 2: "succeeded"}

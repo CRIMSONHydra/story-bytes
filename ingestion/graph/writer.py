@@ -245,7 +245,30 @@ def add_thread_beat(cursor, thread_id: str, chapter_order: int, beat_kind: str, 
 # ---------------------------------------------------------------------------
 
 _STORY_ENTITIES = "(SELECT entity_id FROM kg_entities WHERE story_id = %(story)s)"
+# Entities the deletes below remove outright (nothing later establishes them).
+_REMOVED_ENTITIES = """(SELECT e.entity_id FROM kg_entities e
+    WHERE e.story_id = %(story)s AND e.first_chapter_order = %(order)s AND NOT EXISTS (
+        SELECT 1 FROM kg_evidence v WHERE v.story_id = %(story)s AND v.subject_type = 'entity'
+          AND v.subject_id = e.entity_id AND v.chapter_order > %(order)s))"""
+
+# Later chapters whose facts these deletes take with them (a relationship's ending, or anything that
+# cascades from a removed entity): their runs are reopened so the next extraction replays them.
+_REOPEN_DEPENDENTS = f"""
+    UPDATE kg_extraction_runs SET status = 'pending'
+    WHERE story_id = %(story)s AND phase = 'graph' AND status = 'succeeded' AND chapter_order > %(order)s
+      AND chapter_order IN (
+        SELECT valid_to_chapter FROM kg_relationships
+        WHERE story_id = %(story)s AND valid_from_chapter = %(order)s
+        UNION SELECT unnest(ARRAY[valid_from_chapter, valid_to_chapter]) FROM kg_relationships
+        WHERE source_entity_id IN {_REMOVED_ENTITIES} OR target_entity_id IN {_REMOVED_ENTITIES}
+        UNION SELECT ev.chapter_order FROM kg_events ev JOIN kg_event_participants p USING (event_id)
+        WHERE p.entity_id IN {_REMOVED_ENTITIES}
+        UNION SELECT chapter_order FROM kg_entity_states WHERE entity_id IN {_REMOVED_ENTITIES}
+        UNION SELECT first_chapter_order FROM kg_entity_aliases WHERE entity_id IN {_REMOVED_ENTITIES})
+"""
+
 _DELETE_CHAPTER = (
+    _REOPEN_DEPENDENTS,
     "DELETE FROM kg_evidence WHERE story_id = %(story)s AND chapter_order = %(order)s",
     f"DELETE FROM kg_entity_states WHERE chapter_order = %(order)s AND entity_id IN {_STORY_ENTITIES}",
     f"DELETE FROM entity_appearance_facts WHERE chapter_order = %(order)s AND entity_id IN {_STORY_ENTITIES}",
