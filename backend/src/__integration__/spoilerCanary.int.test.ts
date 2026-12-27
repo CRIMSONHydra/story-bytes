@@ -330,8 +330,17 @@ describe.skipIf(!hasDb)('spoiler canary sweep (real Postgres)', () => {
     });
 
     it('S1: GET /series-chapters lists volumes in reading order', async () => {
-      const body: { story_id: string }[] = await get(`/stories/${story.storyId}/series-chapters`);
+      const body: { story_id: string; volume_number: number | null }[] =
+        await get(`/stories/${story.storyId}/series-chapters`);
       expect(body.map((v) => v.story_id)).toEqual(story.seriesIds);
+      expect(body.map((v) => v.volume_number)).toEqual([1, 2, 3, 10]);
+    });
+
+    it('the admin story list carries volume numbers, null for an unnumbered one', async () => {
+      const listed: { story_id: string; volume_number: number | null }[] = await get('/admin/stories');
+      const number = (id: string) => listed.find((s) => s.story_id === id)?.volume_number;
+      expect(story.seriesIds.map(number)).toEqual([1, 2, 3, 10]);
+      expect(unnumbered.seriesIds.map(number)).toEqual([null, null, null, null]);
     });
 
     it.each(['chapters', 'chapters/manage'])('GET /stories/:id/%s carries no story content', async (path) => {
