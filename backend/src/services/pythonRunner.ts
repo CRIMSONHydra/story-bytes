@@ -59,6 +59,14 @@ process.on('exit', killAllScripts);
 export const redactStderr = (message: string): string =>
   message.replace(/(Python process [^:]*):[\s\S]*/, '$1');
 
+const QUOTED_PATH = /(['"])\/[^'"\n]*\1/g;
+/** Two segments or more; not the path of a URL, which follows a host or another slash. */
+const BARE_PATH = /(?<![\w<.:/-])\/(?:[^\s/'"<>:]+\/)+[^\s'"<>:,)]*/g;
+
+/** A job's error as a non-admin may see it: no script output and no server paths. */
+export const publicMessage = (message: string): string =>
+  redactStderr(message).replace(QUOTED_PATH, "'<path>'").replace(BARE_PATH, '<path>');
+
 /**
  * Run a Python script and collect its JSONL events. Rejects on non-zero exit, a missing `result`
  * event, spawn error, timeout or abort — the rejection message carries the stderr tail so the caller

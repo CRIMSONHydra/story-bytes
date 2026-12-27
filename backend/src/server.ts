@@ -21,16 +21,6 @@ validateAtBoot();
 // Initialize Express application
 const app = createApp();
 
-// Start the HTTP server, once it is known whether local mode shares the database with accounts.
-let server: ReturnType<typeof app.listen> | undefined;
-// Portraits generated before DATA_DIR held them move first: a request served mid-move would find the
-// old file gone and mark the portrait missing. Best effort; it logs its own failures.
-void detectForeignAccounts().then(moveLegacyGeneratedImages).then(() => {
-  server = app.listen(env.port, env.host, () => {
-    logger.info(`Server running at http://${env.host}:${env.port}`);
-  });
-});
-
 // Start the background job queue. Without it nothing uploaded would ever run, so giving up is fatal
 // (the supervisor, or the developer, restarts the process).
 void startWithRetry(startJobs).catch((err) => {
@@ -38,11 +28,22 @@ void startWithRetry(startJobs).catch((err) => {
   process.exit(1);
 });
 
+let server: ReturnType<typeof app.listen> | undefined;
 const shutdown = createShutdown({
   closeServer: () => new Promise<void>((done) => (server ? server.close(() => done()) : done())),
   stopJobs,
   closePool,
   exit: (code) => process.exit(code),
+});
+
+// Start the HTTP server, once it is known whether local mode shares the database with accounts.
+// Portraits generated before DATA_DIR held them move first: a request served mid-move would find the
+// old file gone and mark the portrait missing. Best effort; it logs its own failures.
+void detectForeignAccounts().then(moveLegacyGeneratedImages).then(() => {
+  if (shutdown.begun()) return; // a signal arrived first: nothing would ever close this listener
+  server = app.listen(env.port, env.host, () => {
+    logger.info(`Server running at http://${env.host}:${env.port}`);
+  });
 });
 
 const handle = (signal: NodeJS.Signals) => {

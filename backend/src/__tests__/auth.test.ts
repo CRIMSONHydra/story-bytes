@@ -344,7 +344,9 @@ describe('session cookie security setting', () => {
 
   const load = async (vars: Record<string, string>) => {
     vi.resetModules();
-    for (const [name, value] of Object.entries({ NODE_ENV: 'test', COOKIE_SECURE: '', ...vars })) {
+    // validateAtBoot exits without a database URL; nothing connects to this one.
+    const base = { NODE_ENV: 'test', COOKIE_SECURE: '', DATABASE_URL: 'postgresql://unused:5433/unused' };
+    for (const [name, value] of Object.entries({ ...base, ...vars })) {
       vi.stubEnv(name, value);
     }
     const { logger } = await import('../services/logger.js');

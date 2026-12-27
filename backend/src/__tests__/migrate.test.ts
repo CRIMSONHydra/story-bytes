@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const db = vi.hoisted(() => ({ connect: vi.fn(), query: vi.fn(), end: vi.fn() }));
-vi.mock('pg', () => ({ Client: class { constructor() { return db; } } }));
+const db = vi.hoisted(() => ({ connect: vi.fn(), query: vi.fn(), end: vi.fn(), options: vi.fn() }));
+vi.mock('pg', () => ({ Client: class { constructor(options: unknown) { db.options(options); return db; } } }));
 const runner = vi.hoisted(() => vi.fn());
 vi.mock('node-pg-migrate', () => ({ runner }));
 
@@ -44,6 +44,20 @@ describe('migrateDatabase', () => {
     runner.mockRejectedValue(new Error('syntax error'));
     await expect(migrateDatabase(URL, FAST)).rejects.toThrow('syntax error');
     expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the connection and the query by what is left of the wait', async () => {
+    await waitForDatabase(URL, FAST);
+    const [{ connectionTimeoutMillis, query_timeout }] = db.options.mock.calls[0] as [Record<string, number>];
+    for (const limit of [connectionTimeoutMillis, query_timeout]) {
+      expect(limit).toBeGreaterThan(0);
+      expect(limit).toBeLessThanOrEqual(FAST.timeoutMs);
+    }
+  });
+
+  it('does not wait for a connection that will not close', async () => {
+    db.end.mockReturnValue(new Promise(() => undefined));
+    await expect(waitForDatabase(URL, FAST)).resolves.toBeUndefined();
   });
 
   it('defaults to waiting without sleeping when the database is up', async () => {

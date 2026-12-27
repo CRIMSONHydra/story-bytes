@@ -17,9 +17,10 @@ BASE_URL="${1:-http://localhost}"
 BOOK="${GUTENBERG_ID:-1342}"
 [[ "$BOOK" =~ ^[0-9]+$ ]] || { echo "GUTENBERG_ID must be a number" >&2; exit 2; }
 
+source scripts/lib/env_file.sh
 TOKEN="${ADMIN_TOKEN:-}"
 if [[ -z "$TOKEN" && -f .env ]]; then
-  TOKEN="$(sed -n 's/^ADMIN_TOKEN=//p' .env | tail -n 1 | tr -d '\r"'"'")"
+  TOKEN="$(env_value ADMIN_TOKEN .env)"
 fi
 
 file="dataset/gutenberg-$BOOK/pg$BOOK.epub"
