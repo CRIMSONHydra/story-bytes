@@ -84,8 +84,8 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 684 unit, 268 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 228) · pytest (ingestion and eval: 818)
+- **Testing:** Vitest 5 + Supertest (backend: 684 unit, 271 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 228) · pytest (ingestion and eval: 822)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -115,9 +115,9 @@ uvx ruff@0.17.8 check ingestion eval
 # Test
 pnpm test                  # Unit suites (pnpm -r): backend 684, frontend 228
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 268 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 271 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 818 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 822 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
@@ -149,12 +149,13 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   `job_events` (async ingestion; pg-boss owns its own `pgboss.*` schema), `llm_usage` (token accounting).
   Accounts: `accounts`, `sessions`, `image_generation_account_days`. Also `knowledge_documents`,
   `theory_submissions`, `rag_traces`, `entity_appearance_facts`, `generated_images`, `image_generation_days`.
-- Migrations run `1700000000000` to `1700000000022` (`db/migrations/`; 022 re-creates the per-account
+- Migrations run `1700000000000` to `1700000000023` (`db/migrations/`; 022 re-creates the per-account
   portrait count for databases that ran an earlier 018): `..._legacy_front_matter` (012) is a
   data-only backfill of `is_front_matter`; 013 series graph, 014 missing portraits, 015 job queue, 016 upload
   confirmation, 017 reading position, 018 accounts, 019 foreign-key indexes, 020
   clears image enrichment so it is redone with the name filter (a backfill restores it), 021 un-flags
-  character pages and unlocks colour-insert images at the end of the volume (data only, not reversible).
+  character pages and unlocks colour-insert images at the end of the volume (data only, not reversible),
+  023 drops enrichment of character-page images that does not record the chapter it was checked for.
 - Knowledge-graph + foreshadowing tables (Improvement Plan M14): `kg_entities`, `kg_entity_aliases`,
   `kg_entity_states`, `kg_relationships`, `kg_events`, `kg_event_participants`, `kg_plot_threads`,
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
@@ -181,7 +182,9 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 - `assets.first_chapter_order` (NULL = hidden) is the earliest story chapter showing the image. An image
   only colour-insert pages show gets the story's last story chapter, because inserts depict later scenes.
   `anchor_assets` (`ingestion/loader/assets.py`) and `anchorAssets` (`services/chapterRemap.ts`) both apply
-  this; the insert titles are mirrored in `services/colorInserts.ts` and migration 021 (tests compare them)
+  this; the insert titles are mirrored in `services/colorInserts.ts` and migration 021 (tests compare them).
+  A load that moves the volume's end later marks its chapters `metadata.load_pending` until it finishes;
+  while any chapter has the mark, both keep insert images hidden
 - Ingest data: `uv run --project ingestion python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
   (story identity = `sha256:` of that file; images go to `$DATA_DIR/stories/<story_id>/assets/` and
   `chapter_blocks.image_src` = `assets/<sha256>.<ext>`; asset `href` is unique per story; chapters carry
