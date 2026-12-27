@@ -19,6 +19,7 @@ Output JSON structure (matches EPUB extraction):
             "title": "Chapter 1",
             "order": 0,
             "is_front_matter": false,
+            "is_character_page": false,
             "sources": ["page_001.jpg", ...],
             "source_ids": ["page_001.jpg", ...],
             "content": [
@@ -47,11 +48,11 @@ from PIL import Image
 
 try:  # dual import: package (pytest / -m) vs standalone CLI
     from ingestion.extractor_common import ImageWriter, run_extraction, volume_hint, write_output
-    from ingestion.front_matter import is_front_matter
+    from ingestion.front_matter import is_character_page, is_front_matter
 except ImportError:  # pragma: no cover - standalone CLI
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from extractor_common import ImageWriter, run_extraction, volume_hint, write_output
-    from front_matter import is_front_matter
+    from front_matter import is_character_page, is_front_matter
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +218,7 @@ def build_chapter_data(
         "title": chapter_title,
         "order": chapter_order,
         "is_front_matter": is_front_matter(chapter_title, aggregated_text),
+        "is_character_page": is_character_page(chapter_title),
         "sources": source_names,
         "source_ids": source_names,
         "content": content_blocks,

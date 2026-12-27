@@ -11,7 +11,7 @@ import { EMBEDDING_MODEL_ID, EMBEDDING_DIMENSIONS } from '../config/models';
 import { generateEmbedding, EMBEDDING_MODEL_TAG } from './llm';
 import { costFor } from './pricing';
 import { embeddingInput, MIN_SUBSTANTIAL_CHARS, splitIntoChunks } from './chunk';
-import { invalidateSummaries } from './chapterRemap';
+import { anchorAssets, invalidateSummaries } from './chapterRemap';
 import { assertStoriesIdle } from './storyBusy';
 import { withStoryLock } from './storyLock';
 import { QUEUE_EMBED_CHAPTER } from '../jobs/types';
@@ -124,6 +124,8 @@ const insertChapter = async (
     );
   }
   await invalidateSummaries(client, storyId);
+  // Colour-insert images unlock at the last story chapter, which is now this one.
+  await anchorAssets(client, storyId);
   const jobId = await createEmbedJob(client, storyId, chapterId, title);
   return { chapterId, order, blocks: chunks.length, jobId, needsEmbedding: chunks.some(isEmbeddable) };
 };

@@ -6,7 +6,7 @@ import pytest
 
 from ingestion import gemini
 from ingestion.graph import writer
-from ingestion.loader.chapters import LoadError
+from ingestion.loader.chapters import LoadError, chapter_content_hash
 from ingestion.tests.conftest import _MIGRATIONS, up_sql
 from ingestion.tests.loader_fixtures import (
     Book, FakeGemini, chapter, chapters_of, image, load, rows, text, value,
@@ -235,6 +235,240 @@ class TestImages:
         assert value(pg, "SELECT first_chapter_order FROM assets") is None
 
 
+def _anchors(pg) -> dict:
+    """{image name: first_chapter_order}, named after the file the block came from."""
+    return dict(rows(pg, "SELECT visual_description, first_chapter_order FROM assets"))
+
+
+def _illustrated(tmp_path, gallery: str = "Character Design Concept Gallery") -> Book:
+    return Book(tmp_path, "a", "s", [
+        chapter(0, image("cover.png"), front=True, title="Cover"),
+        chapter(1, image("insert.png"), image("seen.png"), front=True, title="Color Inserts"),
+        chapter(2, text(PROSE)),
+        chapter(5, image("seen.png")),
+        chapter(6, image("gallery.png"), title=gallery),
+        chapter(7, image("news.png"), front=True, title="Newsletter"),
+    ])
+
+
+class TestIllustrations:
+    """Colour-insert images unlock at the end of the volume; galleries are ordinary chapters."""
+
+    def test_anchors(self, pg, tmp_path):
+        load(pg, _illustrated(tmp_path), tmp_path, "--tag-images", client=FakeGemini())
+        # Hidden assets are never described, so look them all up by href through their blocks.
+        found = dict(rows(pg, """SELECT c.title || ':' || cb.block_index, a.first_chapter_order
+                                 FROM assets a JOIN chapter_blocks cb ON cb.image_src = a.href
+                                 JOIN chapters c USING (chapter_id)"""))
+        assert found == {
+            "Cover:0": None,
+            "Color Inserts:0": 6,
+            "Color Inserts:1": 5,
+            "Chapter 5:0": 5,
+            "Character Design Concept Gallery:0": 6,
+            "Newsletter:0": None,
+        }
+        assert _anchors(pg)["imgs/insert.png"] == 6
+
+    def test_a_reload_changes_nothing(self, pg, tmp_path):
+        book = _illustrated(tmp_path)
+        load(pg, book, tmp_path, "--tag-images", client=FakeGemini())
+        query = "SELECT asset_id, first_chapter_order FROM assets ORDER BY asset_id"
+        before = rows(pg, query)
+        load(pg, book, tmp_path)
+        assert rows(pg, query) == before
+
+    def test_enrichment_is_dropped_only_when_an_anchor_moves_earlier(self, pg, tmp_path):
+        def enrich():
+            with pg, pg.cursor() as cur:
+                cur.execute("""UPDATE assets SET enriched_metadata = '{"characters": ["x"]}'""")
+
+        def state():
+            return rows(pg, "SELECT first_chapter_order, enriched_metadata FROM assets")
+
+        book = Book(tmp_path, "a", "s", [chapter(1, text(PROSE)), chapter(2, image("p.png"))])
+        load(pg, book, tmp_path)
+        enrich()
+        load(pg, book, tmp_path)
+        assert state() == [(2, {"characters": ["x"]})]
+        # A re-load finds an earlier use.
+        load(pg, book.rewrite([chapter(1, image("p.png")), chapter(2, image("p.png"))]), tmp_path)
+        assert state() == [(1, None)]
+        enrich()
+        load(pg, book.rewrite([chapter(1, text(LATER)), chapter(2, image("p.png"))]), tmp_path)
+        assert state() == [(2, {"characters": ["x"]})]
+
+    def test_a_reload_keeps_enrichment_when_the_reader_flagged_the_last_chapter(self, pg, tmp_path):
+        book = _illustrated(tmp_path)
+        load(pg, book, tmp_path)
+        with pg, pg.cursor() as cur:
+            cur.execute("UPDATE chapters SET is_front_matter = TRUE WHERE chapter_order = 6")
+        load(pg, book, tmp_path)
+        with pg, pg.cursor() as cur:
+            cur.execute("""UPDATE assets SET enriched_metadata = '{"characters": ["x"]}'""")
+        load(pg, book, tmp_path)
+        assert value(pg, "SELECT COUNT(*) FROM assets WHERE enriched_metadata IS NULL") == 0
+
+    def _ending_in(self, tmp_path, last_is_front: bool) -> Book:
+        return Book(tmp_path, "a", "s", [
+            chapter(0, image("insert.png"), front=True, title="Color Inserts"),
+            chapter(1, text(PROSE)),
+            chapter(2, text(LATER), front=last_is_front, title="Newsletter" if last_is_front else None),
+        ])
+
+    @staticmethod
+    def _fail_at(monkeypatch, order: int) -> None:
+        from ingestion.loader import chapters as loader_chapters
+
+        real = loader_chapters.insert_chapter
+
+        def insert(cursor, story_id, data, *args):
+            if data["order"] == order:
+                raise RuntimeError("interrupted")
+            real(cursor, story_id, data, *args)
+
+        monkeypatch.setattr(loader_chapters, "insert_chapter", insert)
+
+    def test_front_matter_becoming_story_never_unlocks_inserts_early(self, pg, tmp_path, monkeypatch):
+        load(pg, self._ending_in(tmp_path, True), tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 1
+        with monkeypatch.context() as patch:
+            self._fail_at(patch, 2)
+            with pytest.raises(RuntimeError):
+                load(pg, self._ending_in(tmp_path, False), tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") is None  # hidden until the load finishes
+        load(pg, self._ending_in(tmp_path, False), tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+
+    def test_replace_over_a_flagged_last_chapter_never_unlocks_inserts_early(self, pg, tmp_path, monkeypatch):
+        book = self._ending_in(tmp_path, False)
+        load(pg, book, tmp_path)
+        with pg, pg.cursor() as cur:
+            cur.execute("UPDATE chapters SET is_front_matter = TRUE WHERE chapter_order = 2")
+        with monkeypatch.context() as patch:
+            self._fail_at(patch, 2)
+            with pytest.raises(RuntimeError):
+                load(pg, book, tmp_path, "--mode", "replace")
+        assert value(pg, "SELECT first_chapter_order FROM assets") is None  # hidden until the load finishes
+        load(pg, book, tmp_path, "--mode", "replace")
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+
+    def test_an_image_shared_with_other_front_matter_stays_hidden(self, pg, tmp_path):
+        book = Book(tmp_path, "a", "s", [
+            chapter(0, image("logo.png"), front=True, title="Cover"),
+            chapter(1, image("logo.png"), front=True, title="Color Inserts"),
+            chapter(2, text(PROSE)),
+        ])
+        load(pg, book, tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") is None
+
+    def test_an_appended_chapter_moves_the_end_of_the_volume(self, pg, tmp_path):
+        story = load(pg, _illustrated(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [chapter(0, text("A wholly new chapter arrived."))])
+        load(pg, extra, tmp_path, "--append-to-story", story)
+        assert value(pg, "SELECT COUNT(*) FROM assets WHERE first_chapter_order = 8") == 1
+
+    def test_inserts_never_unlock_at_a_partial_end(self, pg, tmp_path, monkeypatch):
+        from ingestion.loader import chapters as loader_chapters
+
+        real = loader_chapters.insert_chapter
+
+        def stop_at_chapter_five(cursor, story_id, data, *args):
+            if data["order"] == 5:
+                raise RuntimeError("interrupted")
+            real(cursor, story_id, data, *args)
+
+        monkeypatch.setattr(loader_chapters, "insert_chapter", stop_at_chapter_five)
+        with pytest.raises(RuntimeError):
+            load(pg, _illustrated(tmp_path), tmp_path)
+        # Only chapter 2 is in: the insert waits for the volume's real end.
+        assert value(pg, """SELECT a.first_chapter_order FROM assets a
+                            JOIN chapter_blocks cb ON cb.image_src = a.href
+                            WHERE cb.block_index = 0 AND cb.chapter_id IN
+                                (SELECT chapter_id FROM chapters WHERE title = 'Color Inserts')""") is None
+
+    def test_an_append_after_an_interrupted_load_keeps_inserts_hidden(self, pg, tmp_path, monkeypatch):
+        book = _illustrated(tmp_path)
+        with monkeypatch.context() as patch:
+            self._fail_at(patch, 5)
+            with pytest.raises(RuntimeError):
+                load(pg, book, tmp_path)
+        story = value(pg, "SELECT story_id FROM stories")
+        extra = Book(tmp_path, "b", "more", [chapter(0, text("A wholly new chapter arrived."))])
+        load(pg, extra, tmp_path, "--append-to-story", story)
+        insert = """SELECT a.first_chapter_order FROM assets a JOIN chapter_blocks cb ON cb.image_src = a.href
+                    JOIN chapters c USING (chapter_id) WHERE c.title = 'Color Inserts' AND cb.block_index = 0"""
+        assert value(pg, insert) is None
+        assert value(pg, "SELECT COUNT(*) FROM chapters WHERE metadata ? 'load_pending'") > 0
+
+    def test_a_finished_load_leaves_no_mark(self, pg, tmp_path):
+        load(pg, _illustrated(tmp_path), tmp_path)
+        assert value(pg, "SELECT COUNT(*) FROM chapters WHERE metadata ? 'load_pending'") == 0
+
+    def test_a_character_page_appended_as_front_matter_is_not_appended_twice(self, pg, tmp_path):
+        story = load(pg, _illustrated(tmp_path), tmp_path)["story_id"]
+        page = chapter(0, image("cast.png"), title="Characters")
+        extra = Book(tmp_path, "b", "cast", [page])
+        load(pg, extra, tmp_path, "--append-to-story", story)
+        with pg, pg.cursor() as cur:  # as appended before character pages became ordinary chapters
+            old = chapter_content_hash({**page, "is_front_matter": True})
+            cur.execute("UPDATE chapters SET content_hash = %s WHERE title = 'Characters'", (old,))
+        assert load(pg, extra, tmp_path, "--append-to-story", story)["chapters_written"] == 0
+
+
+class TestCharacterPages:
+    GALLERY = "Character Design Concept Gallery"
+
+    def _old_json(self, tmp_path) -> Book:
+        """As extracted before character pages became ordinary chapters."""
+        return Book(tmp_path, "a", "s", [
+            chapter(0, text(PROSE)),
+            chapter(1, image("gallery.png"), front=True, title=self.GALLERY),
+        ])
+
+    def test_an_old_flag_is_cleared_and_the_images_anchored(self, pg, tmp_path):
+        book = self._old_json(tmp_path)
+        story = load(pg, book, tmp_path)["story_id"]
+        assert value(pg, "SELECT is_front_matter FROM chapters WHERE title = %s", self.GALLERY) is False
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 1
+        again = load(pg, book, tmp_path)
+        assert (again["story_id"], again["chapters_written"]) == (story, 0)
+
+    def test_character_pages_are_appended_with_the_chapter_in_file_order(self, pg, tmp_path):
+        story = load(pg, _three(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [
+            chapter(0, image("cast.png"), front=True, title="Characters"),
+            chapter(1, text("A wholly new chapter arrived."), title="The Gate"),
+        ])
+        result = load(pg, extra, tmp_path, "--append-to-story", story)
+        assert (result["chapters_written"], result["chapters_skipped"]) == (2, 0)
+        assert rows(pg, """SELECT chapter_order, title, is_front_matter FROM chapters
+                           WHERE chapter_order > 2 ORDER BY 1""") == [
+            (3, "Characters", False), (4, "The Gate", False)]
+        assert value(pg, "SELECT first_chapter_order FROM assets") == 3
+        again = load(pg, extra, tmp_path, "--append-to-story", story)
+        assert (again["chapters_written"], again["chapters_skipped"]) == (0, 2)
+        assert value(pg, "SELECT COUNT(*) FROM chapters") == 5
+
+    def test_character_pages_alone_are_appended(self, pg, tmp_path):
+        story = load(pg, _three(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [
+            chapter(0, image("cast.png"), title="Characters"),
+            chapter(1, image("more.png"), title="Character Gallery"),
+        ])
+        assert load(pg, extra, tmp_path, "--append-to-story", story)["chapters_written"] == 2
+
+    def test_two_story_chapters_are_still_refused(self, pg, tmp_path):
+        story = load(pg, _three(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [
+            chapter(0, text("One new chapter here.")), chapter(1, text("Another new one.")),
+            chapter(2, image("cast.png"), title="Characters"),
+        ])
+        with pytest.raises(LoadError, match="JSON has 2"):
+            load(pg, extra, tmp_path, "--append-to-story", story)
+        assert value(pg, "SELECT COUNT(*) FROM chapters") == 3
+
+
 class TestDiff:
     def test_removed_tail_is_deleted_and_caches_invalidated(self, pg, tmp_path):
         book = _three(tmp_path)
@@ -342,7 +576,7 @@ class TestAppendToStory:
         assert chapters_of(pg, story)[-1] == (3, "Chapter 3")
 
     def test_needs_exactly_one_chapter_and_an_existing_story(self, pg, tmp_path):
-        with pytest.raises(LoadError, match="exactly one"):
+        with pytest.raises(LoadError, match="at most one"):
             load(pg, _three(tmp_path), tmp_path, "--append-to-story", "0" * 32)
         with pytest.raises(LoadError, match="No story"):
             load(pg, self._extra(tmp_path), tmp_path, "--append-to-story", "0" * 32)

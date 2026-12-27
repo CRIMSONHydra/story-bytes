@@ -25,9 +25,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root, fo
 
 from ingestion import db, gemini  # noqa: E402
 from ingestion.jsonl import emit_event  # noqa: E402
+from ingestion.front_matter import is_character_page  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir, tag_assets  # noqa: E402
 from ingestion.loader.chapters import (  # noqa: E402
-    ImageSources, LoadError, append_chapter, check_diff_conflicts, sync_chapters, validate_input,
+    ImageSources, LoadError, append_chapters, check_diff_conflicts, sync_chapters, validate_input,
 )
 from ingestion.loader.embed import block_coverage, embed_assets, embed_blocks  # noqa: E402
 from ingestion.loader.story import (  # noqa: E402
@@ -37,7 +38,12 @@ from ingestion.loader.story import (  # noqa: E402
 
 def load_json_data(file_path: Path) -> Dict[str, Any]:
     with open(file_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    # JSON extracted before character pages became ordinary chapters still flags them.
+    for chapter in data.get("chapters", []):
+        if is_character_page(chapter.get("title")):
+            chapter["is_front_matter"] = False
+    return data
 
 
 def _commit_marker(job_id: Optional[str]):
@@ -61,8 +67,10 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
     validate_input(json_dir, chapters)
 
     if args.append_to_story:
-        if len(chapters) != 1:
-            raise LoadError(f"--append-to-story needs exactly one chapter, the JSON has {len(chapters)}")
+        story_chapters = [c for c in chapters if not is_character_page(c.get("title"))]
+        if len(chapters) != 1 and len(story_chapters) > 1:
+            raise LoadError("--append-to-story takes at most one chapter besides character pages, "
+                            f"the JSON has {len(story_chapters)}")
         with conn, conn.cursor() as cur:
             cur.execute("SELECT story_id, title, content_type FROM stories "
                         "WHERE story_id = %s AND account_id = %s",
@@ -73,7 +81,7 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
         story_id, title, content_type = str(row[0]), row[1], row[2]
         emit_event("progress", stage="story", story_id=story_id)
         images = ImageSources(json_dir, story_dir(data_dir, story_id))
-        counts = append_chapter(conn, story_id, chapters[0], images, _commit_marker(args.job_id))
+        counts = append_chapters(conn, story_id, chapters, images, _commit_marker(args.job_id))
         return story_id, title, content_type, counts, images
 
     if args.source_path and not args.source_path.is_file():

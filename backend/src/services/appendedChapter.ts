@@ -1,7 +1,7 @@
-/** An upload as the one chapter that appending it to a story adds. */
+/** An upload as what appending it to a story adds: one chapter, plus its character pages. */
 
 import { nextChapterOrder } from './chapterOrder';
-import { defaultChapterTitle, toSingleChapter, type Extraction } from './extraction';
+import { defaultChapterTitle, toAppendedChapters, type Extraction } from './extraction';
 
 export const appendedChapter = async (
   extraction: Extraction,
@@ -10,5 +10,5 @@ export const appendedChapter = async (
 ): Promise<Extraction> => {
   // Numbered like the extractors number theirs: the chapter at order 0 is "Chapter 1".
   const fallback = defaultChapterTitle(filePath, (await nextChapterOrder(target.storyId)) + 1);
-  return toSingleChapter(extraction, target.title, fallback);
+  return toAppendedChapters(extraction, target.title, fallback);
 };

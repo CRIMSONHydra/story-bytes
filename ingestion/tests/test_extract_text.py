@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-from ingestion.extract_text import build_chapters, split_chapters
+from ingestion.extract_text import build_chapters, chapters_from_pairs, split_chapters, story_data
+from ingestion.load_to_db import load_json_data
 from ingestion.tests.helpers import result_event, run_script
 
 
@@ -114,3 +115,11 @@ class TestTextCli:
         bad = tmp_path / "bad.pdf"
         bad.write_bytes(b"junk")
         assert run_script("extract_pdf.py", bad, "-o", tmp_path / "out").returncode == 1
+
+
+def test_character_pages_are_marked_in_the_written_json(tmp_path):
+    data = story_data("T", "t", chapters_from_pairs([("Characters", "Rudy."), ("Chapter 1", "Prose.")], "T"))
+    path = tmp_path / "t.json"
+    path.write_text(json.dumps(data))
+    loaded = load_json_data(path)["chapters"]
+    assert [(c["is_character_page"], c["is_front_matter"]) for c in loaded] == [(True, False), (False, False)]

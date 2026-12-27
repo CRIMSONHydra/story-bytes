@@ -5,7 +5,7 @@
 
 import { randomUUID } from 'crypto';
 import { execFileSync } from 'child_process';
-import { mkdir, mkdtemp, readdir, rm } from 'fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import type { Express } from 'express';
@@ -99,8 +99,8 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     return storyId;
   };
 
-  /** Stage a two-page flat CBZ and run the ingest job on it, as the worker does. */
-  const upload = async (targetStoryId?: string, title?: string) => {
+  /** Stage a CBZ (two flat pages by default) and run the ingest job on it, as the worker does. */
+  const upload = async (targetStoryId?: string, title?: string, pages = ['p1.png', 'p2.png']) => {
     const jobId = randomUUID();
     const workDir = join(dir, `work-${jobId}`);
     await mkdir(workDir);
@@ -110,8 +110,8 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
       'import sys, zipfile, base64',
       'png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpMZwAAAABJRU5ErkJggg==")',
       'z = zipfile.ZipFile(sys.argv[1], "w")',
-      'z.writestr("p1.png", png + sys.argv[2].encode()); z.writestr("p2.png", png + b"2" + sys.argv[2].encode())',
-    ].join('\n'), filePath, jobId]);
+      'for name in sys.argv[3:]: z.writestr(name, png + name.encode() + sys.argv[2].encode())',
+    ].join('\n'), filePath, jobId, ...pages]);
     await progress.createIngestJob(jobId, { filename, storyId: targetStoryId });
     const storyId = await ingest.runIngestPipeline(
       jobId, { filePath, workDir, filename, ext: '.cbz', targetStoryId, title });
@@ -164,6 +164,61 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     }
     expect(await pendingDirs()).toEqual([]);
     expect((await confirm(jobId, { as: 'volume' })).status).toBe(409);
+  }, 120_000);
+
+  const WITH_CHARACTERS = ['Chapter 1/p1.png', 'Characters/p1.png'];
+
+  it('holds a chapter with a character page, then appends both in order', async () => {
+    const storyId = await addStory('Iron Garden', 4);
+    const { jobId } = await upload(undefined, undefined, WITH_CHARACTERS);
+    const waiting = await job(jobId);
+    expect(waiting.status).toBe('awaiting_confirmation');
+    // The marker survives in the kept extraction, which the confirmed load reads.
+    const [kept] = await pendingDirs();
+    const json = JSON.parse(await readFile(join(dir, 'data', 'pending', kept, 'iron_garden 04.json'), 'utf8'));
+    expect(json.chapters.map((c: { is_character_page: boolean }) => c.is_character_page)).toEqual([false, true]);
+
+    expect((await confirm(jobId, { as: 'chapter', storyId, title: 'The Gate' })).status).toBe(202);
+    expect(await runContinue()).toBe(storyId);
+    expect((await chaptersOf(storyId)).slice(5)).toEqual([
+      { chapter_order: 5, title: 'The Gate' }, { chapter_order: 6, title: 'Characters' },
+    ]);
+    const flags = await pool.query('SELECT 1 FROM chapters WHERE story_id = $1 AND is_front_matter', [storyId]);
+    expect(flags.rows).toEqual([]);
+    const anchors = await pool.query<{ o: number }>(
+      'SELECT first_chapter_order AS o FROM assets WHERE story_id = $1 ORDER BY 1', [storyId]);
+    expect(anchors.rows.map((r) => r.o)).toEqual([5, 6]);
+  }, 120_000);
+
+  it('takes the default title from the story chapter when a character page comes first', async () => {
+    const storyId = await addStory('Iron Garden', 4);
+    const { jobId } = await upload(undefined, undefined, ['Characters/p1.png', 'The Gate/p1.png']);
+
+    expect((await confirm(jobId, { as: 'chapter', storyId })).status).toBe(202);
+    expect(await runContinue()).toBe(storyId);
+    expect((await chaptersOf(storyId)).slice(5)).toEqual([
+      { chapter_order: 5, title: 'Characters' }, { chapter_order: 6, title: 'The Gate' },
+    ]);
+  }, 120_000);
+
+  it('appends every character page of a file with no story chapter', async () => {
+    const storyId = await addStory('Iron Garden', 4);
+    const { jobId } = await upload(undefined, undefined, ['Character Gallery/p1.png', 'Characters/p1.png']);
+    expect((await job(jobId)).status).toBe('awaiting_confirmation');
+    expect((await confirm(jobId, { as: 'chapter', storyId })).status).toBe(202);
+    expect(await runContinue()).toBe(storyId);
+    expect((await chaptersOf(storyId)).slice(5)).toEqual([
+      { chapter_order: 5, title: 'Character Gallery' }, { chapter_order: 6, title: 'Characters' },
+    ]);
+  }, 120_000);
+
+  it('treats two story chapters and a character page as a volume, and refuses to append them', async () => {
+    const pages = ['Chapter 1/p1.png', 'Chapter 2/p1.png', 'Characters/p1.png'];
+    const { storyId } = await upload(undefined, undefined, pages);
+    expect(await chaptersOf(storyId as string)).toHaveLength(3);
+    const target = await addStory('Other', 1);
+    await expect(upload(target, undefined, pages)).rejects.toThrow(/2 chapters/);
+    expect(await chaptersOf(target)).toHaveLength(2);
   }, 120_000);
 
   it('titles an appended comic after its file, not the extractor default', async () => {
@@ -350,7 +405,6 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
   }, 120_000);
 
   it('has a migration that can run twice', async () => {
-    const { readFile } = await import('fs/promises');
     const sql = await readFile(join(ROOT, 'db/migrations/1700000000016_ingest_confirmation.sql'), 'utf8');
     const up = sql.split('-- Down Migration')[0];
     await pool.query(up);

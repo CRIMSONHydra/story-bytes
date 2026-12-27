@@ -9,7 +9,8 @@ import { resolve } from 'path';
 import { rm, unlink } from 'fs/promises';
 
 import {
-  defaultChapterTitle, extractionName, isBreakless, meaningfulTitle, readExtraction, type Extraction,
+  defaultChapterTitle, extractionName, isBreakless, meaningfulTitle, readExtraction, storyChapters,
+  type Extraction,
 } from '../../services/extraction';
 import { discardPending, keepUpload } from '../../services/pendingUploads';
 import { runPythonJson } from '../../services/pythonRunner';
@@ -46,7 +47,7 @@ const awaitConfirmation = async (
     as: 'chapter',
     targetStoryId: best?.storyId ?? null,
     nextChapterOrder: best ? (best.lastChapterOrder ?? 0) + 1 : null,
-    title: meaningfulTitle(extraction.chapters.find((c) => !c.is_front_matter)?.title)
+    title: meaningfulTitle(storyChapters(extraction)[0]?.title)
       ?? defaultChapterTitle(data.filename, (best?.lastChapterOrder ?? -1) + 2),
     candidates,
     volumeNumber: data.volumeNumber,

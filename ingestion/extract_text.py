@@ -20,12 +20,12 @@ try:  # dual import: package (pytest / -m) vs standalone (ingestion/ on sys.path
     from ingestion.extractor_common import (
         ABBREVIATED_HEADING, NAMED_HEADING, NUMBERED_HEADING, run_extraction, volume_hint, write_output,
     )
-    from ingestion.front_matter import is_front_matter
+    from ingestion.front_matter import is_character_page, is_front_matter
 except ImportError:  # pragma: no cover - standalone CLI
     from extractor_common import (
         ABBREVIATED_HEADING, NAMED_HEADING, NUMBERED_HEADING, run_extraction, volume_hint, write_output,
     )
-    from front_matter import is_front_matter
+    from front_matter import is_character_page, is_front_matter
 
 _HEADING = re.compile(r"^\s{0,3}#{1,3}\s+(.*\S)\s*$")
 _MAX_HEADING_CHARS = 80
@@ -73,6 +73,7 @@ def chapters_from_pairs(pairs: List[Tuple[str, str]], title_hint: str) -> List[d
                 "title": name,
                 "order": i,
                 "is_front_matter": is_front_matter(name, body),
+                "is_character_page": is_character_page(name),
                 "content": [{"type": "text", "text": body}],
                 "text": body,
                 "raw_html": [],

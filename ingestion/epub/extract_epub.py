@@ -14,11 +14,11 @@ from lxml import etree
 
 try:  # dual import: package (pytest / -m) vs standalone CLI
     from ingestion.extractor_common import ImageWriter, run_extraction, volume_hint, write_output
-    from ingestion.front_matter import is_front_matter
+    from ingestion.front_matter import is_character_page, is_front_matter
 except ImportError:  # pragma: no cover - standalone CLI
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from extractor_common import ImageWriter, run_extraction, volume_hint, write_output
-    from front_matter import is_front_matter
+    from front_matter import is_character_page, is_front_matter
 
 MAX_INFERRED_TITLE_CHARS = 80
 
@@ -307,6 +307,7 @@ def build_chapters(book: epub.EpubBook) -> List[dict]:
                 "title": title,
                 "order": order,
                 "is_front_matter": is_front_matter(title, text),
+                "is_character_page": is_character_page(title),
                 "sources": [documents[i].get_name() for i in members],
                 "source_ids": [documents[i].get_id() for i in members],
                 "content": blocks,

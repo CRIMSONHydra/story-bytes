@@ -151,7 +151,7 @@ class TestEnrichmentRuns:
             enrich.enrich_story(story, MagicMock())
         with pg, pg.cursor() as cur:
             cur.execute("SELECT enriched_metadata FROM assets WHERE enriched_metadata <> '{}'")
-            assert cur.fetchall() == [({"characters": [], "names_checked": True},)]
+            assert cur.fetchall() == [({"characters": [], "names_checked": True, "checked_at": 1},)]
 
     @pytest.mark.parametrize("replies, code", [([None, None], 1), ([None, {"scene": "s"}], None)])
     def test_exits_1_only_when_every_attempted_asset_failed(self, pg, monkeypatch, capsys, replies, code):

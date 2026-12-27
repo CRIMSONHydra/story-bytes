@@ -30,14 +30,16 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
 | Ingestion | Six formats, background jobs with timeouts, cancel and restart recovery; break-less uploads wait for confirmation; content-hash diff |
 | Reading position | Current chapter and furthest chapter read, per profile, editable |
 | Knowledge graph | Series-wide, one node per character, every fact quoted from its chapter |
-| Images | Disk asset store; spoiler-safe portraits, cached, capped per day, self-healing |
+| Images | Disk asset store; spoiler-safe portraits, cached, capped per day, self-healing; character galleries read in place, colour-insert art unlocked at the end of its volume |
 | Accounts | Optional `AUTH_MODE=accounts`: login page, sessions, private libraries, per-account limits and usage |
 | Models | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-nano-banana-3`, `gemini-4-helium` (graph), `gemini-embedding-2` (1536) |
 | Operations | Docker Compose (PostgreSQL 19), migrate at boot, unprivileged backend, loopback by default, CI with drift check and image smoke test |
-| Tests | Backend 643 unit + 242 integration, frontend 205, Python 727 |
+| Tests | Backend 665 unit + 253 integration, frontend 205, Python 766 |
 
 ## Known limitations
 
+- Legacy insert titles that migration 012 never flagged ("Color Gallery", "Color Pages", "Insert",
+  "Illustration Gallery") stay anchored where the page sits until the story is re-ingested.
 - Comic citations reach the chapter, not the cited page.
 - No quotas or billing (see "Before opening signup").
 - The old seed dump (full book text) is still in git history and in previously published Docker Hub images.
@@ -63,8 +65,11 @@ Signup is off by default. Do not turn it on for the public until these are done:
 - [ ] Local library: rebuild the graph of vols 3-5 and vol 2 chapters 13-14 with the evidence-checked
   extractor (about $27 at about $0.67 per chapter; the Google project's monthly spend cap stopped the
   2026-12-27 run). The new empty-reply warning in the extraction log says whether 13-14 were blocked.
-- [ ] Rerun the vol 1 eval after the guard's proper-name rule (last measured: 0/13 leaks, helpfulness 5/8,
-  before that rule); then look at the retrieval miss on `help-green-hair`
+- [ ] Local library: after migration 021, describe the newly visible gallery and colour-insert images
+  (none has a description yet, so image search cannot find them): re-extract and re-load each volume
+  with `--tag-images`, then run a backfill
+- [ ] Rerun the vol 1 eval after the guard's read-text exemption (last measured: 0/13 leaks, helpfulness 5/8,
+  before that change); then look at the retrieval miss on `help-green-hair`
 - [ ] Graph extraction keeps generic nouns as entity names ("midwife", "magical power"); filter them or
   tighten the prompt before the next full rebuild
 - Deferred from the improvement plan: chapter micro-summaries retrieval tier and reranker, comic reference

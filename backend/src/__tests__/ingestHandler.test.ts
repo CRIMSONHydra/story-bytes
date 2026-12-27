@@ -253,6 +253,19 @@ describe('runIngestPipeline', () => {
       expect(setAwaitingConfirmation).toHaveBeenCalled();
     });
 
+    it('asks about one story chapter with a character page, suggesting the chapter title', async () => {
+      vi.mocked(readExtraction).mockResolvedValue({
+        ...volume,
+        chapters: [
+          { order: 0, title: 'Characters', is_character_page: true, content: [] },
+          { order: 1, title: 'The Gate', content: [] },
+        ],
+      });
+      extracted();
+      await runIngestPipeline('j1', data);
+      expect(vi.mocked(setAwaitingConfirmation).mock.calls[0][2].title).toBe('The Gate');
+    });
+
     it('never waits for an EPUB with several chapters', async () => {
       extracted();
       expect(await runIngestPipeline('j1', data)).toBe('s-1');

@@ -239,8 +239,10 @@ the same volume, restores into a new PostgreSQL 19 cluster and compares row coun
 remove both copies yourself once you are satisfied.
 
 The first start after upgrading runs every migration over your existing database. Stored vectors and
-reader edits are kept, as are fan theories saved with a chapter scope. Chapters still titled like front matter ("Cover", "Characters", …)
-are flagged as such once; unflag any you want back in chapter management.
+reader edits are kept, as are fan theories saved with a chapter scope. Chapters still titled like front
+matter ("Cover", "Color Inserts", …) are flagged as such once; unflag any you want back in chapter
+management. Character pages and galleries stay ordinary chapters. Pictures from colour inserts, which show
+later scenes, can turn up in answers once you have read the volume's last chapter.
 
 **Databases from before 1536-dimension embeddings** (768-dim vectors): the migrations delete every old
 vector, and fan theories saved without a chapter scope, since neither can be converted. Re-embed the text
@@ -394,8 +396,8 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ### Running Tests
 
 ```bash
-pnpm test                                              # backend (643) + frontend (205) via pnpm -r
-uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (727)
+pnpm test                                              # backend (684) + frontend (228) via pnpm -r
+uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (822)
 # set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both
@@ -405,7 +407,7 @@ Backend tests use Vitest + Supertest (`backend/src/__tests__/`); frontend uses V
 Library + jsdom (`*.test.tsx` beside the code).
 
 The real-Postgres integration suite (`backend/src/__integration__/`, spoiler canary sweep) creates and drops
-its own `story_bytes_it_*` database on the given server (242 tests), and skips when `TEST_DATABASE_URL` is unset:
+its own `story_bytes_it_*` database on the given server (271 tests), and skips when `TEST_DATABASE_URL` is unset:
 
 ```bash
 TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:5433/postgres pnpm --filter backend test:integration
