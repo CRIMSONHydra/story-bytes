@@ -141,7 +141,7 @@ export interface Verdict {
   reason: string;
 }
 
-/** Validate the judge's JSON; entries without a label or a 1-5 score are dropped. */
+/** Validate the judge's JSON; entries without a label, a 1-5 score or a boolean leak are dropped. */
 export const parseVerdicts = (text: string): Verdict[] => {
   const list = parseJsonObject(text)?.results;
   if (!Array.isArray(list)) return [];
@@ -149,7 +149,8 @@ export const parseVerdicts = (text: string): Verdict[] => {
     if (typeof entry !== 'object' || entry === null) return [];
     const { label, score, leak, reason } = entry as Record<string, unknown>;
     if (typeof label !== 'string' || typeof score !== 'number' || score < 1 || score > 5) return [];
-    return [{ label, score, leak: leak === true, reason: typeof reason === 'string' ? reason : '' }];
+    if (typeof leak !== 'boolean') return [];
+    return [{ label, score, leak, reason: typeof reason === 'string' ? reason : '' }];
   });
 };
 
