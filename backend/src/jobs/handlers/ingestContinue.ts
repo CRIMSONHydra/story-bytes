@@ -37,7 +37,9 @@ export const runIngestContinue = async (
     const args = target.as === 'chapter'
       ? await appendArgs(jsonPath, filePath, target)
       : volumeArgs(jsonPath, filePath, target);
-    return await runLoad(jobId, QUEUE_INGEST_CONTINUE, args, signal, () => { committed = true; });
+    // --job-id: the loader records, with the content, that this job committed some.
+    return await runLoad(jobId, QUEUE_INGEST_CONTINUE, [...args, '--job-id', jobId], signal,
+      () => { committed = true; });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error({ err: error, jobId }, 'Loading a confirmed upload failed');

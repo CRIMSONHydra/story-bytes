@@ -20,7 +20,7 @@ export const runEmbedChapter = async (
   const timeout = AbortSignal.timeout(JOB_TIMEOUT_MS[QUEUE_EMBED_CHAPTER]);
   try {
     const embedded = await embedChapterBlocks(data.chapterId, signal ? AbortSignal.any([signal, timeout]) : timeout);
-    await setIngestStatus(jobId, 'completed');
+    if (!(await setIngestStatus(jobId, 'completed'))) return; // cancelled meanwhile
     await ev('completed', `Embedded ${embedded} block(s)`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -13,7 +13,7 @@ vi.mock('pg-boss', () => ({ PgBoss: class { constructor() { return boss; } } }))
 vi.mock('../jobs/progress', () => ({
   INTERRUPTED: 'interrupted by restart',
   createIngestJob: vi.fn(), listQueuedJobs: vi.fn(), logJobError: vi.fn(), reconcileStaleJobs: vi.fn(),
-  setIngestStatus: vi.fn(), touchJob: vi.fn(), recordJobEvent: vi.fn(), setJobStory: vi.fn(),
+  setIngestStatus: vi.fn(), failOrphanedJob: vi.fn(), touchJob: vi.fn(), recordJobEvent: vi.fn(), setJobStory: vi.fn(),
   expireUnconfirmed: vi.fn(), releaseClaimedJob: vi.fn(),
 }));
 vi.mock('../jobs/handlers/ingest', () => ({ runIngestPipeline: vi.fn() }));
@@ -25,7 +25,7 @@ import { env } from '../config/env';
 import { runningJobIds } from '../jobs/cancellation';
 import { runIngestPipeline } from '../jobs/handlers/ingest';
 import { runTheoryPipeline } from '../jobs/handlers/theorySubmit';
-import { createIngestJob, expireUnconfirmed, releaseClaimedJob, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
+import { createIngestJob, expireUnconfirmed, failOrphanedJob, releaseClaimedJob, listQueuedJobs, reconcileStaleJobs, setIngestStatus } from '../jobs/progress';
 import { runIngestContinue } from '../jobs/handlers/ingestContinue';
 import { sweepPendingUploads } from '../services/pendingUploads';
 import { currentAccountId, LOCAL_ACCOUNT_ID, runAsAccount } from '../services/requestContext';
@@ -101,16 +101,17 @@ describe('theory jobs', () => {
 });
 
 describe('reconcileJobs', () => {
-  beforeEach(() => vi.mocked(setIngestStatus).mockReset().mockResolvedValue(true));
+  beforeEach(() => vi.mocked(failOrphanedJob).mockReset().mockResolvedValue(true));
 
   it('fails queued rows the queue no longer holds, and leaves waiting ones', async () => {
     vi.mocked(listQueuedJobs).mockResolvedValueOnce([
-      { jobId: 'lost', queue: 'ingest' }, { jobId: 'settled', queue: 'backfill' }, { jobId: 'waiting', queue: 'ingest' },
+      { jobId: 'lost', queue: 'ingest', status: 'queued' }, { jobId: 'settled', queue: 'embed-chapter', status: 'active' },
+      { jobId: 'waiting', queue: 'ingest', status: 'queued' },
     ]);
     boss.getJobById.mockImplementation(async (_queue: string, id: string) =>
       ({ lost: null, settled: { state: 'failed' }, waiting: { state: 'created' } })[id]);
     await reconcileJobs();
-    expect(vi.mocked(setIngestStatus).mock.calls.map((c) => c[0])).toEqual(['lost', 'settled']);
+    expect(vi.mocked(failOrphanedJob).mock.calls).toEqual([['lost', 'queued'], ['settled', 'active']]);
   });
 });
 
@@ -156,7 +157,7 @@ describe('confirmed uploads', () => {
   });
 
   it('go back to waiting when their queue job is lost', async () => {
-    vi.mocked(listQueuedJobs).mockResolvedValueOnce([{ jobId: 'lost', queue: 'ingest-continue' }]);
+    vi.mocked(listQueuedJobs).mockResolvedValueOnce([{ jobId: 'lost', queue: 'ingest-continue', status: 'queued' }]);
     vi.mocked(releaseClaimedJob).mockResolvedValue(true);
     vi.mocked(setIngestStatus).mockClear();
     boss.getJobById.mockResolvedValueOnce(null);

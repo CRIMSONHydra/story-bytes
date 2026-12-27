@@ -82,6 +82,15 @@ def test_relink_takes_the_series_lock(pg):
         cur.execute("UPDATE stories SET series_title = 'Saga', volume_number = 1")
     with pg.cursor() as cur:
         series.relink_series(cur, story)
-        cur.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted")
-        assert cur.fetchone()[0] >= 1
+        # This session's own locks, by the keys a series edit takes: the account's, then the title's.
+        cur.execute(
+            """SELECT count(*) FROM pg_locks l,
+                      (SELECT unnest(ARRAY[hashtext('series:' || account_id::text),
+                                           hashtext(account_id::text || ':Saga')])::bigint AS key
+                       FROM stories WHERE story_id = %s) AS expected
+               WHERE l.locktype = 'advisory' AND l.granted AND l.pid = pg_backend_pid()
+                 AND ((l.classid::bigint << 32) | l.objid::bigint) = expected.key""",
+            (story,),
+        )
+        assert cur.fetchone()[0] == 2
     pg.rollback()

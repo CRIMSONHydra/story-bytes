@@ -74,6 +74,11 @@ describe('cross-site writes', () => {
 describe('cross-site GET /recap', () => {
   const get = (path: string, headers: Record<string, string> = {}) => request(createApp()).get(path).set(headers);
 
+  it('403s a same-site request without an Origin (an image from another port)', async () => {
+    expect((await get(RECAP, { 'Sec-Fetch-Site': 'same-site' })).status).toBe(403);
+    expect(buildRecap).not.toHaveBeenCalled();
+  });
+
   it.each([RECAP, `${RECAP}/`, RECAP.replace('recap', 'Recap')])('403s an <img>-style request to %s', async (path) => {
     const res = await get(path, { 'Sec-Fetch-Site': 'cross-site' });
     expect(res.status).toBe(403);
