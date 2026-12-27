@@ -64,6 +64,7 @@ class EntityIndex:
         self._canonical: Dict[str, str] = {}  # normalized canonical -> canonical display
         self._names: Dict[str, Set[str]] = {}  # normalized full name/alias -> canonicals
         self._tokens: Dict[str, Set[str]] = {}  # given name -> canonicals
+        self._surnames: Dict[str, Set[str]] = {}  # surname -> canonicals; only ever makes a token ambiguous
 
     def add(self, canonical_name: str, aliases: Iterable[str] = ()) -> None:
         canon_norm = normalize_name(canonical_name)
@@ -76,6 +77,8 @@ class EntityIndex:
             self._names.setdefault(variants[0], set()).add(canonical_name)
             # The given name (or a one-word name) only: a bare surname could be any of the family.
             self._tokens.setdefault(variants[-1], set()).add(canonical_name)
+            if len(variants) > 1:
+                self._surnames.setdefault(variants[1], set()).add(canonical_name)
 
     def _full_name(self, norm: str) -> Optional[str]:
         if norm in self._canonical:
@@ -83,7 +86,11 @@ class EntityIndex:
         return _only(self._names.get(norm))
 
     def _single_token(self, token: str) -> Optional[str]:
-        return _only(self._tokens.get(token))
+        """The one entity known by this given name, unless it is also another's surname."""
+        given = self._tokens.get(token)
+        if not given or _only(given | self._surnames.get(token, set())) is None:
+            return None
+        return _only(given)
 
     def resolve(self, name: str, llm_known_entity: Optional[str] = None) -> Optional[str]:
         """Return the canonical name this mention refers to, or None if it's new.

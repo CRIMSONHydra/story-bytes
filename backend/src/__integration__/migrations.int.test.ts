@@ -161,4 +161,20 @@ describe.skipIf(!hasDb)('migration replay (real Postgres)', () => {
     await pool.query(readFileSync(file, 'utf8').split('-- Down Migration')[0]);
     expect(await value('SELECT used FROM image_generation_account_days')).toBe(1);
   });
+
+  it('020 keeps image names that were already filtered when it is replayed', async () => {
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
+    await migrate('up');
+    const storyId = await story('Saga Vol. 6');
+    for (const [href, metadata] of [['old', { characters: ['x'] }], ['new', { characters: [], names_checked: true }]]) {
+      await insertRow(pool, 'assets', 'asset_id', {
+        story_id: storyId, href, enriched_metadata: JSON.stringify(metadata),
+      });
+    }
+
+    const file = resolve(__dirname, '../../../db/migrations/1700000000020_reenrich_assets.sql');
+    await pool.query(readFileSync(file, 'utf8').split('-- Down Migration')[0]);
+
+    expect(await value(`SELECT string_agg(href, ',') FROM assets WHERE enriched_metadata IS NOT NULL`)).toBe('new');
+  });
 });

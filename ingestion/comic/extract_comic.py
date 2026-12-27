@@ -300,24 +300,29 @@ def process_comic(
     writer = ImageWriter(output_dir, archive_path.stem)
     logger.info("Organized into %d chapter(s)", len(groups))
 
-    chapters = []
-    for i, (title, chapter_pages) in enumerate(groups):
+    chapters, skipped = [], 0
+    for title, chapter_pages in groups:
         chapter = build_chapter_data(
             chapter_pages,
-            chapter_order=i,
+            chapter_order=len(chapters),
             writer=writer,
             title=title,
             ocr_lang=ocr_lang,
             enable_ocr=enable_ocr,
             manga_ocr=manga_ocr,
         )
+        skipped += chapter.pop("skipped_pages")
+        if not chapter["content"]:  # every page unreadable: not a chapter, nor a boundary
+            continue
         chapters.append(chapter)
         logger.info(
             "  Chapter %d: %d pages, %d content blocks",
-            i + 1,
+            len(chapters),
             len(chapter_pages),
             len(chapter["content"]),
         )
+    if chapter_breaks is None:
+        breaks_detected = len(chapters) > 1
 
     data = {
         "title": archive_path.stem,
@@ -327,7 +332,7 @@ def process_comic(
         "content_type": content_type,
         "chapter_breaks_detected": breaks_detected,
         "volume_number_hint": volume_hint(archive_path.stem),
-        "skipped_pages": sum(chapter.pop("skipped_pages") for chapter in chapters),
+        "skipped_pages": skipped,
         "chapters": chapters,
     }
 

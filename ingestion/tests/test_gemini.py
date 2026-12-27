@@ -207,7 +207,7 @@ class TestReplyDiagnostics:
         assert "graph-extract" in message and "MAX_TOKENS" in message
         assert str(len(text)) in message and "Aria" not in message
 
-    @pytest.mark.parametrize("text", ['{"a": 1}', "null"])
+    @pytest.mark.parametrize("text", ['{"a": 1}', "null", "```json\nnull\n```"])
     def test_valid_json_reply_is_silent(self, usage, caplog, text):
         self._json(_reply(text, finish="STOP"))
         assert _warnings(caplog) == []

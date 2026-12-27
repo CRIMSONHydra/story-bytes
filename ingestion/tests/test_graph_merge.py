@@ -128,3 +128,11 @@ class TestIsAntonym:
     def test_non_antonyms(self):
         assert not is_antonym("ally_of", "parent_of")
         assert not is_antonym("ally_of", "ally_of")
+
+
+def test_a_given_name_that_is_also_a_surname_resolves_to_nobody():
+    index = EntityIndex()
+    index.add("Henry James")
+    index.add("James Potter")
+    assert index.resolve("James") is None
+    assert index.resolve("Henry") == "Henry James"

@@ -135,7 +135,10 @@ def insert_chapter(cursor, story_id: str, chapter: Dict[str, Any], order: int, r
          Json({"origin": origin}), chapter_content_hash(chapter),
          bool(chapter.get("is_front_matter", False))),
     )
-    chapter_id = cursor.fetchone()[0]
+    _insert_blocks(cursor, cursor.fetchone()[0], rows)
+
+
+def _insert_blocks(cursor, chapter_id: str, rows: List[Row]) -> None:
     for index, (block_type, text, image_src, image_alt) in enumerate(rows):
         cursor.execute(
             """INSERT INTO chapter_blocks (chapter_id, block_index, block_type, text_content,
@@ -220,6 +223,13 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
         order = chapter["order"]
         with conn, conn.cursor() as cur:
             old = existing.get(order)
+            if action == "moved_kept":
+                # Its blocks may still be an older loader's. The chapter row, and what hangs off it, stays.
+                kept = existing[moved[order]][0]
+                if _rows_differ(cur, kept, rows):
+                    cur.execute("DELETE FROM chapter_blocks WHERE chapter_id = %s", (kept,))
+                    _insert_blocks(cur, kept, rows)
+                    on_write(cur)
             for image in stored:
                 upsert_asset(cur, story_id, image)
             if action == "write":
@@ -238,7 +248,9 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
     counts["moved_kept"] = sorted(moved.values())
     # A moved chapter is still in the file, whatever its number.
     others = {o: row for o, row in existing.items() if o not in moved.values()}
-    counts["removed"], counts["kept"] = _remove_stale(conn, story_id, others, new_orders, mode)
+    # By the number each chapter of the file has in the story, not in the file.
+    in_story = {moved.get(order, order) for order in new_orders}
+    counts["removed"], counts["kept"] = _remove_stale(conn, story_id, others, in_story, mode)
     return counts
 
 

@@ -280,6 +280,17 @@ def test_an_unreadable_tiff_page_is_skipped_and_counted(tmp_path):
     assert data["chapters"][0]["sources"] == ["2.png"] and "skipped_pages" not in data["chapters"][0]
 
 
+def test_a_folder_with_no_readable_page_is_not_a_chapter(tmp_path):
+    src = tmp_path / "book.cbz"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr("a/1.tif", b"not a tiff")
+        archive.writestr("b/1.png", PNG)
+    data = json.loads(process_comic(src, tmp_path / "out").read_text())
+
+    assert [(c["title"], c["order"]) for c in data["chapters"]] == [("b", 0)]
+    assert data["chapter_breaks_detected"] is False and data["skipped_pages"] == 1
+
+
 class TestComicCli:
     def test_success_emits_result_line(self, tmp_path):
         src = make_cbz(tmp_path / "book.cbz", ["1.png", "2.png"])

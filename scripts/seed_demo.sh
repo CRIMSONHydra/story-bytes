@@ -7,6 +7,7 @@
 #                                              use http://localhost:5001 with ./run.sh --dev)
 #   GUTENBERG_ID  book number (default 1342, Pride and Prejudice)
 #   ADMIN_TOKEN   environment or .env; needed only when the server has one
+#   ALLOW_INSECURE=1  send the token or cookie over plain HTTP to another machine anyway
 #
 # ADMIN_TOKEN is for local mode (AUTH_MODE=local). A server in accounts mode needs a signed-in session
 # instead: set SESSION_COOKIE to the name=value cookie from your browser after signing in.
@@ -21,6 +22,13 @@ source scripts/lib/env_file.sh
 TOKEN="${ADMIN_TOKEN:-}"
 if [[ -z "$TOKEN" && -f .env ]]; then
   TOKEN="$(env_value ADMIN_TOKEN .env)"
+fi
+
+# A token or session cookie must not cross a network unencrypted.
+if [[ -n "$TOKEN${SESSION_COOKIE:-}" && "${ALLOW_INSECURE:-}" != 1 && ! "$BASE_URL" =~ ^https:// \
+      && ! "$BASE_URL" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$) ]]; then
+  echo "Refusing to send credentials to $BASE_URL over plain HTTP: use https://, or set ALLOW_INSECURE=1." >&2
+  exit 2
 fi
 
 file="dataset/gutenberg-$BOOK/pg$BOOK.epub"
