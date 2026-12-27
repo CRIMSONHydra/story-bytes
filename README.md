@@ -152,7 +152,8 @@ By default (`AUTH_MODE=local`) there is no login: one library, several reading p
 - Signup is limited to 5 an hour per address. Logging in again ends the session the browser presented.
 - There is no login page yet, so this mode is API-only for now.
 
-Apply the migrations first (`pnpm --filter backend migrate:up`; Docker does this at every start).
+Apply the migrations first (`pnpm build && node backend/dist/scripts/migrate.js`, which reads the root
+`.env`; Docker does this at every start).
 Books loaded from the command line go to the local account unless
 `load_to_db.py --account-id <uuid>` says otherwise.
 
@@ -169,6 +170,8 @@ It moves stories, profiles (with their reading progress), jobs and usage in one 
 built-in default profile stays behind for local mode; your account gets a copy that takes over its
 progress, notes and theories. It refuses an unknown email, a library with an upload, backfill or theory
 still queued or running, or a file the account already has, and running it again does nothing.
+
+Images a browser fetched before the claim can stay in its cache for up to a day.
 
 Moving back to `local` mode shows only the local account's library, never another account's.
 
@@ -209,6 +212,10 @@ scripts/upgrade_pg_volume.sh --dry-run                    # checks the volume, c
 scripts/upgrade_pg_volume.sh                              # PostgreSQL 18 volume -> 19
 docker compose up -d --build                              # applies the migrations on start
 ```
+
+If your `.env` set `DATA_DIR`, images and pending uploads are in that folder instead (a relative one is
+under `/app`): copy it too, with `docker compose cp app:/app/<DATA_DIR>/. ./data/`, and check that
+`data/` holds what you expect **before** `docker compose down`. The new setup always uses `/app/data`.
 
 The upgrade script dumps the database to `backups/`, moves the old cluster to `pg18-backup/` inside
 the same volume, restores into a new PostgreSQL 19 cluster and compares row counts. It deletes nothing;
