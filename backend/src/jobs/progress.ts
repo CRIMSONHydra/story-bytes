@@ -234,8 +234,8 @@ export const listAllJobSummaries = async (limit = 100): Promise<JobSummary[]> =>
 /**
  * Dedup on identical file bytes within the caller's library: the latest such job is reused if it is waiting for confirmation, if
  * it is still in flight (and showed life within the hour), or completed with a story that exists. A completed job whose story still has
- * unembedded text is not reused, so uploading the file again resumes the load. The block filter
- * mirrors ingestion/loader/embed.py.
+ * unembedded text or image descriptions is not reused, so uploading the file again resumes the load. The
+ * filters mirror ingestion/loader/embed.py.
  */
 export const findReusableJobBySha = async (sha: string): Promise<IngestJob | null> => {
   const { rows } = await pool.query<IngestJobRow>(
@@ -252,7 +252,11 @@ export const findReusableJobBySha = async (sha: string): Promise<IngestJob | nul
        WHERE c.story_id = latest.story_id AND cb.block_type = 'text'
          AND length(btrim(cb.text_content, E' \\t\\r\\n')) > 10
          AND NOT EXISTS (SELECT 1 FROM block_embeddings e
-                         WHERE e.block_id = cb.block_id AND e.model = $2)))`,
+                         WHERE e.block_id = cb.block_id AND e.model = $2))
+       AND NOT EXISTS (
+       SELECT 1 FROM assets a WHERE a.story_id = latest.story_id AND a.visual_description <> ''
+         AND NOT EXISTS (SELECT 1 FROM asset_embeddings e
+                         WHERE e.asset_id = a.asset_id AND e.model = $2)))`,
     [sha, EMBEDDING_MODEL_TAG, currentAccountId()],
   );
   return rows[0] ? mapJob(rows[0]) : null;

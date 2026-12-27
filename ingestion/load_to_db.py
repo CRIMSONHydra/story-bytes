@@ -112,7 +112,8 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
         chapters_written=counts["written"], chapters_skipped=counts["skipped"],
         chapters_removed=counts["removed"], chapters_kept=counts["kept"], images_stored=images.stored,
         images_skipped=images.skipped, text_blocks=text_blocks, embedded=embedded,
-        partial=embedded < text_blocks,
+        # A refused run can also leave image descriptions without vectors.
+        partial=embedded < text_blocks or rate_limited,
     )
     if result["partial"]:
         reason = ("Gemini rate limit reached" if rate_limited
@@ -120,8 +121,9 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
         next_step = ("the chapter's embeddings will finish when you resume, or re-upload the same file "
                      "to the same story." if args.append_to_story
                      else "upload or load the same file again to finish.")
-        result["message"] = (f"{text_blocks - embedded} of {text_blocks} text blocks have no embedding "
-                             f"({reason}). Content is saved; {next_step}")
+        missing = (f"{text_blocks - embedded} of {text_blocks} text blocks have no embedding"
+                   if embedded < text_blocks else "Some images have no description embedding")
+        result["message"] = f"{missing} ({reason}). Content is saved; {next_step}"
         logging.warning(result["message"])
     return result
 

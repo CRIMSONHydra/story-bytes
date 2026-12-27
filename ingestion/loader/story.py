@@ -125,13 +125,14 @@ def upsert_story(cursor, data: Dict[str, Any], options: StoryOptions) -> str:
 
     if story_id:
         logging.info("Story already exists. Updating...")
-        # An explicit flag wins; a filename hint only fills a gap, so corrections survive re-ingest.
+        # An explicit flag wins. Inferred values only fill the gaps of a row being adopted from before
+        # hash identity: afterwards an empty field may have been cleared on purpose.
         cursor.execute(
             """
             UPDATE stories AS s
             SET external_id = %s, title = %s, authors = %s, language = %s, content_type = %s,
-                series_title = COALESCE(%s, series_title, %s),
-                volume_number = COALESCE(%s, volume_number, %s),
+                series_title = COALESCE(%s, series_title, CASE WHEN external_id <> %s THEN %s::text END),
+                volume_number = COALESCE(%s, volume_number, CASE WHEN external_id <> %s THEN %s::int END),
                 source_sha256 = %s, source_path = COALESCE(%s, source_path), updated_at = NOW()
             FROM (SELECT story_id AS id, series_title AS old_series, volume_number AS old_volume
                   FROM stories WHERE story_id = %s FOR UPDATE) AS old
@@ -139,8 +140,8 @@ def upsert_story(cursor, data: Dict[str, Any], options: StoryOptions) -> str:
             RETURNING old.old_series, old.old_volume, s.series_title, s.volume_number
             """,
             (external_id, title, data.get("authors", []), data.get("language"), options.content_type,
-             options.series_title or None, compute_series_title(title or ""),
-             options.volume_number, hint,
+             options.series_title or None, external_id, compute_series_title(title or ""),
+             options.volume_number, external_id, hint,
              options.source_sha256, options.source_path, story_id),
         )
         old_series, old_volume, series_title, volume_number = cursor.fetchone()
