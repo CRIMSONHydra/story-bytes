@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from ingestion import enrich_images as enrich
 from ingestion.enrich_images import (
     _format_duration,
+    enrich_image,
     get_story_characters,
 )
 
@@ -191,3 +192,11 @@ class TestChapterScopedEnrichment:
 
     def test_unanchored_image_is_not_enriched(self, pg, monkeypatch):
         assert _enrich(monkeypatch, pg, _seed_image(pg, None)) is None
+
+
+def test_unreadable_image_counts_as_a_failed_asset(tmp_path):
+    client = MagicMock()
+    unreadable = tmp_path / "page.png"
+    unreadable.mkdir()  # exists, but read_bytes raises OSError
+    assert enrich_image(client, str(unreadable), "desc", "context", []) is None
+    client.models.generate_content.assert_not_called()
