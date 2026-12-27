@@ -190,6 +190,17 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     expect(anchors.rows.map((r) => r.o)).toEqual([5, 6]);
   }, 120_000);
 
+  it('takes the default title from the story chapter when a character page comes first', async () => {
+    const storyId = await addStory('Iron Garden', 4);
+    const { jobId } = await upload(undefined, undefined, ['Characters/p1.png', 'The Gate/p1.png']);
+
+    expect((await confirm(jobId, { as: 'chapter', storyId })).status).toBe(202);
+    expect(await runContinue()).toBe(storyId);
+    expect((await chaptersOf(storyId)).slice(5)).toEqual([
+      { chapter_order: 5, title: 'Characters' }, { chapter_order: 6, title: 'The Gate' },
+    ]);
+  }, 120_000);
+
   it('appends every character page of a file with no story chapter', async () => {
     const storyId = await addStory('Iron Garden', 4);
     const { jobId } = await upload(undefined, undefined, ['Character Gallery/p1.png', 'Characters/p1.png']);

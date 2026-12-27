@@ -36,7 +36,9 @@ const resolveTarget = async (target: ConfirmTarget, job: IngestJob, filePath: st
   }
   if (target.title) return target;
   const extraction = await readExtraction(join(pendingDir(job.jobId), extractionName(basename(filePath))));
-  const [chapter] = (await appendedChapter(extraction, filePath, target)).chapters;
+  const { chapters } = await appendedChapter(extraction, filePath, target);
+  // The title is the story chapter's, which character pages may precede.
+  const chapter = chapters.find((c) => !c.is_character_page) ?? chapters[0];
   return { ...target, title: chapter.title ?? undefined };
 };
 
