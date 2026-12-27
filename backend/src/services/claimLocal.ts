@@ -10,7 +10,7 @@ import type { PoolClient } from 'pg';
 import { pool } from '../db/pool';
 import { LOCAL_ACCOUNT_ID } from './requestContext';
 import { DEFAULT_USER_ID } from './spoilerScope';
-import { clearSeriesLinks } from './seriesLinks';
+import { clearSeriesLinks, lockSeries } from './seriesLinks';
 
 export interface Claimed {
   stories: number;
@@ -57,14 +57,30 @@ const assertMovable = async (client: PoolClient, accountId: string): Promise<voi
   }
 };
 
-/** Where both libraries hold a series of one name, joining them changes what came before what. */
-const unlinkJoinedSeries = async (client: PoolClient, accountId: string): Promise<void> => {
-  const { rows } = await client.query<{ story_id: string }>(
-    `SELECT l.story_id FROM stories l WHERE l.account_id = $1
+interface Joined {
+  story_id: string;
+  series_title: string;
+}
+
+/** Stories of the local library whose series the account also has. */
+const joinedSeries = async (client: PoolClient, accountId: string): Promise<Joined[]> => {
+  const { rows } = await client.query<Joined>(
+    `SELECT l.story_id, l.series_title FROM stories l WHERE l.account_id = $1
        AND l.series_title IN (SELECT series_title FROM stories WHERE account_id = $2)`,
     [LOCAL_ACCOUNT_ID, accountId],
   );
-  for (const { story_id: storyId } of rows) await clearSeriesLinks(client, storyId);
+  return rows;
+};
+
+/**
+ * Joining two series of one name changes what came before what, so the links of both are dropped. Call
+ * once the stories have moved: clearing is scoped to the account a story is in.
+ */
+const unlinkJoinedSeries = async (client: PoolClient, joined: Joined[]): Promise<void> => {
+  for (const { story_id: storyId, series_title: title } of joined) {
+    await lockSeries(client, storyId, [title]);
+    await clearSeriesLinks(client, storyId);
+  }
 };
 
 const move = async (client: PoolClient, table: string, accountId: string): Promise<number> => {
@@ -115,13 +131,14 @@ export const claimLocalLibrary = async (email: string): Promise<Claimed> => {
     await client.query('BEGIN');
     const accountId = await targetAccount(client, email);
     await assertMovable(client, accountId);
-    await unlinkJoinedSeries(client, accountId);
+    const joined = await joinedSeries(client, accountId);
     const claimed = {
       stories: await move(client, 'stories', accountId),
       users: await moveProfiles(client, accountId),
       jobs: await move(client, 'ingest_jobs', accountId),
       usage: await move(client, 'llm_usage', accountId),
     };
+    await unlinkJoinedSeries(client, joined);
     await client.query('COMMIT');
     return claimed;
   } catch (err) {

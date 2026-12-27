@@ -82,6 +82,57 @@ describe.skipIf(!hasDb)('claimLocalLibrary (real Postgres)', () => {
     expect(await profiles()).toHaveLength(3);
   });
 
+  it("drops the identity links of the account's volumes of a series the library joins", async () => {
+    const volume = (title: string, number: number, owner: string) => insertRow(pool, 'stories', 'story_id', {
+      title, series_title: 'Saga', volume_number: number, account_id: owner,
+    });
+    const entity = (storyId: string, name: string) => insertRow(pool, 'kg_entities', 'entity_id', {
+      story_id: storyId, entity_type: 'character', canonical_name: name, first_chapter_order: 1,
+    });
+    await volume('Local one', 1, LOCAL);
+    const two = await entity(await volume('Theirs two', 2, account), 'Alice');
+    const three = await entity(await volume('Theirs three', 3, account), 'Alice Smith');
+    await pool.query('UPDATE kg_entities SET series_root_id = $2 WHERE entity_id = $1', [three, two]);
+    await pool.query(
+      `INSERT INTO kg_entity_links (entity_a, entity_b, link_type, confidence)
+       VALUES (LEAST($1::uuid, $2::uuid), GREATEST($1::uuid, $2::uuid), 'same_as', 1)`, [two, three],
+    );
+
+    await claim('me@example.test');
+
+    expect((await pool.query('SELECT 1 FROM kg_entity_links')).rowCount).toBe(0);
+    expect((await pool.query('SELECT 1 FROM kg_entities WHERE series_root_id IS NOT NULL')).rowCount).toBe(0);
+  });
+
+  it('refuses a submission admitted before the claim that runs after it', async () => {
+    const { createSubmission } = await import('../services/theories.js');
+    const { withStoryLock } = await import('../services/storyLock.js');
+    await claim('me@example.test');
+
+    // Still running as the local account, as the request that was let in before the claim would be.
+    expect(await createSubmission(story, DEFAULT_USER)).toBeNull();
+    expect(await withStoryLock(story, async (_client, exists) => exists)).toBe(false);
+    expect((await pool.query('SELECT 1 FROM theory_submissions')).rowCount).toBe(0);
+  });
+
+  it('makes a submission that arrives during the claim wait, then refuses it', async () => {
+    const { createSubmission } = await import('../services/theories.js');
+    const claiming = await pool.connect();
+    try {
+      await claiming.query('BEGIN');
+      await claiming.query('SELECT 1 FROM stories WHERE account_id = $1 FOR NO KEY UPDATE', [LOCAL]);
+      await claiming.query('UPDATE stories SET account_id = $1', [account]);
+      const submitted = createSubmission(story, DEFAULT_USER);
+      await vi.waitFor(async () => {
+        expect((await pool.query('SELECT 1 FROM pg_locks WHERE NOT granted')).rowCount).toBeGreaterThan(0);
+      });
+      await claiming.query('COMMIT');
+      expect(await submitted).toBeNull();
+    } finally {
+      claiming.release();
+    }
+  });
+
   it('moves other local profiles as they are', async () => {
     const other = await insertRow(pool, 'users', 'user_id', { display_name: 'Kid' });
     await pool.query('DELETE FROM reading_progress');
