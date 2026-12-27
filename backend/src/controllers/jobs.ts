@@ -16,7 +16,7 @@ import { cancelQueuedJob } from '../jobs/queue';
 import { confirmUpload } from '../services/ingestConfirm';
 import { logger } from '../services/logger';
 import { discardPending } from '../services/pendingUploads';
-import { redactStderr } from '../services/pythonRunner';
+import { publicMessage } from '../services/pythonRunner';
 import type { IngestJob } from '../jobs/types';
 
 /** Largest value of the Postgres int column. */
@@ -42,8 +42,16 @@ export const handleConfirmJob = asyncHandler(async (req: Request, res: Response)
   res.status(202).json({ jobId, status: 'queued' });
 });
 
-/** Script stderr can name server paths and configuration. */
-const withoutServerDetails = (job: IngestJob): IngestJob => ({ ...job, error: job.error && redactStderr(job.error) });
+/** Script stderr and error messages can name server paths and configuration. */
+const withoutServerDetails = (job: IngestJob): IngestJob => ({ ...job, error: job.error && publicMessage(job.error) });
+
+/** Event payloads are what the scripts reported, so their strings are cleaned too. */
+const publicEvent = <T extends { message?: string | null; payload?: unknown }>(event: T): T => ({
+  ...event,
+  message: event.message && publicMessage(event.message),
+  payload: event.payload && JSON.parse(JSON.stringify(event.payload),
+    (_key, value: unknown) => (typeof value === 'string' ? publicMessage(value) : value)) as unknown,
+});
 
 export const handleGetJob = asyncHandler(async (req: Request, res: Response) => {
   const jobId = req.params.jobId as string;
@@ -59,7 +67,7 @@ export const handleGetJob = asyncHandler(async (req: Request, res: Response) => 
   const suggestion = env.authMode === 'accounts' ? job.suggestion : null;
   res.json({
     job: { ...withoutServerDetails(job), suggestion },
-    events: events.map((e) => ({ ...e, message: e.message && redactStderr(e.message) })),
+    events: events.map(publicEvent),
   });
 });
 

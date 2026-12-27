@@ -19,6 +19,7 @@ import { setupIntegrationDb, teardownIntegrationDb } from './setup';
 // Read by config/models at import, which the static fixture imports reach.
 vi.hoisted(() => {
   process.env.IMAGE_GEN_DAILY_CAP = '1';
+  process.env.IMAGE_GEN_ENABLED = 'true';
 });
 vi.mock('../services/llm', () => import('./llmMock.js'));
 vi.mock('../services/generator', () => ({
@@ -322,6 +323,8 @@ describe.skipIf(!hasDb)('accounts and private libraries (real Postgres)', () => 
       );
       expect(rows).toHaveLength(1);
       expect((await as(b).delete(`/users/${rows[0].user_id}`)).status).toBe(409);
+      // The database ignores the case of an id, so the guard has to as well.
+      expect((await as(b).delete(`/users/${rows[0].user_id.toUpperCase()}`)).status).toBe(409);
     });
   });
 

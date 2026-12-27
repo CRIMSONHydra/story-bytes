@@ -15,13 +15,20 @@ const MIGRATIONS_DIR = resolve(__dirname, '../../../db/migrations');
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
-const probe = async (databaseUrl: string): Promise<void> => {
-  const client = new Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5000 });
+/** One attempt may take this long at most. */
+const PROBE_MS = 5000;
+
+const probe = async (databaseUrl: string, timeoutMs: number): Promise<void> => {
+  // A server can accept the connection and then never answer, so the query is bounded too.
+  const client = new Client({
+    connectionString: databaseUrl, connectionTimeoutMillis: timeoutMs, query_timeout: timeoutMs,
+  });
   try {
     await client.connect();
     await client.query('SELECT 1');
   } finally {
-    await client.end();
+    // Not awaited: closing a connection that stopped answering can hang as well.
+    void client.end().catch(() => undefined);
   }
 };
 
@@ -38,7 +45,8 @@ export const waitForDatabase = async (
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
-      await probe(databaseUrl);
+      // Never 0, which would mean no limit.
+      await probe(databaseUrl, Math.max(1, Math.min(PROBE_MS, deadline - Date.now())));
       return;
     } catch (err) {
       if (Date.now() + intervalMs >= deadline) throw err;

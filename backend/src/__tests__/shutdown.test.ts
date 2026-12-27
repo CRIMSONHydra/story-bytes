@@ -37,6 +37,14 @@ describe('createShutdown', () => {
     expect(s.exit).toHaveBeenCalledWith(0);
   });
 
+  it('says it has begun from the first signal on, so that no listener is opened afterwards', async () => {
+    const shutdown = createShutdown(steps());
+    expect(shutdown.begun()).toBe(false);
+    const done = shutdown();
+    expect(shutdown.begun()).toBe(true);
+    await done;
+  });
+
   it('ignores a duplicate of the same signal, and a later one kills everything at once', async () => {
     vi.useFakeTimers();
     const s = { ...steps(), stopJobs: vi.fn(() => new Promise<void>(() => undefined)) };
