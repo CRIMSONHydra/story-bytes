@@ -34,8 +34,11 @@ export default function StoriesTable({ stories, loading, error, onChanged }: Sto
   const [expanded, setExpanded] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [failure, setFailure] = useState('');
-  /** A story whose series change cleared cross-volume links. */
-  const [relink, setRelink] = useState<AdminStory | null>(null);
+  /**
+   * Stories to backfill after a series change cleared cross-volume links: the one edited, and one left in
+   * the series it moved out of (a backfill relinks one series).
+   */
+  const [relink, setRelink] = useState<AdminStory[]>([]);
 
   const run = async (action: () => Promise<void>, fallback: string) => {
     setNotice('');
@@ -49,7 +52,7 @@ export default function StoriesTable({ stories, loading, error, onChanged }: Sto
 
   const backfill = (story: AdminStory) => run(async () => {
     const { jobId } = await backfillStory(story.story_id);
-    setRelink(null);
+    setRelink((all) => all.filter((s) => s.story_id !== story.story_id));
     setNotice(`Backfill queued for "${story.title}" (job ${jobId}).`);
   }, 'Failed to queue backfill');
 
@@ -67,9 +70,12 @@ export default function StoriesTable({ stories, loading, error, onChanged }: Sto
     }, 'Failed to delete story');
   };
 
-  const saved = (story: AdminStory, needsRelink: boolean) => {
+  const saved = (story: AdminStory, needsRelink: boolean, movedSeries: boolean) => {
     setFailure('');
-    setRelink(needsRelink ? story : null);
+    const left = movedSeries && story.series_title
+      ? stories.find((s) => s.story_id !== story.story_id && s.series_title === story.series_title)
+      : undefined;
+    setRelink(needsRelink ? [story, ...(left ? [left] : [])] : []);
     onChanged();
   };
 
@@ -87,12 +93,12 @@ export default function StoriesTable({ stories, loading, error, onChanged }: Sto
       <h3>Stories ({stories.length})</h3>
       {failure && <p className="admin-error" role="alert">{failure}</p>}
       {notice && <p className="upload-status">{notice}</p>}
-      {relink && (
-        <p className="upload-status">
-          Cross-volume links of &quot;{relink.title}&quot; were cleared; they are rebuilt by the next backfill.{' '}
-          <button type="button" className="manage-link" onClick={() => void backfill(relink)}>Run backfill</button>
+      {relink.map((story) => (
+        <p key={story.story_id} className="upload-status">
+          Cross-volume links of &quot;{story.title}&quot; were cleared; they are rebuilt by the next backfill.{' '}
+          <button type="button" className="manage-link" onClick={() => void backfill(story)}>Run backfill</button>
         </p>
-      )}
+      ))}
       {loading ? (
         <p>Loading...</p>
       ) : error !== null ? (
@@ -128,7 +134,7 @@ export default function StoriesTable({ stories, loading, error, onChanged }: Sto
                       <StoryRow key={story.story_id} story={story}
                         onBackfill={() => askBackfill(story)}
                         onDelete={() => remove(story)}
-                        onSaved={(needsRelink) => saved(story, needsRelink)} />
+                        onSaved={(needsRelink, movedSeries) => saved(story, needsRelink, movedSeries)} />
                     ))}
                   </div>
                 )}

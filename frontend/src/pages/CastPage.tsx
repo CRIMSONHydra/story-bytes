@@ -4,7 +4,7 @@
  * character (or appearance) is ever shown. Click a portrait to enlarge (lightbox).
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import Lightbox from '../components/Lightbox';
 import { ownerErrorMessage } from '../api/errors';
@@ -19,17 +19,28 @@ export default function CastPage() {
   const { furthest, loading, error: progressError } = useProgress(storyId);
   // null until something has been read: there is no boundary then, and nothing to ask for.
   const boundary = furthest !== null && furthest >= 0 ? furthest : null;
-  const [cast, setCast] = useState<CastMember[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  // A cast, and an error, belong to the story and boundary they were asked for.
+  const scope = `${storyId}:${boundary}`;
+  const shown = useRef(scope);
+  useEffect(() => {
+    shown.current = scope;
+  }, [scope]);
+  const [answer, setAnswer] = useState<{ scope: string; cast: CastMember[] } | null>(null);
+  const [failure, setFailure] = useState<{ scope: string; message: string } | null>(null);
+  const loaded = answer?.scope === scope;
+  const cast = loaded ? answer.cast : [];
+  const error = failure?.scope === scope ? failure.message : null;
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [lightbox, setLightbox] = useState<{ src: string; name: string } | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     if (!storyId || boundary === null) return;
+    const asked = `${storyId}:${boundary}`;
     listCast(storyId, boundary)
-      .then((d) => { setCast(d.cast); setLoaded(true); })
-      .catch((err: unknown) => setError(ownerErrorMessage(err, 'Failed to load cast', authMode)));
+      .then((d) => { if (shown.current === asked) setAnswer({ scope: asked, cast: d.cast }); })
+      .catch((err: unknown) => {
+        if (shown.current === asked) setFailure({ scope: asked, message: ownerErrorMessage(err, 'Failed to load cast', authMode) });
+      });
   }, [storyId, boundary, authMode]);
 
   useEffect(refresh, [refresh]);

@@ -38,6 +38,8 @@ export interface Message extends Omit<ChatReply, 'answer'> {
   content: string;
   /** The greeting and error notices: shown, but not part of the conversation sent as history. */
   local?: boolean;
+  /** The spoiler limit this turn was asked or answered under. */
+  at?: Boundary;
 }
 
 /** How far the reader has allowed answers to go: a chapter of one volume. */

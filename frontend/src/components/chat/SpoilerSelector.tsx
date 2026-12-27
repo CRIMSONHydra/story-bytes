@@ -1,9 +1,11 @@
 import { useChapters } from '../../hooks/useChapters';
-import { useSeriesVolumes } from '../../hooks/useSeriesVolumes';
+import type { SeriesVolume } from '../../api/types';
 import type { Boundary } from './types';
 
 interface SpoilerSelectorProps {
   storyId: string;
+  /** The volumes of the story's series; empty outside one. */
+  volumes: SeriesVolume[];
   /** The chapter open in the reader, if any. */
   currentChapter?: number;
   value: Boundary | null;
@@ -12,9 +14,8 @@ interface SpoilerSelectorProps {
 
 const toValue = (storyId: string, chapter: number) => `${storyId}:${chapter}`;
 
-export function SpoilerSelector({ storyId, currentChapter, value, onChange }: SpoilerSelectorProps) {
+export function SpoilerSelector({ storyId, volumes, currentChapter, value, onChange }: SpoilerSelectorProps) {
   const { chapters } = useChapters(storyId);
-  const volumes = useSeriesVolumes(storyId);
   const groups = volumes.length > 1 ? volumes : [{ story_id: storyId, story_title: '', volume_number: null, chapters }];
   const selected = value ? toValue(value.storyId, value.chapter) : '';
   const listed = groups.some((g) => g.chapters.some((c) => toValue(g.story_id, c.chapter_order) === selected));

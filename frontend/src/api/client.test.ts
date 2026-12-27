@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiRequest, apiGet, ApiError } from './client';
+import { apiRequest, apiGet, ApiError, apiPut } from './client';
 import { getCurrentUserId, setCurrentUserId } from './user';
 
 const mockFetch = (status: number, body: unknown, ok = status < 400) => {
@@ -150,5 +150,26 @@ describe('apiRequest admin token, uploads and stale profiles', () => {
     await expect(apiGet('/api/stories/x')).rejects.toMatchObject({ status: 404 });
     expect(fn).toHaveBeenCalledTimes(1);
     expect(getCurrentUserId()).toBe(STALE);
+  });
+
+  it('does not repeat a write as the default profile', async () => {
+    setCurrentUserId(STALE);
+    const fn = mockFetch(404, { error: { code: 'UNKNOWN_PROFILE', message: 'Unknown user profile' } });
+    await expect(apiPut('/api/stories/s/progress', { chapterOrder: 1 })).rejects.toMatchObject({ status: 404 });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(getCurrentUserId()).toBeNull();
+  });
+
+  it('does not repeat a request once another profile has been chosen', async () => {
+    setCurrentUserId(STALE);
+    const fn = vi.fn(async () => {
+      setCurrentUserId('other');
+      return new Response(JSON.stringify({ error: { code: 'UNKNOWN_PROFILE', message: 'Unknown user profile' } }),
+        { status: 404 });
+    });
+    vi.stubGlobal('fetch', fn);
+    await expect(apiGet('/api/stories')).rejects.toMatchObject({ status: 404 });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(getCurrentUserId()).toBe('other');
   });
 });

@@ -129,4 +129,25 @@ describe('GraphPage across boundary changes', () => {
     expect(screen.queryByRole('button', { name: /Found/ })).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: /search characters/i })).toHaveValue('');
   });
+
+  it('ignores a ?upTo too long to be a number', async () => {
+    const calls = renderGraph(5, `/story/s1/graph?upTo=${'9'.repeat(309)}`);
+    await vi.waitFor(() => expect(calls.some((c) => c.path.endsWith('/graph?upToChapter=5'))).toBe(true));
+    expect(calls.some((c) => c.path.includes('Infinity'))).toBe(false);
+  });
+
+  it('ends the slider at 0 for a story whose only chapter is 0', async () => {
+    mockApi([
+      [/progress/, () => position(0)],
+      [/\/chapters$/, () => [{ chapter_id: 'c', chapter_order: 0, title: 'Only' }]],
+      [/graph\?/, () => ({ entities: [], edges: [], generatedUpTo: 0 })],
+      [/stories\/s1$/, () => ({ story_id: 's1', title: 'Saga' })],
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/story/s1/graph']}>
+        <Routes><Route path="/story/:storyId/graph" element={<GraphPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    await vi.waitFor(() => expect(screen.getByRole('slider')).toHaveAttribute('max', '0'));
+  });
 });

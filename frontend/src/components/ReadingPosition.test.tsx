@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -49,5 +49,16 @@ describe('ReadingPosition', () => {
     view(1, 2, vi.fn().mockResolvedValue(false));
     await choose('3');
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not save');
+  });
+
+  it('takes no further choice while a save is pending, and allows a retry after a failed one', async () => {
+    let finish: (saved: boolean) => void = () => undefined;
+    view(1, 1, vi.fn(() => new Promise<boolean>((resolve) => { finish = resolve; })));
+    await choose('3');
+    expect(screen.getByRole('combobox', { name: /read up to/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    await act(async () => finish(false));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not save');
   });
 });

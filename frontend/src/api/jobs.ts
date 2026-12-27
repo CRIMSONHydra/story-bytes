@@ -79,6 +79,7 @@ export const confirmJob = (jobId: string, target: ConfirmTarget): Promise<Ingest
 
 /** The caller's recent jobs, newest first. */
 export const JOBS_PATH = '/api/admin/jobs';
+export const WAITING_JOBS_PATH = `${JOBS_PATH}?status=awaiting_confirmation`;
 
 export const cancelJob = (jobId: string): Promise<unknown> => apiPost(`/api/admin/jobs/${jobId}/cancel`);
 

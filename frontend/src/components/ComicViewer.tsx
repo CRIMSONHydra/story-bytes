@@ -9,18 +9,27 @@ interface Block {
   image_src?: string;
 }
 
+export type FitMode = 'width' | 'height';
+
 interface ComicViewerProps {
+  /** Held by the caller, so it lasts across chapters; without it the viewer keeps its own. */
+  fitMode?: FitMode;
+  onFitModeChange?: (mode: FitMode) => void;
   blocks: Block[];
   storyId: string;
   onPageChange?: (pageIndex: number) => void;
 }
 
-export default function ComicViewer({ blocks, storyId, onPageChange }: ComicViewerProps) {
+export default function ComicViewer({
+  blocks, storyId, onPageChange, fitMode: heldMode, onFitModeChange,
+}: ComicViewerProps) {
   const imageBlocks = blocks.filter(b => b.block_type === 'image' && b.image_src);
   const [page, setPage] = useState(0);
   // The blocks can change to a shorter list under a later page.
   const currentPage = Math.max(0, Math.min(page, imageBlocks.length - 1));
-  const [fitMode, setFitMode] = useState<'width' | 'height'>('width');
+  const [ownMode, setOwnMode] = useState<FitMode>('width');
+  const fitMode = heldMode ?? ownMode;
+  const setFitMode = onFitModeChange ?? setOwnMode;
 
   const goToPage = useCallback((page: number) => {
     const clamped = Math.max(0, Math.min(page, imageBlocks.length - 1));

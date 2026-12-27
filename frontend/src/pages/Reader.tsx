@@ -1,10 +1,10 @@
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 
 import { API_BASE } from '../config';
 import type { ChapterRef } from '../api/types';
 import ChatInterface from '../components/ChatInterface';
-import ComicViewer from '../components/ComicViewer';
+import ComicViewer, { type FitMode } from '../components/ComicViewer';
 import ReadingPosition from '../components/ReadingPosition';
 import { isFormTarget } from '../components/formTarget';
 import { useApi } from '../hooks/useApi';
@@ -37,6 +37,8 @@ export default function Reader() {
   const {
     current, furthest, loading: progressLoading, error: progressError, setCurrent, setFurthest,
   } = useProgress(storyId);
+
+  const [fitMode, setFitMode] = useState<FitMode>('width');
 
   const target = findChapter(chapters, Number(chapterId));
   const { data: chapter, error: chapterError } = useApi<Chapter>(
@@ -120,7 +122,8 @@ export default function Reader() {
         {chapterError !== null && <div className="error" role="alert">Could not load this chapter.</div>}
         {!chapter && chapterError === null && <div className="loading">Loading chapter...</div>}
         {chapter && (isComicMode
-          ? <ComicViewer key={chapter.chapter_id} blocks={chapter.blocks} storyId={storyId} />
+          ? <ComicViewer key={chapter.chapter_id} blocks={chapter.blocks} storyId={storyId}
+              fitMode={fitMode} onFitModeChange={setFitMode} />
           : <ChapterText blocks={chapter.blocks} imageUrl={(src) =>
               `${API_BASE}/api/stories/${storyId}/image?path=${encodeURIComponent(src)}`} />)}
       </>

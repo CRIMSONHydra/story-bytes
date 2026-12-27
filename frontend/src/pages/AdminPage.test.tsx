@@ -85,7 +85,7 @@ describe('AdminPage', () => {
   it('lists waiting uploads and confirms one without any stored job id', async () => {
     let confirmed = false;
     const calls = backend([
-      [/GET .*\/admin\/jobs$/, () => ({ jobs: confirmed ? [] : [waiting(), { ...waiting(), jobId: 'done', status: 'completed' }] })],
+      [/GET .*\/admin\/jobs\?status=awaiting_confirmation$/, () => ({ jobs: confirmed ? [] : [waiting(), { ...waiting(), jobId: 'done', status: 'completed' }] })],
       [/confirm$/, () => { confirmed = true; return reply(202, {}); }],
       [/jobs\/j9$/, () => job('completed', { jobId: 'j9' })],
     ]);
@@ -105,7 +105,7 @@ describe('AdminPage', () => {
   it('collapses the panel on Decide later and keeps the upload listed', async () => {
     localStorage.setItem(JOB_KEY, 'j9');
     backend([
-      [/GET .*\/admin\/jobs$/, () => ({ jobs: [waiting({ suggestion: {
+      [/GET .*\/admin\/jobs\?status=awaiting_confirmation$/, () => ({ jobs: [waiting({ suggestion: {
         as: 'chapter', targetStoryId: 's1', nextChapterOrder: 4, title: 'T', candidates: [], resumeOnly: true,
         target: { as: 'chapter', storyId: 's1' },
       } })] })],
@@ -121,7 +121,7 @@ describe('AdminPage', () => {
   it('shows the token hint inline when the server withholds the suggestion', async () => {
     localStorage.setItem(JOB_KEY, 'j1');
     backend([
-      [/GET .*\/admin\/jobs$/, () => fail(401, 'UNAUTHORIZED')],
+      [/GET .*\/admin\/jobs\?status=awaiting_confirmation$/, () => fail(401, 'UNAUTHORIZED')],
       [/jobs\/j1$/, () => job('awaiting_confirmation')],
     ]);
     renderPage();
@@ -212,7 +212,7 @@ describe('AdminPage', () => {
   it('clears the form once the upload is accepted, not when some job completes', async () => {
     let done = false;
     backend([
-      [/GET .*\/admin\/jobs$/, () => ({ jobs: [waiting()] })],
+      [/GET .*\/admin\/jobs\?status=awaiting_confirmation$/, () => ({ jobs: [waiting()] })],
       [/POST .*\/ingest/, () => reply(202, { jobId: 'j1', status: 'queued' })],
       [/confirm$/, () => { done = true; return reply(202, {}); }],
       [/jobs\/j1$/, () => job('awaiting_confirmation', { suggestion: waiting().suggestion })],
@@ -251,7 +251,7 @@ describe('AdminPage', () => {
     localStorage.setItem(JOB_KEY, 'j1');
     let finished = false;
     const calls = backend([
-      [/GET .*\/admin\/jobs$/, () => ({ jobs: finished ? [] : [waiting()] })],
+      [/GET .*\/admin\/jobs\?status=awaiting_confirmation$/, () => ({ jobs: finished ? [] : [waiting()] })],
       [/confirm$/, () => reply(202, {})],
       [/jobs\/j1$/, () => job('active')],
       [/jobs\/j9$/, () => { finished = true; return job('completed', { jobId: 'j9' }); }],
@@ -267,7 +267,7 @@ describe('AdminPage', () => {
   it('puts the token hint beside the token field for an upload with no suggestion', async () => {
     localStorage.setItem(JOB_KEY, 'j1');
     backend([
-      [/GET .*\/admin\/jobs$/, () => fail(401, 'UNAUTHORIZED')],
+      [/GET .*\/admin\/jobs\?status=awaiting_confirmation$/, () => fail(401, 'UNAUTHORIZED')],
       [/jobs\/j1$/, () => job('awaiting_confirmation')],
     ]);
     renderPage();
@@ -278,7 +278,7 @@ describe('AdminPage', () => {
   });
 
   it('gives no token hint when the suggestion arrived', async () => {
-    backend([[/GET .*\/admin\/jobs$/, () => ({ jobs: [waiting()] })]]);
+    backend([[/GET .*\/admin\/jobs\?status=awaiting_confirmation$/, () => ({ jobs: [waiting()] })]]);
     renderPage();
     await screen.findByRole('button', { name: /interlude\.txt/i });
     expect(screen.getByLabelText('Admin token')).not.toHaveAccessibleDescription();
@@ -293,7 +293,7 @@ describe('AdminPage', () => {
       let done = false;
       let answeredLater = false;
       const calls = backend([
-        [/GET .*\/admin\/jobs$/, () => ({
+        [/GET .*\/admin\/jobs/, () => ({
           jobs: [{ ...waiting(), status: done ? 'completed' : answered ? 'active' : 'awaiting_confirmation' }, later],
         })],
         [/j8\/confirm$/, () => { answeredLater = true; return reply(202, {}); }],
@@ -320,5 +320,50 @@ describe('AdminPage', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('follows an upload accepted after the token changed', async () => {
+    let accept = () => {};
+    backend([
+      [/POST .*\/ingest/, () => new Promise((resolve) => {
+        accept = () => resolve(reply(202, { jobId: 'j1', status: 'queued' }));
+      })],
+      [/jobs\/j1$/, () => job('active')],
+    ]);
+    renderPage();
+    await userEvent.upload(fileInput(), new File(['x'], 'a.txt'));
+    await click(/upload/i);
+    await userEvent.type(screen.getByLabelText(/admin token/i), 'secret');
+    await click(/^save/i);
+    await act(async () => accept());
+    expect(await screen.findByText('Job active')).toBeInTheDocument();
+  });
+
+  it('holds the series form while it saves', async () => {
+    backend([[/PATCH/, () => new Promise(() => {})]]);
+    renderPage();
+    await expand();
+    await click(/edit series/i);
+    await userEvent.type(screen.getByLabelText('Series of Saga'), ' II');
+    await click(/^save$/i);
+    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    expect(screen.getByLabelText('Series of Saga')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+  });
+
+  it('offers a backfill for the series a volume left as well', async () => {
+    mockApi([
+      [/GET .*\/api\/admin\/stories$/, () => [story, { ...story, story_id: 's2', title: 'Sequel', volume_number: 2 }]],
+      [/GET .*\/api\/admin\/usage/, () => ({ rows: [], totalCostUsd: 0, totalCalls: 0 })],
+      [/PATCH/, () => ({ ...story, series_title: 'Other', needsRelink: true })],
+    ]);
+    renderPage();
+    await expand();
+    await userEvent.click(screen.getAllByRole('button', { name: /edit series/i })[0]);
+    await userEvent.clear(screen.getByLabelText('Series of Saga'));
+    await userEvent.type(screen.getByLabelText('Series of Saga'), 'Other');
+    await click(/^save$/i);
+    await vi.waitFor(() => expect(screen.getAllByRole('button', { name: /run backfill/i })).toHaveLength(2));
+    expect(screen.getByText(/links of "Sequel" were cleared/i)).toBeInTheDocument();
   });
 });

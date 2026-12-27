@@ -10,12 +10,13 @@ interface StoryRowProps {
   story: AdminStory;
   onBackfill: () => void;
   onDelete: () => void;
-  onSaved: (needsRelink: boolean) => void;
+  onSaved: (needsRelink: boolean, movedSeries: boolean) => void;
 }
 
 export default function StoryRow({ story, onBackfill, onDelete, onSaved }: StoryRowProps) {
   const [draft, setDraft] = useState<{ series: string; volume: string } | null>(null);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const edit = () => {
     setError('');
@@ -24,7 +25,7 @@ export default function StoryRow({ story, onBackfill, onDelete, onSaved }: Story
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft) return;
+    if (!draft || saving) return;
     const seriesTitle = draft.series.trim() || null;
     const volumeNumber = draft.volume ? Number(draft.volume) : null;
     // Only what changed; null clears.
@@ -36,12 +37,15 @@ export default function StoryRow({ story, onBackfill, onDelete, onSaved }: Story
       setDraft(null);
       return;
     }
+    setSaving(true);
     try {
       const { needsRelink } = await updateStorySeries(story.story_id, patch);
       setDraft(null);
-      onSaved(needsRelink === true);
+      onSaved(needsRelink === true, 'seriesTitle' in patch);
     } catch (failure) {
       setError(errorMessage(failure, 'Could not save'));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -50,12 +54,12 @@ export default function StoryRow({ story, onBackfill, onDelete, onSaved }: Story
       <span className="admin-vol-title">{story.title}</span>
       {draft ? (
         <form className="admin-series-edit" onSubmit={save}>
-          <input aria-label={`Series of ${story.title}`} placeholder="Series" value={draft.series}
+          <input aria-label={`Series of ${story.title}`} placeholder="Series" value={draft.series} disabled={saving}
             onChange={(e) => setDraft({ ...draft, series: e.target.value })} />
           <input aria-label={`Volume of ${story.title}`} placeholder="Vol." type="number" min={1} step={1}
-            value={draft.volume} onChange={(e) => setDraft({ ...draft, volume: e.target.value })} />
-          <button type="submit" className="manage-link">Save</button>
-          <button type="button" className="manage-link" onClick={() => setDraft(null)}>Cancel</button>
+            value={draft.volume} disabled={saving} onChange={(e) => setDraft({ ...draft, volume: e.target.value })} />
+          <button type="submit" className="manage-link" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+          <button type="button" className="manage-link" disabled={saving} onClick={() => setDraft(null)}>Cancel</button>
           {error && <span className="admin-error" role="alert">{error}</span>}
         </form>
       ) : (

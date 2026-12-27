@@ -116,4 +116,35 @@ describe('RecapPage', () => {
     renderRecap(() => fail(status, code));
     expect(await screen.findByText(message)).toBeInTheDocument();
   });
+
+  it('shows what earlier volumes hold for a volume not yet started', async () => {
+    renderRecap(() => recap('## Saga, Vol. 1\n\nAria left.', -1));
+    expect(await screen.findByText('Aria left.')).toBeInTheDocument();
+    expect(screen.queryByText('Start reading to get a recap.')).not.toBeInTheDocument();
+    expect(screen.queryByText(/as of chapter/)).not.toBeInTheDocument();
+  });
+
+  it('asks again when a save reported as failed turns out to have been made', async () => {
+    let furthest = 10;
+    let recaps = 0;
+    mockApi([
+      [/recap/, () => { recaps += 1; return recap(`up to ${furthest}`, furthest); }],
+      [/^PUT .*progress/, () => { furthest = 2; return fail(500, 'INTERNAL'); }],
+      [/progress/, () => position(furthest)],
+      [/\/chapters$/, () => [2, 10].map((n) => ({ chapter_id: `c${n}`, chapter_order: n, title: `T${n}` }))],
+      [/stories\/s$/, () => ({ story_id: 's', title: 'Saga' })],
+    ]);
+    vi.stubGlobal('confirm', () => true);
+    render(
+      <MemoryRouter initialEntries={['/story/s/recap']}>
+        <Routes><Route path="/story/:storyId/recap" element={<RecapPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('up to 10')).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: /read up to/i }), '2');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('up to 2')).toBeInTheDocument();
+    expect(recaps).toBe(2);
+  });
 });
