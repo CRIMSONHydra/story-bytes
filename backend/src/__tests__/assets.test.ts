@@ -3,10 +3,14 @@
  * Verifies GET /api/assets/:assetId/image and GET /api/stories/:storyId/image endpoints.
  */
 
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import request from 'supertest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createApp } from '../app';
+import { env } from '../config/env';
 
 vi.mock('../db/pool', () => ({
   pool: { query: vi.fn() },
@@ -37,6 +41,32 @@ import { getAssetById, getStoryById } from '../services/db';
 
 const TEST_UUID = '123e4567-e89b-12d3-a456-426614174000';
 
+let dataDir: string;
+const originalDataDir = env.dataDir;
+
+beforeAll(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), 'assets-http-'));
+  env.dataDir = dataDir;
+  const assets = join(dataDir, 'stories', TEST_UUID, 'assets');
+  await mkdir(assets, { recursive: true });
+  await writeFile(join(assets, 'p.webp'), 'webp-bytes');
+});
+
+afterAll(async () => {
+  env.dataDir = originalDataDir;
+  await rm(dataDir, { recursive: true, force: true });
+});
+
+const expectImageHeaders = (headers: Record<string, string>, mime: string) => {
+  expect(headers['content-type']).toContain(mime);
+  expect(headers['x-content-type-options']).toBe('nosniff');
+  expect(headers['content-security-policy']).toBe("default-src 'none'");
+  expect(headers['cache-control']).toContain('public');
+};
+
+const storyImage = (path: string) =>
+  request(createApp()).get(`/api/stories/${TEST_UUID}/image`).query({ path });
+
 describe('GET /api/assets/:assetId/image', () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -64,8 +94,39 @@ describe('GET /api/assets/:assetId/image', () => {
     const response = await request(createApp()).get(`/api/assets/${TEST_UUID}/image`);
 
     expect(response.status).toBe(200);
-    expect(response.headers['content-type']).toContain('image/png');
-    expect(response.headers['cache-control']).toContain('public');
+    expectImageHeaders(response.headers, 'image/png');
+  });
+
+  it.each([
+    ['evil.svg', 'image/svg+xml'],
+    ['evil.html', 'image/png'],
+    [null, 'text/html'],
+  ])('404s database bytes that are not a whitelisted image (%s, %s)', async (href, mediaType) => {
+    vi.mocked(getAssetById).mockResolvedValueOnce({
+      asset_id: TEST_UUID, href, media_type: mediaType, binary_data: Buffer.from('<script>'), storage_url: null,
+    });
+    const response = await request(createApp()).get(`/api/assets/${TEST_UUID}/image`);
+    expect(response.status).toBe(404);
+  });
+
+  it('serves a stored asset from the story store', async () => {
+    vi.mocked(getAssetById).mockResolvedValueOnce({
+      asset_id: TEST_UUID, story_id: TEST_UUID, href: 'assets/p.webp', media_type: 'image/webp',
+      binary_data: null, storage_url: null,
+    });
+    const response = await request(createApp()).get(`/api/assets/${TEST_UUID}/image`);
+    expect(response.status).toBe(200);
+    expectImageHeaders(response.headers, 'image/webp');
+    expect(response.body.toString()).toBe('webp-bytes');
+  });
+
+  it('never reads an href relative to the process directory', async () => {
+    vi.mocked(getAssetById).mockResolvedValueOnce({
+      asset_id: TEST_UUID, story_id: TEST_UUID, href: '../../../etc/passwd', media_type: 'image/png',
+      binary_data: null, storage_url: null,
+    });
+    const response = await request(createApp()).get(`/api/assets/${TEST_UUID}/image`);
+    expect(response.status).toBe(404);
   });
 
   it('redirects when storage_url is set', async () => {
@@ -122,33 +183,36 @@ describe('GET /api/stories/:storyId/image', () => {
     expect(response.body).toMatchObject({ error: { code: 'VALIDATION_ERROR', message: 'Image path required (use ?path=...)' } });
   });
 
-  it('returns 404 when EPUB file not found', async () => {
-    vi.mocked(getStoryById).mockResolvedValueOnce({
-      story_id: TEST_UUID,
-      title: 'Nonexistent Book',
-      epub_path: '/nonexistent/path.epub',
-    });
-
-    const response = await request(createApp())
-      .get(`/api/stories/${TEST_UUID}/image`)
-      .query({ path: 'Images/cover.jpg' });
-
-    expect(response.status).toBe(404);
-    expect(response.body).toMatchObject({ error: { code: 'NOT_FOUND', message: 'EPUB file not found for this story' } });
+  it('serves a stored asset by story path with safe headers', async () => {
+    vi.mocked(getStoryById).mockResolvedValueOnce({ story_id: TEST_UUID, epub_path: null });
+    const response = await storyImage('assets/p.webp');
+    expect(response.status).toBe(200);
+    expectImageHeaders(response.headers, 'image/webp');
   });
 
-  it('returns 404 when epub_path is null and glob finds nothing', async () => {
-    vi.mocked(getStoryById).mockResolvedValueOnce({
-      story_id: TEST_UUID,
-      title: 'xyzzy',
-      epub_path: null,
+  it.each(['../../etc/passwd', '/etc/passwd', 'assets\\p.webp', 'assets/p.webp\0', 'a/../../x.png'])(
+    'rejects the unsafe path %j with 400', async (path) => {
+      const response = await storyImage(path);
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
     });
 
-    const response = await request(createApp())
-      .get(`/api/stories/${TEST_UUID}/image`)
-      .query({ path: 'Images/cover.jpg' });
+  it('rejects a repeated path parameter', async () => {
+    const response = await request(createApp()).get(`/api/stories/${TEST_UUID}/image?path=a.png&path=b.png`);
+    expect(response.status).toBe(400);
+  });
 
+  it('rejects a malformed story id', async () => {
+    const response = await request(createApp()).get('/api/stories/nope/image').query({ path: 'a.png' });
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ error: { code: 'INVALID_ID' } });
+  });
+
+  it('returns 404 when neither the store nor a legacy archive has the image', async () => {
+    vi.mocked(getStoryById).mockResolvedValue({ story_id: TEST_UUID, epub_path: '/nonexistent/path.epub' });
+    const response = await storyImage('Images/cover.jpg');
     expect(response.status).toBe(404);
+    expect(response.body).toMatchObject({ error: { code: 'NOT_FOUND', message: 'Image not found' } });
   });
 });
 

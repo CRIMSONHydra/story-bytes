@@ -6,7 +6,7 @@ entity already known from earlier chapters.
 """
 
 import re
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 # Honorifics / titles stripped before comparing names.
 _HONORIFICS = {
@@ -115,6 +115,64 @@ class EntityIndex:
 
 def _only(owners: Optional[Set[str]]) -> Optional[str]:
     return next(iter(owners)) if owners and len(owners) == 1 else None
+
+
+_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u201c": '"', "\u201d": '"'})
+_ARTICLES = ("the", "a", "an")
+
+
+def linking_name(name: str) -> str:
+    """How names compare across volumes: case, spacing and quote style aside, exactly as written.
+    Unlike normalize_name it keeps honorifics: "Miss Greyrat" and "Lord Greyrat" are two people."""
+    return _WS_RE.sub(" ", name.translate(_QUOTES)).strip().casefold()
+
+
+def _is_titled_single(name: str) -> bool:
+    """A title and one name ("Mr. Greyrat") could be any member of a family."""
+    words = _PUNCT_RE.sub(" ", name).casefold().split()
+    if words and words[0] in _ARTICLES:
+        words = words[1:]
+    return len(words) > 1 and len(normalize_name(name).split()) == 1
+
+
+def _linking_variants(name: str) -> Set[str]:
+    """The given name and surname of a name, past any article or title."""
+    words = linking_name(name).split()
+    while len(words) > 1 and words[0].rstrip(".") in _HONORIFICS.union(_ARTICLES):
+        words = words[1:]
+    return {words[0], words[-1]} if words else set()
+
+
+def is_full_name(alias: str, names: Iterable[str]) -> bool:
+    """Whether writing `alias` says which person of `names` is meant: several words, or an identity
+    that has no fuller name than a single word."""
+    return len(linking_name(alias).split()) > 1 or all(len(linking_name(n).split()) == 1 for n in names)
+
+
+def match_identity(name: str, identities: Mapping[str, Iterable[str]]) -> Tuple[Optional[str], bool]:
+    """Which already-known identity `name` refers to, as (key, matched on the full name).
+
+    `identities` maps a key to every name it goes by. Anything two identities share is ambiguous and
+    matches neither; a title with a single name neither refers to an identity nor selects one.
+    """
+    norm = linking_name(name)
+    if not norm or _is_titled_single(name):
+        return None, False
+    full = {key: {linking_name(n) for n in names} for key, names in identities.items()}
+    exact = {key for key, names in full.items() if norm in names}
+    if exact:
+        found = _only(exact)
+        return found, found is not None
+    tokens = norm.split()
+    owners = {key for key, names in identities.items() if any(tokens[0] in _linking_variants(n) for n in names)}
+    found = _only(owners)
+    if found is not None and not any(
+            tokens[0] in _linking_variants(n) for n in identities[found] if not _is_titled_single(n)):
+        found = None
+    # A full name joins a given name only when the identity is known by that given name alone.
+    if found is not None and len(tokens) > 1 and full[found] != {tokens[0]}:
+        found = None
+    return found, False
 
 
 def choose_canonical(existing: Optional[str], candidate: str) -> str:

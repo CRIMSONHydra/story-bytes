@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { DataSet, Network } from 'vis-network/standalone';
 import type { Data, Edge as VisEdge, IdType, Node as VisNode, Options } from 'vis-network/standalone';
 
+import { chapterLabel } from './chapterLabel';
 import { entityColor } from './entityGraph';
 import type { GraphEdge, GraphEntity } from './entityGraph';
 
@@ -54,7 +55,7 @@ function toVisNode(entity: GraphEntity): VisNode {
 
 function toVisEdge(edge: GraphEdge): VisEdge {
   const ended = edge.untilChapter !== null;
-  const tooltipParts = [edge.description, ended ? `ended Ch. ${edge.untilChapter}` : null].filter(Boolean);
+  const tooltipParts = [edge.description, edge.untilChapter !== null ? `ended ${chapterLabel(edge.untilChapter, edge.untilVolume)}` : null].filter(Boolean);
   return {
     id: edge.relId,
     from: edge.sourceId,

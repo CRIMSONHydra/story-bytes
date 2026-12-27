@@ -58,7 +58,7 @@ COPY docker/start.sh /start.sh
 # Remove default nginx site
 RUN rm -f /etc/nginx/sites-enabled/default
 
-VOLUME ["/app/dataset", "/app/processed"]
+VOLUME ["/app/dataset", "/app/processed", "/app/data"]
 EXPOSE 80
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

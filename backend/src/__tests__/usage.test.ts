@@ -74,6 +74,16 @@ describe('getUsageSummary', () => {
   });
 });
 
+describe('getUsageSummary failed image attempts', () => {
+  it('counts the calls but adds no per-image price', async () => {
+    vi.mocked(pool.query).mockResolvedValueOnce({
+      rows: [{ model: 'gemini-nano-banana-3', context: 'image-gen-failed', calls: '3', input_tokens: '30', output_tokens: '0' }],
+    } as never);
+    const summary = await getUsageSummary();
+    expect(summary).toMatchObject({ totalCalls: 3, totalCostUsd: 0 });
+  });
+});
+
 describe('getUsageSummary image rows', () => {
   it('adds the per-image price for each recorded generation', async () => {
     mockQuery.mockResolvedValueOnce({

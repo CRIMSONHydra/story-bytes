@@ -330,7 +330,8 @@ const portrait = async (model: string, prompt: string): Promise<ImageResult> => 
     const image = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)?.inlineData;
     const costUsd = image ? costForImage(model, 1) : 0;
     settle(costUsd);
-    recordUsage({ context: 'trial', model, ...tokens });
+    // The usage report bills every image-model row as one image unless it says it failed.
+    recordUsage({ context: image?.data ? 'trial' : 'image-gen-failed', model, ...tokens });
     if (!image?.data) return { ...base, ...tokens, latencyMs, error: 'no image part' };
     spent = { latencyMs, costUsd, ...tokens };
     const data = Buffer.from(image.data, 'base64');

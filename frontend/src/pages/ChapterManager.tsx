@@ -70,7 +70,7 @@ export default function ChapterManager() {
     setBusy(true);
     try {
       const res = await appendChapter(storyId, { title: pasteTitle.trim(), text: pasteText });
-      setStatus(`Appended chapter ${res.order} (${res.blocks} block(s) embedded)`);
+      setStatus(`Appended chapter ${res.order} (${res.blocks} block(s) queued for embedding)`);
       setPasteTitle(''); setPasteText(''); setEstimate(null);
       refresh();
     } catch {

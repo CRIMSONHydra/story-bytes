@@ -430,6 +430,13 @@ CREATE TABLE IF NOT EXISTS kg_entity_links (
     PRIMARY KEY (entity_a, entity_b),
     CHECK (entity_a < entity_b)
 );
+CREATE INDEX IF NOT EXISTS idx_kg_entity_links_b ON kg_entity_links (entity_b);
+
+-- The earliest-volume row of the same character (NULL = itself).
+ALTER TABLE kg_entities
+  ADD COLUMN IF NOT EXISTS series_root_id UUID REFERENCES kg_entities(entity_id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_kg_entities_series_root ON kg_entities (series_root_id)
+  WHERE series_root_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS kg_extraction_runs (
     run_id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -559,3 +566,19 @@ SET metadata = COALESCE(c.metadata, '{}'::jsonb) || jsonb_build_object('origin',
              OR COALESCE(c.raw_html, '[]'::jsonb) NOT IN ('[]'::jsonb, 'null'::jsonb)
         THEN 'file' ELSE 'append' END)
 WHERE NOT COALESCE(c.metadata, '{}'::jsonb) ? 'origin';
+
+-- ---------------------------------------------------------------------------
+--  Portrait persistence (migration 1700000000014)
+-- ---------------------------------------------------------------------------
+
+-- A portrait whose file is gone is marked 'missing' and regenerated on the next request.
+ALTER TABLE generated_images DROP CONSTRAINT IF EXISTS generated_images_status_check;
+ALTER TABLE generated_images ADD CONSTRAINT generated_images_status_check
+    CHECK (status IN ('ready', 'blocked', 'failed', 'missing'));
+
+-- Image generations started per day. One upsert per request makes the daily cap atomic, and counts
+-- forced regenerations, which replace their generated_images row.
+CREATE TABLE IF NOT EXISTS image_generation_days (
+    day   DATE PRIMARY KEY,
+    used  INTEGER NOT NULL
+);

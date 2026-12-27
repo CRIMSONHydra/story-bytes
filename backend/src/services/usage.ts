@@ -58,8 +58,9 @@ export const getUsageSummary = async (): Promise<UsageSummary> => {
     const inputTokens = Number(r.input_tokens);
     const outputTokens = Number(r.output_tokens);
     const calls = Number(r.calls);
-    // Image models are only recorded on success, one row per image.
-    const costUsd = costFor(r.model, inputTokens, outputTokens) + costForImage(r.model, calls);
+    // One row per API response; those that returned no image are not billed per image.
+    const images = r.context === 'image-gen-failed' ? 0 : calls;
+    const costUsd = costFor(r.model, inputTokens, outputTokens) + costForImage(r.model, images);
     return {
       model: r.model,
       context: r.context,

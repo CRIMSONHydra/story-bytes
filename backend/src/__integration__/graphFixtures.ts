@@ -143,6 +143,47 @@ export const seedGraph = async (
   return { visibleEntityId: aria, futureEntityId: future };
 };
 
+/** `member` is the same character as `root`, an entity of an earlier volume (what relinking writes). */
+export const linkSameAs = async (pool: Pool, root: string, member: string): Promise<void> => {
+  const [a, b] = [root, member].sort();
+  await pool.query('INSERT INTO kg_entity_links (entity_a, entity_b) VALUES ($1, $2)', [a, b]);
+  await pool.query('UPDATE kg_entities SET series_root_id = $1 WHERE entity_id = $2', [root, member]);
+};
+
+/** The first volume's graph: the current volume's Aria is the same person, and Tam never returns. */
+export const seedFirstVolumeGraph = async (pool: Pool, storyId: string, currentAria: string): Promise<void> => {
+  const aria = await insertEntity(pool, storyId, 'Aria', 1, 'An orphan');
+  const tam = await insertEntity(pool, storyId, 'Old Tam', 1, 'A lamplighter');
+  await linkSameAs(pool, aria, currentAria);
+  await insertRow(pool, 'kg_entity_states', 'state_id', {
+    entity_id: aria, chapter_order: 2, description: 'Learning the lamps',
+  });
+  await insertRow(pool, 'kg_relationships', 'rel_id', {
+    story_id: storyId, source_entity_id: aria, target_entity_id: tam,
+    rel_type: 'apprentice_of', description: 'Tam teaches her', valid_from_chapter: 1,
+  });
+};
+
+/** Volume 3, one past the one being read: a new face, and more about a known one. */
+export const seedNextVolumeGraph = async (pool: Pool, storyId: string, currentAria: string): Promise<void> => {
+  const stranger = await insertEntity(pool, storyId, canary('vol3_entity'), 0, canary('vol3_description'));
+  const aria = await insertEntity(pool, storyId, 'Aria', 0, canary('vol3_aria_description'));
+  const { rows } = await pool.query<{ root: string }>(
+    'SELECT series_root_id AS root FROM kg_entities WHERE entity_id = $1', [currentAria],
+  );
+  await linkSameAs(pool, rows[0].root, aria);
+  await insertRow(pool, 'kg_entity_aliases', 'alias_id', {
+    entity_id: aria, alias: canary('vol3_alias'), first_chapter_order: 0,
+  });
+  await insertRow(pool, 'kg_entity_states', 'state_id', {
+    entity_id: aria, chapter_order: 0, description: canary('vol3_state'),
+  });
+  await insertRow(pool, 'kg_relationships', 'rel_id', {
+    story_id: storyId, source_entity_id: aria, target_entity_id: stranger,
+    rel_type: canary('vol3_edge'), valid_from_chapter: 0,
+  });
+};
+
 /** A later volume's graph: nothing here may surface while reading an earlier one. */
 export const seedLaterVolumeGraph = async (pool: Pool, storyId: string): Promise<void> => {
   await insertEntity(pool, storyId, canary('later_volume_entity'), 0, canary('later_volume_entity_description'));

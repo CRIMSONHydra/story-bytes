@@ -18,10 +18,9 @@ import {
   findBlocksByKeyword,
   getImagesFromChapters,
 } from './retrieval';
-import {
-  getForeshadowLinks, getLivePayoffSummaries, linkEntities, getEgoNetwork, getOpenThreads,
-  type GraphEntity, type NamedEdge,
-} from './graph';
+import { getLivePayoffSummaries, getForeshadowLinks } from './graph';
+import { linkGraph, type GraphEntity, type NamedEdge } from './seriesGraph';
+import { getOpenThreads } from './seriesNarrative';
 import { checkPayoffLeak, checkFutureEntityMentions } from './answerGuard';
 import { resolveSpoilerScope, DEFAULT_USER_ID } from './spoilerScope';
 import { randomUUID } from 'crypto';
@@ -183,6 +182,10 @@ Respond as STRICT JSON (no markdown fences):
  "confidence": "high|medium|low",   // how well the context supports the answer
  "insufficient_context": true|false} // true if the read chapters don't contain the answer`;
 
+/** Chapter numbers restart in each volume, so a prior volume's are named with it. */
+const chapterRef = (chapter: number, volume?: number): string =>
+  (volume === undefined ? `Ch. ${chapter}` : `Vol. ${volume} Ch. ${chapter}`);
+
 /**
  * Format linked entities + their ego-network into a compact, spoiler-safe KNOWLEDGE GRAPH block.
  * Everything here is already chapter-gated by the graph queries (facts known as of the boundary).
@@ -198,7 +201,10 @@ const formatGraphContext = (entities: GraphEntity[], edges: NamedEdge[]): string
       .map((r) => {
         const other = r.sourceName === e.name ? r.targetName : r.sourceName;
         const dir = r.sourceName === e.name ? `${r.relType} -> ${other}` : `${other} ${r.relType} ->`;
-        const until = r.untilChapter !== null ? ` (Ch. ${r.sinceChapter}–${r.untilChapter})` : ` (since Ch. ${r.sinceChapter})`;
+        const since = chapterRef(r.sinceChapter, r.sinceVolume);
+        const until = r.untilChapter !== null
+          ? ` (${since}–${chapterRef(r.untilChapter, r.untilVolume)})`
+          : ` (since ${since})`;
         return `    - ${dir}${until}${r.description ? `: ${r.description}` : ''}`;
       });
     return `- ${e.name} [${e.entityType}]${aka}${state}\n${rels.join('\n')}`.trimEnd();
@@ -297,12 +303,11 @@ export const answerQuery = async (
     // with spoiler-visible graph aliases below.
     let keywordQuery = [searchQuery, ...plan.entityMentions].join(' ');
     try {
-      const linked = await linkEntities(searchQuery, storyId, boundary);
+      const { entities: linked, edges } = await linkGraph(searchQuery, scope);
       if (linked.length > 0) {
         const aliasTerms = [...new Set(linked.flatMap((e) => [e.name, ...e.aliases]))];
         keywordQuery = `${keywordQuery} ${aliasTerms.join(' ')}`;
-        const ego = await getEgoNetwork(linked.map((e) => e.entityId), storyId, boundary);
-        graphContext = formatGraphContext(linked, ego);
+        graphContext = formatGraphContext(linked, edges);
       }
     } catch (err) {
       logger.error({ err }, 'Graph linking failed (non-fatal)');
@@ -379,7 +384,7 @@ export const answerQuery = async (
             + seeds.map(s => `- [Ch. ${s.setupChapter}] ${s.setupSummary} — ${s.hint}`).join('\n');
         }
         // OPEN PLOT THREADS: unresolved threads as of the boundary, to ground foreshadowing.
-        const threads = await getOpenThreads(storyId, boundary);
+        const threads = await getOpenThreads(scope);
         if (threads.length > 0) {
           foreshadowContext += '\n\nOPEN PLOT THREADS (unresolved as of the current chapter):\n'
             + threads.map(t => `- ${t.name}: ${t.latestBeat}`).join('\n');

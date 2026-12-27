@@ -1,0 +1,34 @@
+/**
+ * Cross-volume identity links are derived from names and the order of volumes and chapters
+ * (ingestion/graph/series.py). When that order changes, what justified a link may now be a later
+ * reveal, so the links are dropped: the characters show as separate nodes until the next relink.
+ */
+
+import type { PoolClient } from 'pg';
+
+import { logger } from './logger';
+
+const SERIES_ENTITIES = `
+  SELECT e.entity_id FROM kg_entities e
+  JOIN stories s ON s.story_id = e.story_id
+  WHERE s.story_id = $1
+     OR s.series_title = (SELECT series_title FROM stories WHERE story_id = $1)`;
+
+/**
+ * Drop every identity link of the story and of its series, on the caller's transaction. Returns
+ * true if there is a graph to relink.
+ */
+export const clearSeriesLinks = async (client: PoolClient, storyId: string): Promise<boolean> => {
+  const { rows } = await client.query<{ entity_id: string }>(SERIES_ENTITIES, [storyId]);
+  if (rows.length === 0) return false;
+  const ids = rows.map((r) => r.entity_id);
+  await client.query(
+    'DELETE FROM kg_entity_links WHERE entity_a = ANY($1::uuid[]) OR entity_b = ANY($1::uuid[])', [ids],
+  );
+  await client.query(
+    'UPDATE kg_entities SET series_root_id = NULL WHERE entity_id = ANY($1::uuid[]) AND series_root_id IS NOT NULL',
+    [ids],
+  );
+  logger.warn({ storyId }, 'Series identity links cleared; run extract_graph.py --relink-series or backfill');
+  return true;
+};

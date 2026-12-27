@@ -5,8 +5,11 @@ of entities known from EARLIER chapters (chapter-local — good spoiler hygiene)
 aliases, states, evidence quotes, relationships, events, and plot-thread beats, one transaction per
 chapter. Resume and change detection go through kg_extraction_runs (content hash per chapter).
 
+After a story's chapters, identity links across its series are recomputed (series.py).
+
 Usage:
     uv run python ingestion/graph/extract_graph.py --story-id <uuid> [--from-chapter N] [--rebuild] [-v]
+    uv run python ingestion/graph/extract_graph.py --story-id <uuid> --relink-series
     uv run python ingestion/graph/extract_graph.py --all
 """
 
@@ -24,14 +27,14 @@ from dotenv import load_dotenv
 # Allow running both as a module (uv run -m) and as a bare script.
 try:
     from .. import db
-    from . import evidence, prompts, writer
+    from . import evidence, prompts, series, writer
     from ..front_matter import is_front_matter
     from ..gemini import generate_json
     from ..jsonl import emit_result
 except ImportError:  # pragma: no cover - script execution fallback
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import db  # type: ignore
-    from graph import evidence, prompts, writer  # type: ignore
+    from graph import evidence, prompts, series, writer  # type: ignore
     from front_matter import is_front_matter  # type: ignore
     from gemini import generate_json  # type: ignore
     from jsonl import emit_result  # type: ignore
@@ -299,9 +302,37 @@ def extract_story(story_id: str, client: genai.Client, from_chapter: int = 0, re
                              f"({sum(v for k, v in counts.items() if k.startswith('dropped_'))} "
                              f"unsupported dropped) — {title}")
             time.sleep(CALL_DELAY)
+        _relink(conn, story_id)
     finally:
         conn.close()
     return totals
+
+
+def _relink(conn, story_id: str) -> int:
+    """Identity across the series, in its own transaction; also repairs links of later volumes."""
+    with conn.cursor() as cur:
+        linked = series.relink_series(cur, story_id)["linked"]
+    conn.commit()
+    return linked
+
+
+def relink_only(story_ids: List[str]) -> int:
+    """--relink-series: no model calls."""
+    conn = get_db_connection()
+    try:
+        return sum(_relink(conn, story_id) for story_id in story_ids)
+    finally:
+        conn.close()
+
+
+def _ordered_stories() -> List[tuple]:
+    conn = get_db_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT story_id, title FROM stories ORDER BY volume_number NULLS LAST, title")
+            return cur.fetchall()
+    finally:
+        conn.close()
 
 
 def _finish(all_totals, **result) -> None:
@@ -320,11 +351,17 @@ def main():
     group.add_argument("--all", action="store_true")
     parser.add_argument("--from-chapter", type=int, default=0)
     parser.add_argument("--rebuild", action="store_true")
+    parser.add_argument("--relink-series", action="store_true",
+                        help="only recompute cross-volume identity links (no model calls)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
 
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
+    if args.relink_series:
+        story_ids = [str(sid) for sid, _ in _ordered_stories()] if args.all else [args.story_id]
+        emit_result(story_id=args.story_id, linked=relink_only(story_ids))
+        return
     if not GEMINI_API_KEY:
         logging.error("GEMINI_API_KEY not set — cannot extract graph.")
         sys.exit(1)
@@ -332,13 +369,7 @@ def main():
     client = genai.Client(api_key=GEMINI_API_KEY)
 
     if args.all:
-        conn = get_db_connection()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT story_id, title FROM stories ORDER BY volume_number NULLS LAST, title")
-                stories = cur.fetchall()
-        finally:
-            conn.close()
+        stories = _ordered_stories()
         results = {}
         for sid, title in stories:
             logging.info(f"=== Graph extraction: {title} ({sid}) ===")

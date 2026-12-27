@@ -64,7 +64,8 @@ story-bytes/
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
 - **Ingestion:** Python 3.14+ (psycopg2, google-genai, ebooklib, BeautifulSoup4, rarfile, pytesseract, Pillow)
-- **Image serving:** JSZip for extracting images from EPUB archives on demand
+- **Image serving:** asset store `<DATA_DIR>/stories/<id>/` (portraits in `<DATA_DIR>/generated/`); JSZip for
+  legacy EPUB archives (`stories.epub_path`)
 
 ## Commands
 
@@ -112,12 +113,17 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   `chapter_summaries`, `reading_progress`
 - Platform tables (M4–M6): `users` (profiles; FK on `reading_progress`/`annotations`), `ingest_jobs` +
   `job_events` (async ingestion; pg-boss owns its own `pgboss.*` schema), `llm_usage` (token accounting).
-  Latest migrations: `..._users`, `..._jobs`, `..._llm_usage`.
+  Latest migrations: `..._users`, `..._jobs`, `..._llm_usage`, `..._series_graph`.
 - Knowledge-graph + foreshadowing tables (Improvement Plan M14): `kg_entities`, `kg_entity_aliases`,
   `kg_entity_states`, `kg_relationships`, `kg_events`, `kg_event_participants`, `kg_plot_threads`,
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
   Every graph row is chapter-versioned; `kg_foreshadow_links.payoff_summary` is server-side-only and must
   never be selected for a link whose payoff is ahead of the reader (see `docs/IMPROVEMENT_PLAN.md` §2.14).
+- Series identity: entity rows are per volume; `kg_entities.series_root_id` + `kg_entity_links` join the
+  same character across volumes (`ingestion/graph/series.py`, recomputed after every extraction, or with
+  `extract_graph.py --story-id <uuid> --relink-series`, no model calls). Readers see prior volumes in full
+  plus the current one to the boundary, collapsed per character (`services/seriesNodes.ts`); a fact from a
+  prior volume carries `volume`, because chapter numbers restart. Later/unnumbered volumes are never read.
   Extraction rules: every entity, state, relationship, event and beat needs a verbatim quote (4+ words,
   20+ characters, whole words) found in that chapter (stored in `kg_evidence`, else the fact is dropped);
   names and aliases must be written in the chapter; appearance facts and image enrichment use only what
@@ -126,6 +132,8 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   leak guard. The loader deletes a removed chapter's graph rows and the links touching any rewritten or
   removed chapter.
 - Vector search uses HNSW indexes on `block_embeddings`, `asset_embeddings`, and `knowledge_embeddings`
+- Renumbering/deleting chapters must go through `services/chapterRemap.ts`: it moves or removes every
+  chapter-numbered column and drops cached summaries/portraits. **Add any new chapter-numbered column there.**
 - Front-matter chapters (ToC, credits, etc.) are filtered from API responses
 - Ingest data: `uv run python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
   (story identity = `sha256:` of that file; images go to `$DATA_DIR/stories/<story_id>/assets/` and
@@ -147,7 +155,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | POST | `/api/stories/:storyId/summarize` | Chapter-aware summarization |
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap; `?upToChapter=N&foreshadow=1` (opt-in spoiler-safe foreshadowing emphasis) |
 | GET | `/api/assets/:assetId/image` | Serve asset image by ID |
-| GET | `/api/stories/:storyId/image?path=...` | Serve image from EPUB archive |
+| GET | `/api/stories/:storyId/image?path=...` | Serve a story image (asset store, else legacy EPUB) |
 | GET | `/api/stories/:storyId/progress` | Get reading progress |
 | PUT | `/api/stories/:storyId/progress` | Update reading progress |
 | GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |
@@ -157,8 +165,9 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/admin/jobs` | Recent ingest jobs (admin) · `POST /api/admin/jobs/:jobId/cancel` |
 | PATCH | `/api/admin/stories/:storyId` | Set `{seriesTitle?, volumeNumber?}` (admin). `volume_number` is the only series order; NULL is never a prior volume (`listSeriesVolumes` in `services/spoilerScope.ts`) |
 | GET | `/api/admin/usage` | LLM token usage + read-time cost (M6, admin) |
-| GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management (M13); paste-append `POST /api/stories/:id/chapters` + `/estimate` |
+| GET/PATCH/DELETE | `/api/stories/:id/chapters/manage`, `/api/chapters/:id` | Chapter management (M13); paste-append `POST /api/stories/:id/chapters` (**202** `{chapterId, order, blocks, jobId}`; embedding is queued, retries return the same chapter) + `/estimate` |
 | GET/POST | `/api/stories/:id/cast`, `/entities/:id/image`, `/generated-images/:id` | Character cast + spoiler-safe image generation (M17) |
+| GET | `/api/stories/:id/graph`, `/entities`, `/threads`, `/api/entities/:id?storyId=` | Series-wide graph to `?upToChapter=N` of the story being read |
 | GET/POST | `/api/stories/:id/theories`, `/api/theories/:id` | Fan-theory submit (async, spoiler-classified) + poll (M19) |
 | POST | `/api/admin/stories/:id/backfill` | Bring a story up to the feature set — graph→foreshadow→appearance (M-Backfill) |
 

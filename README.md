@@ -171,7 +171,13 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 ```
 
 The loader identifies a story by the hash of `--source-path`, so two files with the same name are two
-stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `data/`). `--mode diff`
+stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `data/`) and served from there;
+uploads are not kept in `dataset/`. Generated portraits live in `$DATA_DIR/generated/`. **Back up `data/`** (or the directory your `DATA_DIR` names)
+(Docker Compose mounts `./data:/app/data`). Portraits from the old `generated/` folder are moved on the first
+server start; one whose file is lost is rendered again on the next request (within `IMAGE_GEN_DAILY_CAP`,
+which counts every generation started, including forced and failed ones). Stories loaded before the asset
+store are still served from the EPUB named by `stories.epub_path`; there is no filename search, so a legacy
+story with an empty `epub_path` needs re-ingesting. `--mode diff`
 (default) writes only new or changed chapters and resumes missing embeddings; `replace` rewrites all;
 `append` only adds missing chapter orders. `--append-to-story <uuid>` adds a one-chapter file to the end
 of a story, and `--volume-number` / `--series-title` set series grouping.
@@ -180,6 +186,22 @@ of a story, and `--volume-number` / `--series-title` set series grouping.
 already read; a volume without a number sees nothing before it and is never counted as earlier. Fix a
 story's series or number with `PATCH /api/admin/stories/:storyId`
 (`{"seriesTitle": "...", "volumeNumber": 2}`; either field may be omitted, `null` clears it).
+
+**The knowledge graph is series-wide.** Graph extraction links a character to the same one in earlier
+volumes, and readers see prior volumes in full plus the current one up to their chapter. To link volumes
+extracted earlier, or after renumbering, without any model calls:
+`uv run --project ingestion python ingestion/graph/extract_graph.py --story-id <uuid> --relink-series`.
+
+Renumbering or regrouping a volume (the `PATCH` above, which then answers `needsRelink: true`, or a
+re-ingest with a different `--volume-number` / `--series-title`) and
+reordering or deleting chapters **drop** the series' links, so a name cannot merge two characters before
+the story reveals it. They show as separate characters until you run `--relink-series` or the backfill
+(`POST /api/admin/stories/:storyId/backfill`). Either covers one series: after moving a volume to another
+series, run it for a volume of the new series and for one left in the old.
+
+Known limitation: a returning character who is introduced by a description and only named later in a
+volume is not linked to their earlier self.
+Nor is one known by a title and a single name ("Lord Greyrat"), since that could be any family member.
 
 ## API Endpoints
 
@@ -193,10 +215,10 @@ story's series or number with `PATCH /api/admin/stories/:storyId`
 | POST | `/api/chat` | RAG-powered Q&A (spoiler-aware; recall/foreshadowing/theory; `storyId` required) |
 | POST | `/api/stories/:storyId/summarize` | Generate chapter summary |
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap (`?upToChapter=N&foreshadow=1`) |
-| GET | `/api/stories/:storyId/graph` · `/entities/:id` · `/threads` | Spoiler-gated knowledge graph (M15) |
+| GET | `/api/stories/:storyId/graph` · `/entities` · `/threads` · `/api/entities/:id?storyId=` | Spoiler-gated, series-wide knowledge graph (M15) |
 | GET/POST | `/api/stories/:id/cast` · `/entities/:id/image` · `/generated-images/:id` | Cast + spoiler-safe AI portraits (M17) |
 | POST/GET | `/api/stories/:id/theories` · `/api/theories/:id` | Fan-theory submit (async classify) + poll (M19) |
-| GET/POST | `/api/stories/:id/chapters/manage` · `/api/chapters/:id` | Chapter management + paste-append (M13) |
+| GET/POST | `/api/stories/:id/chapters/manage` · `/api/chapters/:id` | Chapter management + paste-append (M13); append returns 202 + `jobId` and embeds in the background |
 | GET | `/api/assets/:assetId/image` · `/api/stories/:storyId/image?path=...` | Serve images |
 | GET/PUT | `/api/stories/:storyId/progress` | Reading progress (per profile) |
 | GET | `/api/stories/:storyId/series-chapters` · `/api/series` | Cross-volume / series listing |

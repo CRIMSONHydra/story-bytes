@@ -218,7 +218,7 @@ class TestUpsertStory:
         assert cursor.execute.call_args_list[-1].args[1][6] is None
 
     def test_updates_the_row_with_the_same_hash(self):
-        cursor = _cursor(("existing",))
+        cursor = _cursor(("existing",), ("Saga", 1, "Saga", 1))  # hash, RETURNING old and new grouping
         assert upsert_story(cursor, {"title": "T"}, _options()) == "existing"
         sql = cursor.execute.call_args_list[-1].args[0]
         assert "UPDATE stories" in sql and "epub_path" not in sql

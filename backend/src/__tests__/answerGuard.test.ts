@@ -198,3 +198,32 @@ describe('answerGuard.checkFutureEntityMentions', () => {
     expect(await check('anything')).toBe(true);
   });
 });
+
+describe('answerGuard series identity', () => {
+  const rows = (linked: boolean) => [
+    { ...row('p1', 'Paul Greyrat', 1, null, null, 'story-1'), partners: linked ? ['p10'] : [] },
+    { ...row('p10', 'Paul', 1, 'Dead End', 1, 'story-10'), series_root_id: linked ? 'p1' : null },
+  ];
+  const check = async (answer: string, linked: boolean) => {
+    query.mockReset();
+    query.mockImplementation(async (sql: string) => ({
+      rows: sql.includes('FROM stories')
+        ? [
+          { story_id: 'story-1', title: 'a', volume_number: 1 },
+          { story_id: 'story-2', title: 'b', volume_number: 2 },
+          { story_id: 'story-10', title: 'c', volume_number: 10 },
+        ]
+        : rows(linked),
+    }));
+    return checkFutureEntityMentions(answer, 'story-2', 0);
+  };
+
+  it('knows a shorter name of a character already met in an earlier volume', async () => {
+    expect(await check('Paul waved.', true)).toBe(false);
+    expect(await check('Paul waved.', false)).toBe(true);
+  });
+
+  it('keeps names only a later volume uses in the future', async () => {
+    expect(await check('Dead End waved.', true)).toBe(true);
+  });
+});

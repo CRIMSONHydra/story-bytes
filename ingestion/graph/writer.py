@@ -265,7 +265,18 @@ _REOPEN_DEPENDENTS = f"""
         UNION SELECT ev.chapter_order FROM kg_events ev JOIN kg_event_participants p USING (event_id)
         WHERE p.entity_id IN {_REMOVED_ENTITIES}
         UNION SELECT chapter_order FROM kg_entity_states WHERE entity_id IN {_REMOVED_ENTITIES}
-        UNION SELECT first_chapter_order FROM kg_entity_aliases WHERE entity_id IN {_REMOVED_ENTITIES})
+        UNION SELECT first_chapter_order FROM kg_entity_aliases WHERE entity_id IN {_REMOVED_ENTITIES}
+        -- An alias is stored only where first seen: replay the next chapter that writes it.
+        UNION SELECT MIN(v.chapter_order) FROM kg_entity_aliases a
+        JOIN kg_entities e ON e.entity_id = a.entity_id AND e.story_id = %(story)s
+        JOIN kg_evidence v ON v.subject_type = 'entity' AND v.subject_id = a.entity_id
+          AND v.chapter_order > %(order)s
+        JOIN chapters c ON c.story_id = %(story)s AND c.chapter_order = v.chapter_order
+        WHERE a.first_chapter_order = %(order)s AND strpos(lower(c.aggregated_text), lower(a.alias)) > 0
+          AND NOT EXISTS (
+            SELECT 1 FROM chapters own WHERE own.story_id = %(story)s AND own.chapter_order = %(order)s
+              AND NOT own.is_front_matter AND strpos(lower(own.aggregated_text), lower(a.alias)) > 0)
+        GROUP BY a.alias_id)
 """
 
 _DELETE_CHAPTER = (

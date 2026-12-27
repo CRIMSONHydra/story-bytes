@@ -170,7 +170,7 @@ export const getRagTrace = async (traceId: string) => {
  */
 export const getAssetById = async (assetId: string) => {
   const result = await pool.query(
-    'SELECT asset_id, href, media_type, binary_data, storage_url FROM assets WHERE asset_id = $1',
+    'SELECT asset_id, story_id, href, media_type, binary_data, storage_url FROM assets WHERE asset_id = $1',
     [assetId]
   );
   return result.rows[0] ?? null;

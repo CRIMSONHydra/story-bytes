@@ -12,9 +12,9 @@ import {
   updateChapter,
   deleteChapterWithCount,
   reorderChapters,
-  appendChapter,
-  estimateAppendCost,
 } from '../services/chapters';
+import { estimateAppendCost } from '../services/chapterAppend';
+import { appendAndQueue } from '../services/appendSubmit';
 
 const uuidSchema = z.string().uuid();
 const parseId = (v: unknown): string => {
@@ -61,16 +61,9 @@ export const handleReorderChapters = asyncHandler(async (req: Request, res: Resp
   const parsed = reorderSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
 
-  // `order` must be exactly this story's chapter set — a subset/foreign id would leave untouched
-  // chapters at their old positions and collide on the unique (story_id, chapter_order) index.
-  const existing = await listChaptersForAdmin(storyId);
-  const existingIds = new Set(existing.map((c) => c.chapterId));
-  const provided = new Set(parsed.data.order);
-  if (existingIds.size !== provided.size || [...existingIds].some((id) => !provided.has(id))) {
-    throw badRequest('order must contain exactly the chapters for this story');
+  if (!(await reorderChapters(storyId, parsed.data.order))) {
+    throw badRequest('order must contain exactly the chapters for this story, each once');
   }
-
-  await reorderChapters(storyId, parsed.data.order);
   res.json({ reordered: parsed.data.order.length });
 });
 
@@ -78,13 +71,17 @@ export const handleAppendChapter = asyncHandler(async (req: Request, res: Respon
   const storyId = parseId(req.params.storyId);
   const parsed = appendSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
-  const result = await appendChapter(storyId, parsed.data.title, parsed.data.text, parsed.data.isFrontMatter ?? false);
-  res.status(201).json(result);
+  const { title, text, isFrontMatter } = parsed.data;
+  const appended = await appendAndQueue(storyId, title, text, isFrontMatter ?? false);
+  if (!appended) throw notFound('Story not found');
+  res.status(202).json(appended);
 });
 
 export const handleEstimateAppend = asyncHandler(async (req: Request, res: Response) => {
-  parseId(req.params.storyId);
+  const storyId = parseId(req.params.storyId);
   const parsed = estimateSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
-  res.json(estimateAppendCost(parsed.data.text));
+  const estimate = await estimateAppendCost(storyId, parsed.data.text);
+  if (!estimate) throw notFound('Story not found');
+  res.json(estimate);
 });

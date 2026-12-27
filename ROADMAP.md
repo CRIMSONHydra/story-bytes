@@ -411,6 +411,8 @@ Phase 1 (Fix embeddings)
 
 ## Audit remediation
 
+- [x] Chapter reorder/delete carry all chapter-numbered data with them; paste-append is queued and
+  idempotent.
 - [x] Loader: hash-based story identity, volume numbers, diff-by-default re-ingest, append-to-story,
   story-scoped image store, resumable embedding (migration 1700000000011)
 - [x] Retrieval: OR keyword search, similarity-ranked images, `is_front_matter` flag everywhere, surfaced
@@ -419,7 +421,11 @@ Phase 1 (Fix embeddings)
   payoff guards, guarded foreshadow links only, boundaries clamped with a `-1` default
 - [x] One volume-ordering rule: `volume_number` only, NULL never prior; recap and chat summaries cover prior
   volumes; later/unnumbered volumes' entities are guarded; admin can set series and volume number
-- [ ] Serve images from the asset store (`DATA_DIR`)
+- [x] Series-wide knowledge graph: cross-volume identity, one node per character in graph, cast, recap and
+  chat (migration 1700000000013; run `pnpm migrate:up`, then `extract_graph.py --relink-series`)
+- [ ] Relink identities automatically after a renumber, regroup or chapter reorder/delete (links are dropped today)
+- [x] Serve images from the asset store (`DATA_DIR`); portraits persisted there, self-healing, with an atomic
+  daily cap (migration 1700000000014; run `pnpm migrate:up`)
 
 ## Key Decisions
 
