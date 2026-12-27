@@ -140,6 +140,16 @@ class TestIdentity:
         load(pg, book, tmp_path)  # a hint never overrides what is already there
         assert rows(pg, query, story) == [(5, "The Saga")]
 
+    def test_cleared_series_and_volume_stay_cleared_on_reload(self, pg, tmp_path):
+        book = Book(tmp_path, "a", "v", [chapter(0, text(PROSE))],
+                    title="Saga - Volume 2", volume_number_hint=2)
+        story = load(pg, book, tmp_path)["story_id"]
+        with pg, pg.cursor() as cur:
+            cur.execute("UPDATE stories SET volume_number = NULL, series_title = NULL WHERE story_id = %s", (story,))
+        load(pg, book, tmp_path)
+        query = "SELECT volume_number, series_title FROM stories WHERE story_id = %s"
+        assert rows(pg, query, story) == [(None, None)]
+
 
 class TestSeriesLinks:
     """Moving a volume can turn a link's evidence into a later reveal, so re-ingest drops the links."""
@@ -347,6 +357,13 @@ class TestEmbeddingResume:
         assert resumed["embedded"] == resumed["text_blocks"] == 150
         assert len(healthy.embedded) == 50 and "message" not in resumed
         assert resumed["partial"] is False
+
+    def test_a_refused_image_embedding_is_partial_even_with_all_text_embedded(self, pg, tmp_path):
+        book = Book(tmp_path, "a", "s", [chapter(0, text(PROSE), image("p.png"))])
+        limited = FakeGemini(fail_with=429, succeed_first=1)
+        result = load(pg, book, tmp_path, "--tag-images", client=limited)
+        assert result["embedded"] == result["text_blocks"] and result["partial"] is True
+        assert "images" in result["message"]
 
     def test_other_errors_fall_back_to_single_blocks(self, pg, tmp_path):
         client = FakeGemini(fail_with=400, succeed_first=0)
