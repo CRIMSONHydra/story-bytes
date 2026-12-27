@@ -180,18 +180,21 @@ def write_chapter_graph(cursor, story_id: str, order: int, data: Dict[str, Any],
                 add_evidence("state", state_id, state_quote)
         counts["entities"] += 1
 
-    def resolve_id(nm: str) -> Optional[str]:
+    def resolve_id(nm: str, sole: bool = False) -> Optional[str]:
+        """The entity a bare name means. With `sole`, None when it names entities of several types."""
         nm = (nm or "").strip()
         if nm in resolved:
-            return _preferred(resolved[nm])
-        canonical = index.resolve(nm)
-        if not canonical:
+            found = resolved[nm]
+        else:
+            canonical = index.resolve(nm)
+            found = {kind: eid for (kind, known), eid in name_to_id.items() if known == canonical}
+        if sole and len(found) > 1:
             return None
-        return _preferred({kind: eid for (kind, known), eid in name_to_id.items() if known == canonical})
+        return _preferred(found)
 
     for rel in data.get("relationships", []) or []:
-        sid = resolve_id(rel.get("source_name", ""))
-        tid = resolve_id(rel.get("target_name", ""))
+        sid = resolve_id(rel.get("source_name", ""), sole=True)
+        tid = resolve_id(rel.get("target_name", ""), sole=True)
         quote = quoted(rel, "relationships")
         if quote and sid and tid and sid != tid:
             rel_ids = writer.add_relationship(

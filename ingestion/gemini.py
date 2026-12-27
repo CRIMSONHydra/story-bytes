@@ -67,15 +67,20 @@ def with_retry(fn: Callable[[], T], description: str, *, sleep: Sleep = None) ->
     return fn()
 
 
-def parse_json(text: Optional[str]) -> Any:
-    """Parse model output as JSON, tolerating markdown fences. Returns None if unparseable."""
+def _unfenced(text: Optional[str]) -> str:
+    """The text without surrounding whitespace and markdown fences."""
     t = (text or "").strip()
     if t.startswith("```"):
         t = t.split("\n", 1)[1] if "\n" in t else t[3:]
     if t.endswith("```"):
         t = t[:-3]
+    return t.strip()
+
+
+def parse_json(text: Optional[str]) -> Any:
+    """Parse model output as JSON, tolerating markdown fences. Returns None if unparseable."""
     try:
-        return json.loads(t.strip())
+        return json.loads(_unfenced(text))
     except ValueError:
         return None
 
@@ -204,7 +209,7 @@ def generate_json(client, model: str, prompt: Any, *, tier: Tier, story_id: Opti
     text = response.text or ""
     data = parse_json(text)
     # Empty text was already reported by _generate; a literal `null` is valid JSON.
-    if data is None and text and text.strip() != "null":
+    if data is None and text and _unfenced(text) != "null":
         logging.warning(f"Gemini returned invalid JSON during {context} "
                         f"(finish_reason={_finish_reason(response)}, length={len(text)})")
     return data

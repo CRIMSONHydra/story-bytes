@@ -15,7 +15,7 @@ GUARDED_LINKS_SINCE = 2
 
 
 def entity_type_of(raw: Optional[str]) -> str:
-    return raw if raw in VALID_ENTITY_TYPES else "character"
+    return raw if isinstance(raw, str) and raw in VALID_ENTITY_TYPES else "character"
 
 
 def load_entity_index(

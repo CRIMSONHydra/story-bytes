@@ -50,7 +50,12 @@ def _words(text: str, shortest: int) -> Set[str]:
 
 def is_grounded(value: str, quote: str) -> bool:
     """The value repeats a content word of the quote it cites. A value made only of short words
-    ("red") has no content word of four letters, so all of its words must be in the quote."""
+    ("red") has no content word of four letters, so all of its words must be in the quote. A
+    measurement ("6 ft") counts if the quote says it as written."""
+    measure = normalize_text(value).casefold()
+    if any(c.isdigit() for c in measure) and re.search(
+            rf"(?<![\w.]){re.escape(measure)}(?!\w)", normalize_text(quote).casefold()):
+        return True
     content = _words(value, 4)
     if content:
         return bool(content & _words(quote, 4))
