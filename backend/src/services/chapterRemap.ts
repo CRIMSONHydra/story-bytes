@@ -173,8 +173,31 @@ export const remapChapterOrders = async (
   await clearSeriesLinks(client, storyId);
 };
 
+/** Entities the deletes below remove outright (nothing later establishes them). */
+const REMOVED_ENTITIES = `SELECT e.entity_id FROM kg_entities e
+   WHERE e.story_id = $1 AND e.first_chapter_order = $2 AND NOT EXISTS (
+     SELECT 1 FROM kg_evidence v WHERE v.story_id = $1 AND v.subject_type = 'entity'
+       AND v.subject_id = e.entity_id AND v.chapter_order > $2)`;
+
+/**
+ * Later chapters whose facts these deletes take with them (a relationship's ending, or anything that
+ * cascades from a removed entity): their runs are reopened so the next extraction replays them.
+ */
+const REOPEN_DEPENDENTS = `
+  UPDATE kg_extraction_runs SET status = 'pending'
+  WHERE story_id = $1 AND phase = 'graph' AND status = 'succeeded' AND chapter_order > $2
+    AND chapter_order IN (
+      SELECT valid_to_chapter FROM kg_relationships WHERE story_id = $1 AND valid_from_chapter = $2
+      UNION SELECT unnest(ARRAY[valid_from_chapter, valid_to_chapter]) FROM kg_relationships
+      WHERE source_entity_id IN (${REMOVED_ENTITIES}) OR target_entity_id IN (${REMOVED_ENTITIES})
+      UNION SELECT ev.chapter_order FROM kg_events ev JOIN kg_event_participants p USING (event_id)
+      WHERE p.entity_id IN (${REMOVED_ENTITIES})
+      UNION SELECT chapter_order FROM kg_entity_states WHERE entity_id IN (${REMOVED_ENTITIES})
+      UNION SELECT first_chapter_order FROM kg_entity_aliases WHERE entity_id IN (${REMOVED_ENTITIES}))`;
+
 /** Graph rows contributed by one chapter; `$2` is its number (mirrors ingestion/graph/writer.py). */
 const DELETE_CHAPTER_ROWS = [
+  REOPEN_DEPENDENTS,
   `DELETE FROM kg_foreshadow_links
    WHERE story_id = $1 AND (setup_chapter_order = $2 OR payoff_chapter_order = $2)`,
   'DELETE FROM kg_extraction_runs WHERE story_id = $1 AND chapter_order = $2',
