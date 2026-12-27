@@ -34,7 +34,7 @@ export const lockStorySeries = async (client: PoolClient, storyId: string): Prom
     'SELECT series_title FROM stories WHERE story_id = $1', [storyId],
   );
   const title = rows[0]?.series_title;
-  if (title) await lockSeries(client, [title]);
+  if (title) await lockSeries(client, storyId, [title]);
 };
 
 /**
