@@ -7,7 +7,7 @@
 
 import type { PoolClient } from 'pg';
 
-import { clearSeriesLinks } from './seriesLinks';
+import { clearSeriesLinks, lockStorySeries } from './seriesLinks';
 
 /** Temporary offset that keeps uniquely-keyed rows from colliding while they trade places. */
 const PARKED = 1_000_000;
@@ -184,6 +184,9 @@ export const remapChapterOrders = async (
   storyId: string,
   mapping: Map<number, number>,
 ): Promise<void> => {
+  // A relink in flight read the old order: wait for it, then drop what it wrote. Taken before any
+  // graph row is touched, so the two cannot deadlock.
+  await lockStorySeries(client, storyId);
   await client.query(
     'CREATE TEMP TABLE chapter_remap (old_order INT PRIMARY KEY, new_order INT NOT NULL UNIQUE) ON COMMIT DROP',
   );
@@ -285,6 +288,7 @@ export const deleteChapterDerived = async (
   storyId: string,
   order: number,
 ): Promise<void> => {
+  await lockStorySeries(client, storyId); // as in remapChapterOrders
   for (const statement of DELETE_CHAPTER_ROWS) {
     // Every statement is story- and chapter-scoped, so both parameters are always bound.
     await client.query(statement, [storyId, order]);
