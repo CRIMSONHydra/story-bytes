@@ -216,11 +216,12 @@ def enrich_image(
             ext = p.suffix.lower()
             mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
                     "gif": "image/gif", "webp": "image/webp"}.get(ext.lstrip("."), "image/jpeg")
-            parts.append(
-                genai_types.Part(
-                    inline_data=genai_types.Blob(mime_type=mime, data=p.read_bytes())
-                )
-            )
+            try:
+                data = p.read_bytes()
+            except OSError as e:
+                logging.warning(f"Enrichment failed: cannot read {p}: {e}")
+                return None
+            parts.append(genai_types.Part(inline_data=genai_types.Blob(mime_type=mime, data=data)))
 
     # Always include the text prompt (even without image, the visual description + context helps)
     if not parts:

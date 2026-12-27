@@ -35,6 +35,10 @@ def test_lite_calls_use_minimal_thinking():
     assert config.thinking_config.thinking_level == genai_types.ThinkingLevel.MINIMAL
 
 
+def test_lite_override_that_rejects_minimal_keeps_default_thinking():
+    assert models.thinking_config("lite", "gemini-3.8-flash") is None
+
+
 def test_main_tier_keeps_default_thinking():
     assert models.thinking_config("main") is None
 
