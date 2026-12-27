@@ -151,6 +151,7 @@ export const embedChapterBlocks = async (chapterId: string, signal?: AbortSignal
   for (const block of blocks) {
     signal?.throwIfAborted();
     const vector = await generateEmbedding(block.text, 'document'); // records embedding usage
+    signal?.throwIfAborted(); // cancelled while the request was out: store nothing
     await pool.query(
       `INSERT INTO block_embeddings (block_id, model, dimensions, vector)
        VALUES ($1, $2, $3, $4::vector)

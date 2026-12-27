@@ -258,7 +258,8 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   the job is sent. Timeouts live in `jobs/timeouts.ts` (extract 30 min, load 2 h, graph/backfill 6 h);
   queue expiry sits just past them. Cancel records `cancelled` first (never overwritten), then stops
   the script's process group (SIGTERM, SIGKILL after 5 s). A script that exits 0 without a `result`
-  event has failed. `reconcileJobs` (boot + every 5 min) fails rows nothing is running. Uploads of
+  event has failed. `reconcileJobs` (boot + every 5 min) fails rows nothing is running
+  (embed-chapter rows only once pg-boss no longer holds their job). Uploads of
   identical bytes reuse a job only if it is in flight (active within 1 h) or completed with a live story.
 - **Uploads without chapter breaks** (`chapter_breaks_detected` false, or at most one story chapter)
   stop after extraction as `awaiting_confirmation` with a `suggestion` (admin-only on `GET /api/jobs/:jobId`);

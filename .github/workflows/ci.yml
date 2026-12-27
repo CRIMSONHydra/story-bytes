@@ -76,12 +76,7 @@ jobs:
       - name: Unit tests (backend + frontend)
         run: pnpm test
 
-      # Real-Postgres suite: creates and drops its own database on the service above.
-      - name: Integration tests (backend)
-        run: pnpm --filter backend test:integration
-        env:
-          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-
+      # Before the integration tests: they run the extractors and the loader.
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -97,6 +92,12 @@ jobs:
 
       - name: Python lint
         run: uvx ruff@0.17.8 check ingestion eval db
+
+      # Real-Postgres suite: creates and drops its own database on the service above.
+      - name: Integration tests (backend)
+        run: pnpm --filter backend test:integration
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
       - name: Python tests
         run: uv run --project ingestion python -m pytest ingestion/tests/ -v

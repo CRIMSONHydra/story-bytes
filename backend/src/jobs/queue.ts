@@ -21,7 +21,7 @@ import {
 } from './types';
 import { runTracked } from './cancellation';
 import {
-  INTERRUPTED, createIngestJob, expireUnconfirmed, listQueuedJobs, logJobError, reconcileStaleJobs,
+  INTERRUPTED, createIngestJob, expireUnconfirmed, failOrphanedJob, listQueuedJobs, logJobError, reconcileStaleJobs,
   releaseClaimedJob, setIngestStatus, touchJob,
 } from './progress';
 import { sweepPendingUploads } from '../services/pendingUploads';
@@ -77,13 +77,13 @@ const enqueueEnrich = async (storyId: string, parentJobId: string): Promise<void
 /** Fail tracking rows that no process will ever finish, and drop uploads nobody will load. */
 export const reconcileJobs = async (): Promise<void> => {
   let failed = await reconcileStaleJobs();
-  // A `queued` row whose queue job is gone or settled (a crash between the two writes).
-  for (const { jobId, queue } of await listQueuedJobs()) {
+  // A row whose queue job is gone or settled (a crash between the two writes).
+  for (const { jobId, queue, status } of await listQueuedJobs()) {
     const job = await requireBoss().getJobById(queue, jobId);
     if (job && (job.state === 'created' || job.state === 'retry' || job.state === 'active')) continue;
     const settled = queue === QUEUE_INGEST_CONTINUE
       ? await releaseClaimedJob(jobId, INTERRUPTED)
-      : await setIngestStatus(jobId, 'failed', { error: INTERRUPTED });
+      : await failOrphanedJob(jobId, status);
     if (settled) failed += 1;
   }
   if (failed > 0) logger.warn({ failed }, 'Settled interrupted jobs');
