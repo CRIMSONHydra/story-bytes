@@ -59,7 +59,10 @@ export const anchorAssets = async (client: PoolClient, storyId: string): Promise
        SELECT a2.asset_id,
               COALESCE(
                 MIN(c.chapter_order) FILTER (WHERE NOT c.is_front_matter),
-                CASE WHEN bool_and(c.chapter_id = ANY($2::uuid[])) THEN
+                CASE WHEN bool_and(c.chapter_id = ANY($2::uuid[]))
+                      -- A load that has not reached the volume's last chapter yet keeps inserts hidden.
+                      AND NOT EXISTS (SELECT 1 FROM chapters WHERE story_id = $1 AND metadata ? 'load_pending')
+                  THEN
                   (SELECT MAX(chapter_order) FROM chapters WHERE story_id = $1 AND NOT is_front_matter)
                 END) AS first_order
        FROM assets a2

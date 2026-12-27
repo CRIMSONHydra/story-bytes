@@ -6,7 +6,7 @@ import pytest
 
 from ingestion import gemini
 from ingestion.graph import writer
-from ingestion.loader.chapters import LoadError
+from ingestion.loader.chapters import LoadError, chapter_content_hash
 from ingestion.tests.conftest import _MIGRATIONS, up_sql
 from ingestion.tests.loader_fixtures import (
     Book, FakeGemini, chapter, chapters_of, image, load, rows, text, value,
@@ -336,7 +336,7 @@ class TestIllustrations:
             self._fail_at(patch, 2)
             with pytest.raises(RuntimeError):
                 load(pg, self._ending_in(tmp_path, False), tmp_path)
-        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+        assert value(pg, "SELECT first_chapter_order FROM assets") is None  # hidden until the load finishes
         load(pg, self._ending_in(tmp_path, False), tmp_path)
         assert value(pg, "SELECT first_chapter_order FROM assets") == 2
 
@@ -349,7 +349,7 @@ class TestIllustrations:
             self._fail_at(patch, 2)
             with pytest.raises(RuntimeError):
                 load(pg, book, tmp_path, "--mode", "replace")
-        assert value(pg, "SELECT first_chapter_order FROM assets") == 2
+        assert value(pg, "SELECT first_chapter_order FROM assets") is None  # hidden until the load finishes
         load(pg, book, tmp_path, "--mode", "replace")
         assert value(pg, "SELECT first_chapter_order FROM assets") == 2
 
@@ -381,11 +381,39 @@ class TestIllustrations:
         monkeypatch.setattr(loader_chapters, "insert_chapter", stop_at_chapter_five)
         with pytest.raises(RuntimeError):
             load(pg, _illustrated(tmp_path), tmp_path)
-        # Only chapter 2 is in, yet the insert waits for the volume's real end.
+        # Only chapter 2 is in: the insert waits for the volume's real end.
         assert value(pg, """SELECT a.first_chapter_order FROM assets a
                             JOIN chapter_blocks cb ON cb.image_src = a.href
                             WHERE cb.block_index = 0 AND cb.chapter_id IN
-                                (SELECT chapter_id FROM chapters WHERE title = 'Color Inserts')""") == 6
+                                (SELECT chapter_id FROM chapters WHERE title = 'Color Inserts')""") is None
+
+    def test_an_append_after_an_interrupted_load_keeps_inserts_hidden(self, pg, tmp_path, monkeypatch):
+        book = _illustrated(tmp_path)
+        with monkeypatch.context() as patch:
+            self._fail_at(patch, 5)
+            with pytest.raises(RuntimeError):
+                load(pg, book, tmp_path)
+        story = value(pg, "SELECT story_id FROM stories")
+        extra = Book(tmp_path, "b", "more", [chapter(0, text("A wholly new chapter arrived."))])
+        load(pg, extra, tmp_path, "--append-to-story", story)
+        insert = """SELECT a.first_chapter_order FROM assets a JOIN chapter_blocks cb ON cb.image_src = a.href
+                    JOIN chapters c USING (chapter_id) WHERE c.title = 'Color Inserts' AND cb.block_index = 0"""
+        assert value(pg, insert) is None
+        assert value(pg, "SELECT COUNT(*) FROM chapters WHERE metadata ? 'load_pending'") > 0
+
+    def test_a_finished_load_leaves_no_mark(self, pg, tmp_path):
+        load(pg, _illustrated(tmp_path), tmp_path)
+        assert value(pg, "SELECT COUNT(*) FROM chapters WHERE metadata ? 'load_pending'") == 0
+
+    def test_a_character_page_appended_as_front_matter_is_not_appended_twice(self, pg, tmp_path):
+        story = load(pg, _illustrated(tmp_path), tmp_path)["story_id"]
+        page = chapter(0, image("cast.png"), title="Characters")
+        extra = Book(tmp_path, "b", "cast", [page])
+        load(pg, extra, tmp_path, "--append-to-story", story)
+        with pg, pg.cursor() as cur:  # as appended before character pages became ordinary chapters
+            old = chapter_content_hash({**page, "is_front_matter": True})
+            cur.execute("UPDATE chapters SET content_hash = %s WHERE title = 'Characters'", (old,))
+        assert load(pg, extra, tmp_path, "--append-to-story", story)["chapters_written"] == 0
 
 
 class TestCharacterPages:

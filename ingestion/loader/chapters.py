@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from psycopg2.extras import Json
 
+from ingestion.front_matter import is_character_page
 from ingestion.graph.writer import delete_chapter_links, delete_removed_chapters
 from ingestion.jsonl import emit_event
 from ingestion.loader.assets import (
@@ -123,7 +124,7 @@ def _rows_differ(cursor, chapter_id: str, rows: List[Row]) -> bool:
 
 
 def insert_chapter(cursor, story_id: str, chapter: Dict[str, Any], order: int, rows: List[Row],
-                   origin: str) -> None:
+                   origin: str, pending: bool = False) -> None:
     cursor.execute(
         """
         INSERT INTO chapters (story_id, chapter_order, title, aggregated_text, raw_html, metadata,
@@ -132,7 +133,7 @@ def insert_chapter(cursor, story_id: str, chapter: Dict[str, Any], order: int, r
         RETURNING chapter_id
         """,
         (story_id, order, chapter.get("title"), chapter.get("text"), Json(chapter.get("raw_html", [])),
-         Json({"origin": origin}), chapter_content_hash(chapter),
+         Json({"origin": origin, **({"load_pending": True} if pending else {})}), chapter_content_hash(chapter),
          bool(chapter.get("is_front_matter", False))),
     )
     _insert_blocks(cursor, cursor.fetchone()[0], rows)
@@ -214,11 +215,19 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
     with conn, conn.cursor() as cur:
         planned = [_plan_chapter(cur, chapter, images, existing, moved, mode)
                    for chapter in sorted(chapters, key=lambda c: c["order"])]
-    # The story chapters still to be written are not in the database as such yet (new, or flagged as front
-    # matter until rewritten): they keep colour inserts locked until the volume's real end. For the
-    # rest the database answers, a reader's front-matter flag included.
+        cur.execute("SELECT MAX(chapter_order) FROM chapters WHERE story_id = %s AND NOT is_front_matter",
+                    (story_id,))
+        stored_end = cur.fetchone()[0]
+    # A load that moves the volume's end later marks what it writes until it has finished: colour inserts
+    # stay hidden meanwhile, through a crash, an append or a chapter edit (anchor_assets).
     story_end = max((p.chapter["order"] for p in planned
                      if p.action == "write" and not p.chapter.get("is_front_matter")), default=None)
+    pending = story_end is not None and (stored_end is None or story_end > stored_end)
+    if pending:  # what is already stored too: the load may stop before it writes anything
+        with conn, conn.cursor() as cur:
+            cur.execute("""UPDATE chapters SET metadata = COALESCE(metadata, '{}') || '{"load_pending": true}'
+                           WHERE story_id = %s""", (story_id,))
+            anchor_assets(cur, story_id)
     for index, (chapter, rows, stored, action) in enumerate(planned):
         order = chapter["order"]
         with conn, conn.cursor() as cur:
@@ -235,13 +244,13 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
             if action == "write":
                 if old:
                     cur.execute("DELETE FROM chapters WHERE chapter_id = %s", (old[0],))
-                insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_FILE)
+                insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_FILE, pending)
                 _invalidate(cur, story_id, order)
                 on_write(cur)
                 counts["written"] += 1
             else:
                 counts["skipped"] += 1
-            anchor_assets(cur, story_id, story_end)
+            anchor_assets(cur, story_id)
         emit_event("progress", stage="chapter", title=chapter.get("title"), index=index + 1,
                    total=total, action=action)
 
@@ -251,6 +260,12 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
     # By the number each chapter of the file has in the story, not in the file.
     in_story = {moved.get(order, order) for order in new_orders}
     counts["removed"], counts["kept"] = _remove_stale(conn, story_id, others, in_story, mode)
+    # Everything the file holds is in, including what an earlier, interrupted load had written.
+    with conn, conn.cursor() as cur:
+        cur.execute("UPDATE chapters SET metadata = metadata - 'load_pending' "
+                    "WHERE story_id = %s AND metadata ? 'load_pending'", (story_id,))
+        if cur.rowcount:
+            anchor_assets(cur, story_id)
     return counts
 
 
@@ -323,8 +338,12 @@ def append_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images:
         # Serialises concurrent appends so max+1 cannot be handed out twice.
         cur.execute("SELECT 1 FROM stories WHERE story_id = %s FOR UPDATE", (story_id,))
         for chapter, rows, stored in planned:
-            cur.execute("SELECT chapter_order FROM chapters WHERE story_id = %s AND content_hash = %s",
-                        (story_id, chapter_content_hash(chapter)))
+            hashes = [chapter_content_hash(chapter)]
+            # A character page appended before it became an ordinary chapter was hashed as front matter.
+            if is_character_page(chapter.get("title")):
+                hashes.append(chapter_content_hash({**chapter, "is_front_matter": True}))
+            cur.execute("SELECT chapter_order FROM chapters WHERE story_id = %s AND content_hash = ANY(%s)",
+                        (story_id, hashes))
             duplicate = cur.fetchone()
             if duplicate:
                 logging.info("Chapter already present at order %s", duplicate[0])

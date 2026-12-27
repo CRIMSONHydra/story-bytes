@@ -105,13 +105,13 @@ def upsert_asset(cursor, story_id: str, image: StoredImage) -> None:
     )
 
 
-def anchor_assets(cursor, story_id: str, story_end: Optional[int] = None) -> None:
+def anchor_assets(cursor, story_id: str) -> None:
     """Set first_chapter_order to the earliest story (not front-matter) chapter showing each asset.
 
     An asset shown only by colour-insert pages depicts later scenes: it gets the story's last story
     chapter. NULL means hidden. Run in the same transaction as any chapter change, so a crash can never
-    leave an asset unlocked earlier than its content; while chapters are still being written, pass the
-    file's last story chapter as `story_end` so the inserts do not unlock at a partial end.
+    leave an asset unlocked earlier than its content. While any chapter is marked `load_pending`, a load
+    has not reached the volume's last chapter yet, so those images stay hidden.
     An anchor that moves earlier (hidden counts as latest) drops the image's enrichment: it may name
     characters the reader has not met by then.
     Mirrored by `anchorAssets` in backend/src/services/chapterRemap.ts.
@@ -129,9 +129,10 @@ def anchor_assets(cursor, story_id: str, story_end: Optional[int] = None) -> Non
             SELECT a2.asset_id,
                    COALESCE(
                        MIN(c.chapter_order) FILTER (WHERE NOT c.is_front_matter),
-                       CASE WHEN bool_and(c.chapter_id = ANY(%s::uuid[])) THEN
-                           GREATEST(%s::int, (SELECT MAX(chapter_order) FROM chapters
-                                              WHERE story_id = %s AND NOT is_front_matter))
+                       CASE WHEN bool_and(c.chapter_id = ANY(%s::uuid[]))
+                             AND NOT EXISTS (SELECT 1 FROM chapters
+                                             WHERE story_id = %s AND metadata ? 'load_pending') THEN
+                           (SELECT MAX(chapter_order) FROM chapters WHERE story_id = %s AND NOT is_front_matter)
                        END) AS first_order
             FROM assets a2
             LEFT JOIN (chapter_blocks cb
@@ -142,7 +143,7 @@ def anchor_assets(cursor, story_id: str, story_end: Optional[int] = None) -> Non
         ) seen
         WHERE a.asset_id = seen.asset_id AND a.first_chapter_order IS DISTINCT FROM seen.first_order
         """,
-        (inserts, story_end, story_id, story_id, story_id),
+        (inserts, story_id, story_id, story_id, story_id),
     )
 
 
