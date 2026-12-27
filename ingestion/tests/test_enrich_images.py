@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock
 
 from ingestion.enrich_images import (
+    enrich_image,
     _format_duration,
     get_story_characters,
 )
@@ -141,3 +142,11 @@ class TestGetStoryCharacters:
         # Common Name (5 occurrences) should come before Rare Name (3)
         if "Common Name" in result and "Rare Name" in result:
             assert result.index("Common Name") < result.index("Rare Name")
+
+
+def test_unreadable_image_counts_as_a_failed_asset(tmp_path):
+    client = MagicMock()
+    unreadable = tmp_path / "page.png"
+    unreadable.mkdir()  # exists, but read_bytes raises OSError
+    assert enrich_image(client, str(unreadable), "desc", "context", []) is None
+    client.models.generate_content.assert_not_called()
