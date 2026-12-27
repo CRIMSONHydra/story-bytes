@@ -6,6 +6,7 @@ import StoryGraph from './StoryGraph';
 import type { GraphEdge, GraphEntity } from './entityGraph';
 
 type Item = { id: string; label?: string };
+const { selected } = vi.hoisted(() => ({ selected: [] as string[] }));
 const made = vi.hoisted(() => ({ networks: [] as { nodes: unknown; edges: unknown; destroyed: boolean }[] }));
 
 // jsdom has no canvas; the DataSets stay real.
@@ -17,6 +18,8 @@ vi.mock('vis-network/peer', () => ({
       made.networks.push(this.record);
     }
     on() {}
+    selectNodes(ids: string[]) { selected.push(...ids); }
+    focus() {}
     destroy() { this.record.destroyed = true; }
   },
 }));
@@ -31,7 +34,7 @@ const nodes = () => (made.networks[0].nodes as DataSet<Item>);
 const edges = () => (made.networks[0].edges as DataSet<Item>);
 
 describe('StoryGraph', () => {
-  beforeEach(() => { made.networks.length = 0; });
+  beforeEach(() => { made.networks.length = 0; selected.length = 0; });
 
   it('updates one network in place and destroys it on unmount', () => {
     const select = () => {};
@@ -50,5 +53,16 @@ describe('StoryGraph', () => {
 
     unmount();
     expect(made.networks[0].destroyed).toBe(true);
+  });
+
+  it('focuses a searched entity once the graph that holds it arrives, and only once', () => {
+    const select = () => {};
+    const view = (entities: GraphEntity[]) => (
+      <StoryGraph entities={entities} edges={[]} onSelectEntity={select} focusEntityId="c" />);
+    const { rerender } = render(view([entity('a')]));
+    expect(selected).toEqual([]);
+    rerender(view([entity('a'), entity('c')]));
+    rerender(view([entity('a'), entity('c'), entity('d')]));
+    expect(selected).toEqual(['c']);
   });
 });

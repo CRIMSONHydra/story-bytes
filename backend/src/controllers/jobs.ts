@@ -71,7 +71,10 @@ export const handleGetJob = asyncHandler(async (req: Request, res: Response) => 
   });
 });
 
-const listSchema = z.object({ scope: z.enum(['all']).optional() });
+const listSchema = z.object({
+  scope: z.enum(['all']).optional(),
+  status: z.enum(['awaiting_confirmation']).optional(),
+});
 
 /** The caller's jobs; with `?scope=all` (accounts mode, admin) every account's, without content. */
 export const handleListJobs = asyncHandler(async (req: Request, res: Response) => {
@@ -82,7 +85,7 @@ export const handleListJobs = asyncHandler(async (req: Request, res: Response) =
     res.json({ jobs: await listAllJobSummaries() });
     return;
   }
-  const jobs = await listIngestJobs();
+  const jobs = await listIngestJobs(query.data.status);
   res.json({ jobs: isAdmin(req) ? jobs : jobs.map(withoutServerDetails) });
 });
 

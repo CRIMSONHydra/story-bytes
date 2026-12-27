@@ -53,7 +53,9 @@ export default function GraphPage() {
   const { storyId } = useParams();
   const [searchParams] = useSearchParams();
   const upToParam = searchParams.get('upTo');
-  const initialUpTo = upToParam !== null && /^\d+$/.test(upToParam) ? Number(upToParam) : null;
+  // Digits only, and not so many that they make Infinity.
+  const initialUpTo = upToParam !== null && /^\d+$/.test(upToParam) && Number.isFinite(Number(upToParam))
+    ? Number(upToParam) : null;
 
   const { data: story } = useApi<StoryMeta>(storyId ? `/api/stories/${storyId}` : null);
   const { chapters } = useChapters(storyId);
@@ -147,7 +149,8 @@ export default function GraphPage() {
   const threads = threadList?.threads ?? null;
 
   const lastChapter = chapters.reduce((acc, c) => Math.max(acc, c.chapter_order), 0);
-  const sliderMax = lastChapter || Math.max(sliderValue ?? 1, 1);
+  // A story whose only chapter is 0 has a slider that ends at 0.
+  const sliderMax = chapters.length > 0 ? lastChapter : Math.max(sliderValue ?? 1, 1);
   const displayChapter = sliderValue ?? 0;
   const hasEntities = !!graph && graph.entities.length > 0;
   // An emptied canvas is kept too, so the next graph is drawn on it.

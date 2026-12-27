@@ -206,11 +206,13 @@ export const getIngestJob = async (jobId: string): Promise<IngestJob | null> => 
   return rows[0] ? mapJob(rows[0]) : null;
 };
 
-export const listIngestJobs = async (limit = 50): Promise<IngestJob[]> => {
-  const own = ownedBy('account_id', 2);
+/** The newest jobs; with `status`, the newest of that status, however many others came after them. */
+export const listIngestJobs = async (status?: JobStatus, limit = status ? 500 : 50): Promise<IngestJob[]> => {
+  const own = ownedBy('account_id', 3);
   const { rows } = await pool.query<IngestJobRow>(
-    `SELECT ${JOB_COLS} FROM ingest_jobs WHERE TRUE${own.sql} ORDER BY created_at DESC LIMIT $1`,
-    [limit, ...own.params]);
+    `SELECT ${JOB_COLS} FROM ingest_jobs WHERE ($2::text IS NULL OR status = $2)${own.sql}
+     ORDER BY created_at DESC LIMIT $1`,
+    [limit, status ?? null, ...own.params]);
   return rows.map(mapJob);
 };
 

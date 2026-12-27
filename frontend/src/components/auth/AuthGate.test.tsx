@@ -101,4 +101,53 @@ describe('AuthGate', () => {
     await fill(/^log in$/i);
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong email or password');
   });
+
+  it('asks again, rather than assuming local mode, when the server cannot say who is asking', async () => {
+    let up = false;
+    mockApi([[/auth\/me/, () => (up ? account : fail(500, 'INTERNAL'))]]);
+    render(<AuthGate><Inside /></AuthGate>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server.');
+    expect(screen.queryByText(/^inside/)).not.toBeInTheDocument();
+    up = true;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('inside accounts r@x.test')).toBeInTheDocument();
+  });
+
+  it('logs out even when the saved job cannot be removed', async () => {
+    backend(false, true);
+    await screen.findByText(/inside accounts/);
+    const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('denied'); });
+    await userEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    expect(await screen.findByRole('heading', { name: 'Log in' })).toBeInTheDocument();
+    remove.mockRestore();
+  });
+
+  it('forgets the saved job of the last account when another signs in', async () => {
+    backend();
+    await screen.findByRole('heading', { name: 'Log in' });
+    localStorage.setItem('story-bytes.lastIngestJob', 'theirs');
+    await fill(/^log in$/i);
+    await screen.findByText('inside accounts r@x.test');
+    expect(localStorage.getItem('story-bytes.lastIngestJob')).toBeNull();
+  });
+
+  it('ignores a session check that answers after a later one', async () => {
+    let calls = 0;
+    let late = () => {};
+    mockApi([
+      [/auth\/me/, () => {
+        calls += 1;
+        if (calls === 2) return new Promise((resolve) => { late = () => resolve(fail(401, 'UNAUTHORIZED')); });
+        return account;
+      }],
+      [/api\/stories/, () => fail(401, 'UNAUTHORIZED')],
+    ]);
+    render(<AuthGate><Inside /></AuthGate>);
+    await screen.findByText(/inside accounts/);
+    await userEvent.click(screen.getByRole('button', { name: 'Fetch' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Fetch' }));
+    await vi.waitFor(() => expect(calls).toBe(3));
+    await act(async () => late());
+    expect(screen.getByText('inside accounts r@x.test')).toBeInTheDocument();
+  });
 });

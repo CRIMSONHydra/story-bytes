@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGet, apiPut } from '../api/client';
+import { getCurrentUserId } from '../api/user';
 import type { ReadingPosition } from '../api/types';
 
 interface Loaded {
@@ -13,8 +14,26 @@ interface Loaded {
   error: unknown;
 }
 
+/** A save that hangs must not hold up the ones behind it for ever. */
+const SAVE_TIMEOUT_MS = 15_000;
+
+/** The last save queued for each story: the next one waits for it, so the server sees them in order. */
+const saving = new Map<string, Promise<unknown>>();
+
+const inTurn = <T,>(storyId: string, save: () => Promise<T>): Promise<T> => {
+  const next = (saving.get(storyId) ?? Promise.resolve()).then(save);
+  saving.set(storyId, next.catch(() => undefined));
+  return next;
+};
+
 export function useProgress(storyId: string | undefined) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  // A position from an earlier visit to a story may be out of date: each visit starts unknown.
+  const [visit, setVisit] = useState(storyId);
+  if (visit !== storyId) {
+    setVisit(storyId);
+    setLoaded(null);
+  }
   // The story now shown and the writes made to it: an answer asked for before a later write, or for
   // a story since left, is out of date.
   const shown = useRef({ storyId, writes: 0 });
@@ -39,8 +58,13 @@ export function useProgress(storyId: string | undefined) {
     const story = shown.current;
     const asOf = story.storyId === storyId ? ++story.writes : -1;
     const latest = () => shown.current === story && story.writes === asOf;
+    const profile = getCurrentUserId();
     try {
-      const position = await apiPut<ReadingPosition>(`/api/stories/${storyId}/progress`, body);
+      const position = await inTurn(storyId, () => {
+        // Queued under one profile, it must not be saved to another.
+        if (getCurrentUserId() !== profile) throw new Error('The profile changed before this was saved');
+        return apiPut<ReadingPosition>(`/api/stories/${storyId}/progress`, body, AbortSignal.timeout(SAVE_TIMEOUT_MS));
+      });
       if (latest()) setLoaded({ storyId, position, error: null });
       return true;
     } catch {

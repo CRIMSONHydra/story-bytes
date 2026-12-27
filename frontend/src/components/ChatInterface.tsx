@@ -3,8 +3,9 @@ import { useState } from 'react';
 import { ChatMessages } from './chat/ChatMessages';
 import { SpoilerSelector } from './chat/SpoilerSelector';
 import type { Boundary, ChatMode } from './chat/types';
-import { MAX_QUERY_CHARS, useChat } from './chat/useChat';
+import { MAX_QUERY_CHARS, useChat, type Conversation } from './chat/useChat';
 import { TheorySubmit } from './TheorySubmit';
+import { useSeriesVolumes } from '../hooks/useSeriesVolumes';
 
 interface ChatInterfaceProps {
   storyId: string;
@@ -15,6 +16,8 @@ interface ChatInterfaceProps {
   progressError?: boolean;
   /** The chapter open in the reader, if any. */
   currentChapter?: number;
+  /** Held by the caller when the conversation outlives this chat. */
+  conversation?: Conversation;
 }
 
 const MODES: { mode: ChatMode; label: string; title: string; placeholder: string }[] = [
@@ -23,8 +26,11 @@ const MODES: { mode: ChatMode; label: string; title: string; placeholder: string
   { mode: 'theory', label: 'Theory', title: 'Discuss theories and speculation', placeholder: 'Ask about theories...' },
 ];
 
-export default function ChatInterface({ storyId, furthest, progressLoading, progressError, currentChapter }: ChatInterfaceProps) {
-  const { messages, sending, send } = useChat();
+export default function ChatInterface({
+  storyId, furthest, progressLoading, progressError, currentChapter, conversation,
+}: ChatInterfaceProps) {
+  const volumes = useSeriesVolumes(storyId);
+  const { messages, sending, send } = useChat(conversation, volumes);
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<ChatMode>('recall');
   const [choice, setChoice] = useState<Boundary | null>(null);
@@ -65,7 +71,7 @@ export default function ChatInterface({ storyId, furthest, progressLoading, prog
             </button>
           ))}
         </div>
-        <SpoilerSelector storyId={storyId} currentChapter={currentChapter} value={boundary} onChange={setChoice} />
+        <SpoilerSelector storyId={storyId} volumes={volumes} currentChapter={currentChapter} value={boundary} onChange={setChoice} />
       </div>
 
       <ChatMessages messages={messages} sending={sending} storyId={boundary?.storyId ?? storyId} />
