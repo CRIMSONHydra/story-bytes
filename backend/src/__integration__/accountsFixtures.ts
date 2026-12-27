@@ -62,8 +62,6 @@ export const seedLibrary = async (
   series: string,
   marker: string,
 ): Promise<Library> => {
-  // The seeder writes reading progress for the local default profile; each library needs its own.
-  await pool.query('DELETE FROM reading_progress');
   const story = await seedCanaryStory(pool);
   const ids = story.seriesIds;
 
@@ -91,7 +89,8 @@ export const seedLibrary = async (
   const profileId = await insertRow(pool, 'users', 'user_id', {
     display_name: `${marker || 'B'} reader`, account_id: accountId,
   });
-  await pool.query('UPDATE reading_progress SET user_id = $1', [profileId]);
+  // The seeder wrote progress for the local default profile: hand this library's to its own reader.
+  await pool.query('UPDATE reading_progress SET user_id = $1 WHERE story_id = ANY($2::uuid[])', [profileId, ids]);
   await pool.query('UPDATE theory_submissions SET user_id = $1 WHERE story_id = ANY($2::uuid[])', [profileId, ids]);
 
   const { rows: chapters } = await pool.query<{ chapter_id: string }>(
