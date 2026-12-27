@@ -2,6 +2,12 @@
  * Gemini wrapper tests: per-tier thinking config and token accounting. The SDK is mocked.
  */
 
+// Default model ids must not depend on the developer's shell or .env overrides.
+vi.hoisted(() => {
+  for (const name of ['GEMINI_MAIN_MODEL', 'GEMINI_LITE_MODEL']) delete process.env[name];
+});
+vi.mock('dotenv', () => ({ default: { config: () => ({ parsed: {} }) } }));
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { generateContent, recordUsage } = vi.hoisted(() => ({ generateContent: vi.fn(), recordUsage: vi.fn() }));
@@ -37,6 +43,15 @@ describe('llm wrapper', () => {
         thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       },
     });
+  });
+
+  it('leaves thinking at the default when the lite model override rejects MINIMAL', async () => {
+    vi.stubEnv('GEMINI_LITE_MODEL', 'gemini-3.8-flash');
+    vi.resetModules();
+    const models = await import('../config/models.js');
+    expect(models.thinkingConfigFor('lite')).toBeUndefined();
+    vi.unstubAllEnvs();
+    vi.resetModules();
   });
 
   it('leaves thinking at the model default for main-tier calls', async () => {

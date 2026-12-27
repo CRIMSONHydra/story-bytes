@@ -44,8 +44,8 @@ first chapter; no TOC means one chapter per spine document). Comics get one chap
 `--chapter-breaks` is given. TXT/MD split on headings after a blank line. PDF splits on `Chapter N` /
 `Part N` / `Prologue` / `Epilogue` / `Interlude` lines anywhere on a page, ignoring running page headers.
 
-Every script the backend runs ends its stdout with one JSONL `{"event": "result", ...}` line and exits
-non-zero on failure.
+A successful run of any script the backend runs ends its stdout with one JSONL `{"event": "result", ...}` line.
+A failed run exits non-zero with diagnostics on stderr, and may emit no result line.
 
 ## Tests
 

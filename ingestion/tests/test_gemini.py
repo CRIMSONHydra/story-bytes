@@ -134,13 +134,14 @@ class TestGenerate:
         gemini.generate_text(_text_client(response), "m", "p", tier="main", story_id=None, context="c")
         assert usage == [("m", "c", 0, 0, None)]
 
-    def test_tier_not_model_id_decides_thinking(self, usage):
-        client = _text_client(_response("{}"), _response("{}"))
-        gemini.generate_json(client, models.MAIN_MODEL, "p", tier="lite", story_id=None, context="c")
+    def test_lite_tier_asks_for_minimal_thinking_only_of_models_that_accept_it(self, usage):
+        client = _text_client(_response("{}"), _response("{}"), _response("{}"))
+        gemini.generate_json(client, models.LITE_MODEL, "p", tier="lite", story_id=None, context="c")
         gemini.generate_json(client, models.LITE_MODEL, "p", tier="main", story_id=None, context="c")
-        lite, main = [c.kwargs["config"] for c in client.models.generate_content.call_args_list]
+        gemini.generate_json(client, models.MAIN_MODEL, "p", tier="lite", story_id=None, context="c")
+        lite, main, rejecting = [c.kwargs["config"] for c in client.models.generate_content.call_args_list]
         assert lite.thinking_config.thinking_level.value == "MINIMAL"
-        assert main.thinking_config is None
+        assert main.thinking_config is None and rejecting.thinking_config is None
         assert lite.response_mime_type == "application/json"
 
     def test_passes_system_instruction_and_schema(self, usage):
