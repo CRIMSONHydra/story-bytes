@@ -46,6 +46,19 @@ def load_json_data(file_path: Path) -> Dict[str, Any]:
     return data
 
 
+def _commit_marker(job_id: Optional[str]):
+    """What a confirmed upload's load writes in the same transaction as its content, so that even a
+    killed process leaves proof of the commit (jobs/progress.ts pins the job's target on it)."""
+    def mark(cursor) -> None:
+        if job_id:
+            cursor.execute(
+                """INSERT INTO job_events (job_id, queue, event, stage, payload)
+                   VALUES (%s, 'ingest-continue', 'committed', 'load', '{"stage": "chapter"}')""",
+                (job_id,),
+            )
+    return mark
+
+
 def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tuple:
     """Story row, chapters and images. Returns (story_id, title, content_type, counts, images)."""
     chapters = data.get("chapters", [])
@@ -68,7 +81,7 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
         story_id, title, content_type = str(row[0]), row[1], row[2]
         emit_event("progress", stage="story", story_id=story_id)
         images = ImageSources(json_dir, story_dir(data_dir, story_id))
-        counts = append_chapters(conn, story_id, chapters, images)
+        counts = append_chapters(conn, story_id, chapters, images, _commit_marker(args.job_id))
         return story_id, title, content_type, counts, images
 
     if args.source_path and not args.source_path.is_file():
@@ -91,7 +104,7 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
     # Committed: tells the backend which story is being written, so it can hold off chapter edits.
     emit_event("progress", stage="story", story_id=story_id)
     images = ImageSources(json_dir, story_dir(data_dir, story_id))
-    counts = sync_chapters(conn, story_id, chapters, images, args.mode)
+    counts = sync_chapters(conn, story_id, chapters, images, args.mode, _commit_marker(args.job_id))
     return story_id, data.get("title", "Unknown"), options.content_type, counts, images
 
 
@@ -161,6 +174,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="The original file; its hash identifies the story.")
     parser.add_argument("--account-id", type=uuid.UUID, default=uuid.UUID(LOCAL_ACCOUNT_ID), metavar="UUID",
                         help="Whose library to load into (default: the local account).")
+    parser.add_argument("--job-id", default=None, help="The confirmed upload this load finishes.")
     args = parser.parse_args(argv)
     args.account_id = str(args.account_id)
     if args.append_to_story:

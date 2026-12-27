@@ -7,6 +7,16 @@ const untilAborted = (signal: AbortSignal) =>
 describe('runTracked', () => {
   afterEach(() => vi.useRealTimers());
 
+  it('keeps a later run of the same id abortable when the earlier one finishes', async () => {
+    let finish: () => void = () => undefined;
+    const earlier = runTracked('same', undefined, () => new Promise<void>((done) => { finish = done; }));
+    const later = runTracked('same', undefined, untilAborted);
+    finish();
+    await earlier;
+    expect(abortRun('same')).toBe(true);
+    expect(await later).toBe('aborted');
+  });
+
   it('lets abortRun stop the running job, then forgets it', async () => {
     const run = runTracked('a', undefined, untilAborted);
     expect(abortRun('a')).toBe(true);

@@ -50,5 +50,7 @@ export const originGuard: RequestHandler = (req, _res, next) => {
 
 /** Mount on a GET route whose handler calls the model. */
 export const costlyGetGuard: RequestHandler = (req, _res, next) => {
-  next(isCrossSite(req) ? refuse() : undefined);
+  // An image or navigation from another port of this host is "same-site" and carries no Origin.
+  const otherPort = !req.get('origin') && req.get('sec-fetch-site') === 'same-site';
+  next(isCrossSite(req) || otherPort ? refuse() : undefined);
 };

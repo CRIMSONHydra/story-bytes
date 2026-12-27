@@ -6,7 +6,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from psycopg2.extras import Json
 
@@ -195,8 +195,9 @@ def _plan_chapter(cursor, chapter: Dict[str, Any], images: ImageSources, existin
 
 
 def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: ImageSources,
-                  mode: str) -> Dict[str, Any]:
-    """Make the story's chapters match the file, committing chapter by chapter."""
+                  mode: str, on_write: Callable[[Any], None] = lambda cur: None) -> Dict[str, Any]:
+    """Make the story's chapters match the file, committing chapter by chapter. `on_write` runs in the
+    transaction of every chapter written."""
     with conn, conn.cursor() as cur:
         existing = _existing_chapters(cur, story_id)
     new_orders = {c["order"] for c in chapters}
@@ -226,6 +227,7 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
                     cur.execute("DELETE FROM chapters WHERE chapter_id = %s", (old[0],))
                 insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_FILE)
                 _invalidate(cur, story_id, order)
+                on_write(cur)
                 counts["written"] += 1
             else:
                 counts["skipped"] += 1
@@ -299,8 +301,8 @@ def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
     return len(removable), kept
 
 
-def append_chapters(conn, story_id: str, chapters: List[Dict[str, Any]],
-                    images: ImageSources) -> Dict[str, Any]:
+def append_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: ImageSources,
+                    on_write: Callable[[Any], None] = lambda cur: None) -> Dict[str, Any]:
     """Add chapters after the story's last one, in file order and in one transaction. A chapter the
     story already holds is skipped, so re-running with the same chapters adds nothing."""
     planned = [(c, *plan_blocks(c, images)) for c in sorted(chapters, key=lambda c: c["order"])]
@@ -326,6 +328,7 @@ def append_chapters(conn, story_id: str, chapters: List[Dict[str, Any]],
         if added:
             anchor_assets(cur, story_id)
             cur.execute("UPDATE stories SET updated_at = NOW() WHERE story_id = %s", (story_id,))
+            on_write(cur)
     for index, (chapter, order) in enumerate(added, 1):
         emit_event("progress", stage="chapter", title=chapter.get("title"), index=index, total=len(added),
                    action="write", order=order)

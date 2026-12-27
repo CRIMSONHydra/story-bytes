@@ -61,7 +61,8 @@ export const runBackfillPipeline = async (
         await ev('partial', step.stage, `${shortfall}; run the backfill again to retry`);
       }
     }
-    await setIngestStatus(jobId, 'completed', { storyId: data.storyId });
+    // False if it was cancelled after the last step.
+    if (!(await setIngestStatus(jobId, 'completed', { storyId: data.storyId }))) return;
     await ev('completed', 'enrich',
       shortfalls.length > 0 ? `Backfill completed with ${shortfalls.join(', ')}` : 'Backfill complete');
   } catch (error) {

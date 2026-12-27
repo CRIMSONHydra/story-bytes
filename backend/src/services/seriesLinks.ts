@@ -20,6 +20,12 @@ const SERIES_ENTITIES = `
  * advisory locks) until the caller's transaction ends. Ordered, so two callers cannot deadlock.
  */
 export const lockSeries = async (client: PoolClient, storyId: string, titles: string[]): Promise<void> => {
+  // The account's own series lock first: a relink following a moved story asks for a second title while
+  // holding the first, which title locks alone cannot order.
+  await client.query(
+    `SELECT pg_advisory_xact_lock(hashtext('series:' || account_id::text)::bigint) FROM stories WHERE story_id = $1`,
+    [storyId],
+  );
   await client.query(
     `SELECT pg_advisory_xact_lock(key)
      FROM (SELECT DISTINCT hashtext(s.account_id::text || ':' || t)::bigint AS key
