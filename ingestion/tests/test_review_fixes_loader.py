@@ -123,3 +123,31 @@ def test_a_bad_item_still_falls_back_to_one_at_a_time(pg, tmp_path, monkeypatch)
     monkeypatch.setattr(embed, "embed_documents", _picky)
     assert embed.embed_blocks(pg, FakeGemini(), story) is True
     assert calls == [2, 1, 1]
+
+
+class TestReorderedReuploadRepairs:
+    def test_a_moved_chapter_gets_its_old_blocks_replaced_in_place(self, pg, tmp_path):
+        book = _book(tmp_path, A, B)
+        story = load(pg, book, tmp_path)["story_id"]
+        _swap(pg, story, 0, 1)
+        _annotate(pg, story, 1)
+        with pg, pg.cursor() as cur:  # as an older loader stored it
+            cur.execute("UPDATE chapter_blocks SET text_content = text_content || ' and a repeated tail'")
+        before = rows(pg, "SELECT chapter_id, chapter_order FROM chapters ORDER BY 1")
+
+        load(pg, book, tmp_path)
+
+        assert rows(pg, "SELECT chapter_id, chapter_order FROM chapters ORDER BY 1") == before
+        assert value(pg, "SELECT COUNT(*) FROM chapter_blocks WHERE text_content LIKE '%%repeated tail'") == 0
+        assert value(pg, "SELECT COUNT(*) FROM annotations") == 1
+
+    def test_a_stale_chapter_left_at_a_moved_files_number_is_removed(self, pg, tmp_path):
+        book = _book(tmp_path, A, B)
+        story = load(pg, book, tmp_path)["story_id"]
+        with pg, pg.cursor() as cur:  # the reader moved B from 1 to 7
+            cur.execute("UPDATE chapters SET chapter_order = 7 WHERE chapter_order = 1")
+        # The new file no longer has A, and lists B where A was.
+        result = load(pg, book.rewrite([chapter(0, text(B), title=book.data["chapters"][1]["title"])]), tmp_path)
+
+        assert result["chapters_removed"] == 1
+        assert [o for o, _ in chapters_of(pg, story)] == [7]

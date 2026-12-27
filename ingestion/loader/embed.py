@@ -87,7 +87,11 @@ def _embed_pending(conn, client, story_id: str, query: str, sql: str,
         try:
             _embed_batch(conn, client, story_id, sql, pending[start:start + EMBEDDING_BATCH_SIZE])
         except RateLimited:
-            logging.error("Gemini is not serving requests: embedding stopped with %d items left", len(pending) - start)
+            # Counted afresh: single retries may have saved part of the batch.
+            with conn, conn.cursor() as cur:
+                cur.execute(query, (story_id, EMBEDDING_MODEL_TAG))
+                left = len(cur.fetchall())
+            logging.error("Gemini is not serving requests: embedding stopped with %d items left", left)
             return False
         logging.info("  Embedded %d/%d", min(start + EMBEDDING_BATCH_SIZE, len(pending)), len(pending))
     return True
