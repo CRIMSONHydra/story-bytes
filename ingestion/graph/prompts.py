@@ -4,12 +4,17 @@ PROMPT_VERSION is stored on kg_extraction_runs / kg_foreshadow_links so that bum
 prompt invalidates prior runs and lets --rebuild re-extract deterministically.
 """
 
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 
-# GRAPH_MODEL is centralized in ingestion/models.py (single source; the demo-stage default and the
-# GEMINI_MAIN_MODEL override both live there). The dual import supports both run modes: as a package
-# (pytest / `python -m`) and as a standalone CLI (`uv run python ingestion/graph/extract_graph.py`,
-# where `ingestion/` — not the repo root — is on sys.path).
+# Models know published books; without this they add facts the reader has not reached.
+MANUSCRIPT_CLAUSE = (
+    "Treat this text as an unpublished manuscript. Use ONLY the provided text; "
+    "ignore anything you know about this story."
+)
+
+# GRAPH_MODEL comes from ingestion/models.py (GEMINI_GRAPH_MODEL overrides it). The dual import
+# supports both run modes: as a package (pytest / `python -m`) and as a standalone CLI, where
+# `ingestion/` (not the repo root) is on sys.path.
 try:
     from ..models import GRAPH_MODEL  # ingestion.graph.prompts
 except ImportError:  # pragma: no cover - standalone CLI
@@ -23,7 +28,7 @@ GRAPH_SYSTEM = (
     "You extract a chapter-versioned knowledge graph from a single chapter of a story. "
     "You are given the running list of entities already known from EARLIER chapters (the digest) "
     "and the text of the CURRENT chapter. Extract only what THIS chapter reveals. "
-    "Return STRICT JSON, no markdown."
+    f"Return STRICT JSON, no markdown. {MANUSCRIPT_CLAUSE}"
 )
 
 GRAPH_INSTRUCTIONS = """Return a JSON object with these keys:
@@ -35,7 +40,10 @@ GRAPH_INSTRUCTIONS = """Return a JSON object with these keys:
   - "known_entity": if this is an entity ALREADY in the digest, its canonical name from the digest; else null
   - "new_aliases": array of alternate names/epithets used for it in THIS chapter (e.g. "the Superd warrior")
   - "description": one spoiler-safe sentence describing it as understood at this point
-  - "state_change": {"description": "...", "status": "alive|dead|missing|unknown|..."} if this chapter
+  - "evidence_quote": a passage of at most 300 characters copied VERBATIM from this chapter that
+    supports this entity; prefer one describing how it looks, if the chapter has one
+  - "state_change": {"description": "...", "status": "alive|dead|missing|unknown|...",
+    "evidence_quote": "verbatim passage from this chapter that shows the change"} if this chapter
     changes its status/situation, else null
 
 "relationships": array of directed relationships asserted or changed in this chapter:
@@ -43,12 +51,14 @@ GRAPH_INSTRUCTIONS = """Return a JSON object with these keys:
   - "rel_type": a lowercase verb phrase, e.g. "ally_of","enemy_of","parent_of","member_of","located_in","loves","serves"
   - "description": one short sentence
   - "change": "new" (first established here), "ended" (this relationship stops here), or "unchanged" (reaffirmed)
+  - "evidence_quote": a verbatim passage (at most 300 characters) from this chapter that shows it
 
 "events": array of notable events happening in this chapter:
   - "title": short label
   - "type": e.g. "battle","revelation","death","journey","meeting","discovery"
   - "description": one or two sentences
   - "participant_names": array of entity names involved
+  - "evidence_quote": a verbatim passage (at most 300 characters) from this chapter that shows it
 
 "thread_beats": array of plot-thread beats. A thread is a through-line that spans chapters
   (a mystery, a goal, a prophecy, a relationship arc). For each beat this chapter contributes:
@@ -57,14 +67,17 @@ GRAPH_INSTRUCTIONS = """Return a JSON object with these keys:
     oddly-specific hint whose meaning is not yet clear), "payoff" (a seed is cashed in), "resolution"
   - "description": one sentence describing the beat AS IT APPEARS in this chapter (do not explain
     what it will later mean)
+  - "evidence_quote": a verbatim passage (at most 300 characters) from this chapter that shows it
 
+Anything whose evidence_quote is not word for word in the chapter text, or is shorter than 4 words
+and 20 characters, is discarded. So is any name or alias that the chapter text does not itself write.
 Only include entities/relationships/events/beats actually supported by this chapter's text.
 If the chapter is front-matter or has no narrative content, return empty arrays."""
 
 
 def build_graph_prompt(chapter_title: str, chapter_order: int, digest: str, chapter_text: str) -> str:
     return (
-        f"{GRAPH_INSTRUCTIONS}\n\n"
+        f"{MANUSCRIPT_CLAUSE}\n\n{GRAPH_INSTRUCTIONS}\n\n"
         f"KNOWN ENTITIES SO FAR (from earlier chapters):\n{digest or '(none yet)'}\n\n"
         f"CURRENT CHAPTER {chapter_order}: {chapter_title}\n"
         f"----------------------------------------\n{chapter_text}\n"
@@ -105,7 +118,7 @@ Prefer fewer, high-quality links. Return {"links": []} if none."""
 
 def build_foreshadow_prompt(beats_text: str) -> str:
     return (
-        f"{FORESHADOW_INSTRUCTIONS}\n\n"
+        f"{MANUSCRIPT_CLAUSE}\n\n{FORESHADOW_INSTRUCTIONS}\n\n"
         f"PLOT-THREAD BEATS (chapter: thread — kind — description):\n{beats_text}\n\n"
         f"Return the JSON now."
     )
@@ -138,4 +151,4 @@ SETUP DETAIL (all the reader knows):
 
 
 def build_hint_prompt(setup_summary: str) -> str:
-    return HINT_INSTRUCTIONS.replace("{setup}", setup_summary)
+    return f"{MANUSCRIPT_CLAUSE}\n\n" + HINT_INSTRUCTIONS.replace("{setup}", setup_summary)

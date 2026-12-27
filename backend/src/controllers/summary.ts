@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
-import { summarizeStory } from '../services/rag';
+import { summarizeStory } from '../services/summaryService';
+import { clampToStory } from '../services/spoilerScope';
 import { asyncHandler, fromZod } from '../middleware/errors';
 
 const summarizeSchema = z.object({
@@ -12,6 +13,7 @@ export const handleSummarize = asyncHandler(async (req: Request, res: Response) 
   const validation = summarizeSchema.safeParse(req.body);
   if (!validation.success) throw fromZod(validation.error);
 
-  const summary = await summarizeStory(storyId, validation.data.upToChapter);
-  res.json({ summary, storyId, upToChapter: validation.data.upToChapter });
+  const upToChapter = await clampToStory(storyId, validation.data.upToChapter);
+  const summary = await summarizeStory(storyId, upToChapter);
+  res.json({ summary, storyId, upToChapter });
 });

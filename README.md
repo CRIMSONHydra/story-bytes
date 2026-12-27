@@ -165,9 +165,21 @@ the async job progress. Or run the pipeline steps directly under the locked proj
 
 ```bash
 uv run --project ingestion python ingestion/epub/extract_epub.py dataset/<book_folder> -o processed -v
-uv run --project ingestion python ingestion/load_to_db.py processed/<filename>.json --tag-images
+uv run --project ingestion python ingestion/load_to_db.py processed/<filename>.json \
+  --source-path dataset/<book_folder>/<book>.epub --tag-images
 uv run --project ingestion python ingestion/enrich_images.py --all
 ```
+
+The loader identifies a story by the hash of `--source-path`, so two files with the same name are two
+stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `data/`). `--mode diff`
+(default) writes only new or changed chapters and resumes missing embeddings; `replace` rewrites all;
+`append` only adds missing chapter orders. `--append-to-story <uuid>` adds a one-chapter file to the end
+of a story, and `--volume-number` / `--series-title` set series grouping.
+
+**Series order** is `volume_number` alone. Only volumes with a lower number than the one being read count as
+already read; a volume without a number sees nothing before it and is never counted as earlier. Fix a
+story's series or number with `PATCH /api/admin/stories/:storyId`
+(`{"seriesTitle": "...", "volumeNumber": 2}`; either field may be omitted, `null` clears it).
 
 ## API Endpoints
 
@@ -178,7 +190,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/stories/:id` | Get story by ID |
 | GET | `/api/stories/:storyId/chapters` | Get chapters (filters front-matter) |
 | GET | `/api/chapters/:id` | Get chapter with content blocks |
-| POST | `/api/chat` | RAG-powered Q&A (spoiler-aware; recall/foreshadowing/theory) |
+| POST | `/api/chat` | RAG-powered Q&A (spoiler-aware; recall/foreshadowing/theory; `storyId` required) |
 | POST | `/api/stories/:storyId/summarize` | Generate chapter summary |
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap (`?upToChapter=N&foreshadow=1`) |
 | GET | `/api/stories/:storyId/graph` · `/entities/:id` · `/threads` | Spoiler-gated knowledge graph (M15) |
@@ -192,6 +204,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | POST | `/api/admin/ingest` | **Async** upload → `202 {jobId}` (M5) |
 | GET | `/api/jobs/:jobId` | Ingest job status + progress events (M5) |
 | GET | `/api/admin/stories` · `/api/admin/jobs` · `/api/admin/usage` | Admin: stories · jobs · LLM cost |
+| PATCH | `/api/admin/stories/:storyId` | Admin: set series title / volume number |
 | DELETE | `/api/admin/stories/:storyId` | Admin: delete story |
 
 `/api/admin/*` requires `Authorization: Bearer $ADMIN_TOKEN` when `ADMIN_TOKEN` is set. All errors use a
@@ -213,6 +226,7 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ```bash
 pnpm test                                              # backend (152) + frontend (46) via pnpm -r
 uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests
+# set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both
 ```

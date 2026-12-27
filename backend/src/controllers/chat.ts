@@ -16,7 +16,8 @@ import { logger } from '../services/logger';
  */
 const chatRequestSchema = z.object({
   query: z.string().min(1),
-  storyId: z.string().uuid().optional(),
+  // Required: there is no story-less chat, which would have no spoiler boundary.
+  storyId: z.string().uuid(),
   currentChapter: z.number().int().min(0).optional(),
   mode: z.enum(['recall', 'foreshadowing', 'theory']).optional(),
   // Prior turns (M10) — used to rewrite follow-ups into a standalone query. Bounded to keep the

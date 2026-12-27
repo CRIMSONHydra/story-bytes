@@ -1,0 +1,260 @@
+"""Chapter + block writes: one transaction per chapter, with every dependent cache invalidated in it."""
+
+import hashlib
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, List, Optional, Tuple
+
+from psycopg2.extras import Json
+
+from ingestion.graph.writer import delete_chapter_links, delete_removed_chapters
+from ingestion.jsonl import emit_event
+from ingestion.loader.assets import (
+    StoredImage, anchor_assets, missing_images, store_image, upsert_asset,
+)
+
+# Where a chapter came from: 'file' chapters follow their source file. Anything else ('append', added
+# to the story afterwards) is protected: a diff re-ingest never overwrites or removes it.
+ORIGIN_FILE = "file"
+ORIGIN_APPEND = "append"
+
+
+class LoadError(Exception):
+    """The load cannot proceed without losing or corrupting data."""
+
+
+@dataclass
+class ImageSources:
+    json_dir: Path
+    target_dir: Path
+    stored: int = 0
+    skipped: int = 0
+
+
+def split_into_chunks(text: str, max_chars: int = 1600, target_chars: int = 1200) -> List[str]:
+    """Split an over-long text block on paragraph boundaries into ~target_chars sub-chunks with a
+    one-paragraph overlap (plan §3.2.6, M9 D6). Blocks <= max_chars are returned unchanged. A single
+    paragraph longer than target_chars is kept whole (never split mid-paragraph)."""
+    if not text or len(text) <= max_chars:
+        return [text]
+    paras = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if len(paras) <= 1:
+        return [text]
+    chunks: List[str] = []
+    cur: List[str] = []
+    cur_len = 0
+    for p in paras:
+        if cur and cur_len + len(p) > target_chars:
+            chunks.append("\n\n".join(cur))
+            cur = [cur[-1]]          # 1-paragraph overlap into the next chunk
+            cur_len = len(cur[0])
+        cur.append(p)
+        cur_len += len(p)
+    if cur:
+        chunks.append("\n\n".join(cur))
+    return chunks
+
+
+def chapter_content_hash(chapter: Dict[str, Any]) -> str:
+    """Stable hash of a source chapter. Image paths count by file name (a content hash) only, so the
+    same book under another file name hashes the same."""
+    blocks = chapter.get("content", [])
+    payload = json.dumps(
+        {
+            "title": chapter.get("title"),
+            "text": chapter.get("text"),
+            "is_front_matter": bool(chapter.get("is_front_matter", False)),
+            "blocks": [
+                {"type": b.get("type"), "text": b.get("text"),
+                 "src": PurePosixPath(b["src"]).name if b.get("src") else None}
+                for b in blocks
+            ],
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def decide_chapter_action(existing_hash: Optional[str], new_hash: str, mode: str) -> str:
+    """Return 'skip' or 'write' for one chapter: replace always writes, append only writes missing
+    orders, diff writes new and changed chapters."""
+    if mode == "replace":
+        return "write"
+    if mode == "append":
+        return "write" if existing_hash is None else "skip"
+    if existing_hash is None:
+        return "write"
+    return "skip" if existing_hash == new_hash else "write"
+
+
+Row = Tuple[str, Optional[str], Optional[str], Optional[str]]  # type, text, image_src, image_alt
+
+
+def plan_blocks(chapter: Dict[str, Any], images: ImageSources) -> Tuple[List[Row], List[StoredImage]]:
+    """The block rows this chapter should have, copying its images into the store on the way."""
+    rows: List[Row] = []
+    stored: List[StoredImage] = []
+    for block in chapter.get("content", []):
+        if block.get("type") == "text":
+            rows.extend(("text", chunk, None, None) for chunk in split_into_chunks(block.get("text") or ""))
+        elif block.get("type") == "image":
+            image = store_image(images.json_dir, block.get("src"), images.target_dir)
+            if image is None:
+                images.skipped += 1
+                continue
+            images.stored += 1
+            stored.append(image)
+            rows.append(("image", block.get("text"), image.href, block.get("alt")))
+    return rows, stored
+
+
+def _rows_differ(cursor, chapter_id: str, rows: List[Row]) -> bool:
+    """True if the stored blocks are not what we would write now (e.g. loaded before chunking)."""
+    cursor.execute(
+        """SELECT block_type, text_content, image_src FROM chapter_blocks
+           WHERE chapter_id = %s ORDER BY block_index""",
+        (chapter_id,),
+    )
+    return [tuple(r) for r in cursor.fetchall()] != [(r[0], r[1], r[2]) for r in rows]
+
+
+def insert_chapter(cursor, story_id: str, chapter: Dict[str, Any], order: int, rows: List[Row],
+                   origin: str) -> None:
+    cursor.execute(
+        """
+        INSERT INTO chapters (story_id, chapter_order, title, aggregated_text, raw_html, metadata,
+                              content_hash, is_front_matter)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING chapter_id
+        """,
+        (story_id, order, chapter.get("title"), chapter.get("text"), Json(chapter.get("raw_html", [])),
+         Json({"origin": origin}), chapter_content_hash(chapter),
+         bool(chapter.get("is_front_matter", False))),
+    )
+    chapter_id = cursor.fetchone()[0]
+    for index, (block_type, text, image_src, image_alt) in enumerate(rows):
+        cursor.execute(
+            """INSERT INTO chapter_blocks (chapter_id, block_index, block_type, text_content,
+                                           image_src, image_alt)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (chapter_id, index, block_type, text, image_src, image_alt),
+        )
+
+
+def _invalidate(cursor, story_id: str, order: int) -> None:
+    cursor.execute("DELETE FROM chapter_summaries WHERE story_id = %s", (story_id,))
+    cursor.execute("DELETE FROM kg_extraction_runs WHERE story_id = %s AND chapter_order = %s",
+                   (story_id, order))
+    # Their setup and hint were written from text that is changing, and readers are served them.
+    delete_chapter_links(cursor, story_id, order)
+
+
+def _existing_chapters(cursor, story_id: str) -> Dict[int, Tuple[str, Optional[str], Optional[str]]]:
+    cursor.execute(
+        """SELECT chapter_order, chapter_id, content_hash, metadata->>'origin'
+           FROM chapters WHERE story_id = %s""",
+        (story_id,),
+    )
+    return {r[0]: (r[1], r[2], r[3]) for r in cursor.fetchall()}
+
+
+def validate_input(json_dir: Path, chapters: List[Dict[str, Any]]) -> None:
+    """Reject input that would destroy data. Call before anything is written."""
+    orders = [c.get("order") for c in chapters]
+    if not orders or any(not isinstance(o, int) for o in orders) or len(set(orders)) != len(orders):
+        raise LoadError("The JSON needs at least one chapter and a unique integer order for each")
+    missing = missing_images(json_dir, chapters)
+    if missing:
+        raise LoadError(f"{len(missing)} image file(s) named by the JSON are missing, e.g. "
+                        f"{', '.join(missing[:3])}. Re-run the extractor; nothing was changed.")
+
+
+def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: ImageSources,
+                  mode: str) -> Dict[str, Any]:
+    """Make the story's chapters match the file, committing chapter by chapter."""
+    with conn, conn.cursor() as cur:
+        existing = _existing_chapters(cur, story_id)
+    new_orders = {c["order"] for c in chapters}
+    if mode == "diff":
+        clashes = sorted(o for o, row in existing.items() if row[2] != ORIGIN_FILE and o in new_orders)
+        if clashes:
+            raise LoadError(f"This file would overwrite appended (protected) chapter(s) at order {clashes}; "
+                            "delete or reorder them, or use --mode replace")
+
+    counts = {"written": 0, "skipped": 0, "removed": 0}
+    total = len(chapters)
+    for index, chapter in enumerate(sorted(chapters, key=lambda c: c["order"])):
+        order = chapter["order"]
+        rows, stored = plan_blocks(chapter, images)
+        with conn, conn.cursor() as cur:
+            old = existing.get(order)
+            action = decide_chapter_action(old[1] if old else None, chapter_content_hash(chapter), mode)
+            if action == "skip" and mode == "diff" and _rows_differ(cur, old[0], rows):
+                action = "write"
+            for image in stored:
+                upsert_asset(cur, story_id, image)
+            if action == "write":
+                if old:
+                    cur.execute("DELETE FROM chapters WHERE chapter_id = %s", (old[0],))
+                insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_FILE)
+                _invalidate(cur, story_id, order)
+                counts["written"] += 1
+            else:
+                counts["skipped"] += 1
+            anchor_assets(cur, story_id)
+        emit_event("progress", stage="chapter", title=chapter.get("title"), index=index + 1,
+                   total=total, action=action)
+
+    counts["removed"], counts["kept"] = _remove_stale(conn, story_id, existing, new_orders, mode)
+    return counts
+
+
+def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
+                  mode: str) -> Tuple[int, List[int]]:
+    """Delete chapters the file no longer has; diff only removes 'file' chapters.
+    Returns (number removed, orders kept although the file does not contain them)."""
+    gone = [o for o in sorted(existing) if o not in new_orders]
+    if mode == "replace":
+        removable = gone
+    else:
+        removable = [o for o in gone if mode == "diff" and existing[o][2] == ORIGIN_FILE]
+    kept = [o for o in gone if o not in removable]
+    if kept:
+        logging.warning("Keeping chapters not in this file, at order %s", kept)
+    with conn, conn.cursor() as cur:
+        for order in removable:
+            cur.execute("DELETE FROM chapters WHERE chapter_id = %s", (existing[order][0],))
+            _invalidate(cur, story_id, order)
+        delete_removed_chapters(cur, story_id, removable)
+        anchor_assets(cur, story_id)
+    return len(removable), kept
+
+
+def append_chapter(conn, story_id: str, chapter: Dict[str, Any], images: ImageSources) -> Dict[str, Any]:
+    """Add one chapter after the story's last one. Re-running with the same chapter adds nothing."""
+    rows, stored = plan_blocks(chapter, images)
+    with conn, conn.cursor() as cur:
+        # Serialises concurrent appends so max+1 cannot be handed out twice.
+        cur.execute("SELECT 1 FROM stories WHERE story_id = %s FOR UPDATE", (story_id,))
+        cur.execute("SELECT chapter_order FROM chapters WHERE story_id = %s AND content_hash = %s",
+                    (story_id, chapter_content_hash(chapter)))
+        duplicate = cur.fetchone()
+        if duplicate:
+            logging.info("Chapter already present at order %s", duplicate[0])
+            return {"written": 0, "skipped": 1, "removed": 0, "kept": []}
+        cur.execute("SELECT COALESCE(MAX(chapter_order), 0) + 1 FROM chapters WHERE story_id = %s",
+                    (story_id,))
+        order = cur.fetchone()[0]
+        for image in stored:
+            upsert_asset(cur, story_id, image)
+        insert_chapter(cur, story_id, chapter, order, rows, ORIGIN_APPEND)
+        _invalidate(cur, story_id, order)
+        anchor_assets(cur, story_id)
+        cur.execute("UPDATE stories SET updated_at = NOW() WHERE story_id = %s", (story_id,))
+    emit_event("progress", stage="chapter", title=chapter.get("title"), index=1, total=1,
+               action="write", order=order)
+    return {"written": 1, "skipped": 0, "removed": 0, "kept": []}

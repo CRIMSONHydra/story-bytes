@@ -3,10 +3,11 @@
  *
  * Every boundary-bounded surface (chat, recap, graph, foreshadowing) resolves the reader's
  * spoiler boundary here rather than trusting a raw client parameter. Resolution order:
- *   explicit requestedChapter  ->  reading_progress.last_chapter_order  ->  0.
- * NULL/absent NEVER means "everything" — the default is the front of the book (0), so a forgotten
- * parameter fails safe. Prior volumes are ordered by volume_number (not lexicographic title), so
- * "Vol. 10" sorts after "Vol. 2".
+ *   explicit requestedChapter  ->  reading_progress.last_chapter_order  ->  -1.
+ * NULL/absent NEVER means "everything" — the default is -1 (nothing of this volume visible; chapter
+ * order 0 is real content), so a forgotten parameter fails safe. The result is clamped to the story's
+ * last chapter, which keeps boundary-keyed caches bounded. Series order and which volumes count as prior are defined here
+ * too (`listSeriesVolumes`, `priorVolumesOf`).
  */
 
 import { pool } from '../db/pool';
@@ -15,7 +16,7 @@ export const DEFAULT_USER_ID = '00000000-0000-0000-0000-000000000001';
 
 export interface SpoilerScope {
   storyId: string;
-  /** Prior volumes in the same series (by volume_number), fully readable. */
+  /** Prior volumes in the same series (see priorVolumesOf), fully readable. */
   priorVolumeIds: string[];
   /** Current-volume boundary; content with chapter_order <= this is visible. Never undefined. */
   maxChapterOrder: number;
@@ -23,12 +24,21 @@ export interface SpoilerScope {
   boundaryKey: string;
 }
 
+/** `chapterOrder`, capped at the story's last non-front-matter chapter (-1 if it has none). */
+export const clampToStory = async (storyId: string, chapterOrder: number): Promise<number> => {
+  const result = await pool.query(
+    'SELECT MAX(chapter_order) AS max FROM chapters WHERE story_id = $1 AND is_front_matter = false',
+    [storyId],
+  );
+  return Math.min(chapterOrder, result.rows[0]?.max ?? -1);
+};
+
 /**
  * Resolve the spoiler boundary for a reader.
  * @param storyId the current volume
  * @param requestedChapter explicit boundary from the client (optional). When provided and
  *   non-negative it is used directly as the boundary — the deliberate "peek ahead" path. When
- *   absent, resolution falls back to reading_progress.last_chapter_order, then 0 (default-deny).
+ *   absent, resolution falls back to reading_progress.last_chapter_order, then -1 (default-deny).
  * @param userId reader identity (falls back to the default single-user id)
  */
 export const resolveSpoilerScope = async (
@@ -45,9 +55,10 @@ export const resolveSpoilerScope = async (
       'SELECT last_chapter_order FROM reading_progress WHERE user_id = $1 AND story_id = $2',
       [userId, storyId],
     );
-    maxChapterOrder = progress.rows[0]?.last_chapter_order ?? 0;
+    maxChapterOrder = progress.rows[0]?.last_chapter_order ?? -1;
   }
 
+  maxChapterOrder = await clampToStory(storyId, maxChapterOrder);
   const priorVolumeIds = await getPriorVolumeIds(storyId);
 
   return {
@@ -59,21 +70,39 @@ export const resolveSpoilerScope = async (
 };
 
 /**
- * Story ids of volumes in the same series that come strictly before this one, ordered by
- * volume_number (NULLs last, then title). These are fully readable regardless of chapter boundary.
+ * The one reading order of a series: volume_number, unnumbered volumes last. Titles only break ties
+ * ("Vol. 10" sorts before "Vol. 2" by title, so a title never says which volume comes first).
  */
-export const getPriorVolumeIds = async (storyId: string): Promise<string[]> => {
-  const result = await pool.query(
-    `WITH ordered AS (
-       SELECT s2.story_id,
-              ROW_NUMBER() OVER (ORDER BY COALESCE(s2.volume_number, 9999), s2.title) AS rn
-       FROM stories s1
-       JOIN stories s2 ON s2.series_title = s1.series_title AND s1.series_title IS NOT NULL
-       WHERE s1.story_id = $1
-     )
-     SELECT story_id FROM ordered
-     WHERE rn < (SELECT rn FROM ordered WHERE story_id = $1)`,
+export const SERIES_ORDER_SQL = 'volume_number ASC NULLS LAST, title';
+
+export interface SeriesVolume {
+  storyId: string;
+  title: string;
+  volumeNumber: number | null;
+}
+
+/** Every volume of the story's series in reading order; [] for a story outside any series. */
+export const listSeriesVolumes = async (storyId: string): Promise<SeriesVolume[]> => {
+  const result = await pool.query<{ story_id: string; title: string; volume_number: number | null }>(
+    `SELECT story_id, title, volume_number
+     FROM stories
+     WHERE series_title = (SELECT series_title FROM stories WHERE story_id = $1)
+     ORDER BY ${SERIES_ORDER_SQL}`,
     [storyId],
   );
-  return result.rows.map((r: { story_id: string }) => r.story_id);
+  return result.rows.map((r) => ({ storyId: r.story_id, title: r.title, volumeNumber: r.volume_number }));
 };
+
+/**
+ * The volumes that come strictly before this one: both numbers known and the other one lower. An
+ * unnumbered volume has nothing before it and is never before another.
+ */
+export const priorVolumesOf = (volumes: SeriesVolume[], storyId: string): SeriesVolume[] => {
+  const current = volumes.find((v) => v.storyId === storyId)?.volumeNumber ?? null;
+  if (current === null) return [];
+  return volumes.filter((v) => v.volumeNumber !== null && v.volumeNumber < current);
+};
+
+/** Story ids of the prior volumes. These are fully readable regardless of chapter boundary. */
+export const getPriorVolumeIds = async (storyId: string): Promise<string[]> =>
+  priorVolumesOf(await listSeriesVolumes(storyId), storyId).map((v) => v.storyId);

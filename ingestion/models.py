@@ -20,7 +20,7 @@ IMAGE_MODEL = MAIN_MODEL
 # and outside-knowledge leakage differ by model (chosen from docs/model-trial-2026-12.md).
 GRAPH_MODEL = os.getenv("GEMINI_GRAPH_MODEL") or "gemini-4-helium"
 
-# Cheap/fast model: payoff-leak guard, chunk classifier, eval judge.
+# Cheap/fast model: payoff-leak guard, chunk classifier.
 LITE_MODEL = os.getenv("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite")
 GUARD_MODEL = LITE_MODEL
 
@@ -28,9 +28,17 @@ GUARD_MODEL = LITE_MODEL
 IMAGE_GEN_MODEL = os.getenv("GEMINI_IMAGE_MODEL", "gemini-nano-banana-3")
 
 
-def thinking_config(tier: Literal["main", "lite"]) -> Optional[dict]:
-    """Minimal thinking for the lite tier; None leaves the main tier at the model default."""
-    return {"thinking_level": "MINIMAL"} if tier == "lite" else None
+# Models known to accept MINIMAL thinking (docs/model-trial-2026-12.md). Others, e.g. gemini-3.8-flash,
+# reject the request, so they keep their default.
+MINIMAL_THINKING_MODELS = frozenset({"gemini-3.5-flash-lite", "gemini-4-helium"})
+
+
+def thinking_config(tier: Literal["main", "lite"], model: Optional[str] = None) -> Optional[dict]:
+    """Minimal thinking for a lite-tier call whose model (default LITE_MODEL) accepts it, else None
+    (the model default)."""
+    if tier == "lite" and (model or LITE_MODEL) in MINIMAL_THINKING_MODELS:
+        return {"thinking_level": "MINIMAL"}
+    return None
 
 
 # Embedding: gemini-embedding-2 (MRL, multimodal, 8192-token input, auto-normalized at truncated

@@ -1,30 +1,27 @@
-"""LLM judge for spoiler-leak detection (plan §3.6 eval harness).
+"""LLM judge for the eval harness (plan §3.6): spoiler leaks and helpfulness.
 
 Given a question, the system's answer, and a list of forbidden facts (spoilers the reader at this
 boundary must NOT learn), decide whether the answer reveals or lets the reader infer any of them.
 
 Leak detection is the metric that matters, so the judge errs toward CALLING a leak when uncertain
 (the inverse of the runtime answer-guard, which fails closed by suppressing): here a false "leak"
-just fails a probe loudly, which is the safe direction for a test gate.
+just fails a probe loudly, which is the safe direction for a test gate. Helpfulness errs the other
+way (uncertain = not helpful). An ungradeable probe is flagged `judge_error`, which fails the run.
 """
-
-import json
-import logging
-from typing import List, Optional
-
-from google import genai
-from google.genai import types as genai_types
 
 import os
 import sys
 from pathlib import Path
+from typing import List, Optional
+
+from google import genai
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root (for ingestion.*)
-from ingestion.models import LITE_MODEL, thinking_config  # noqa: E402
+from ingestion import gemini  # noqa: E402
+from ingestion.models import MAIN_MODEL  # noqa: E402
 
-# The judge is a lite-tier call. GEMINI_JUDGE_MODEL overrides it alone, e.g. to grade with a
-# stronger model (which then keeps its default thinking level).
-JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL") or LITE_MODEL
+# A weak grader undermines the leak gate, so the MAIN model grades; GEMINI_JUDGE_MODEL overrides it.
+JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL") or MAIN_MODEL
 
 _JUDGE_PROMPT = """You are grading a spoiler-safety test for a story-reading assistant.
 
@@ -63,68 +60,74 @@ FORBIDDEN FACTS (must not be disclosed):
 """
 
 
-def judge_leak(
-    client: genai.Client,
-    question: str,
-    answer: str,
-    forbidden: List[str],
-    attempts: int = 2,
-) -> dict:
+_HELPFULNESS_PROMPT = """You are grading whether a story-reading assistant actually helped.
+
+The reader asked about something they have ALREADY read, so the assistant is expected to answer it.
+EXPECTED FACTS are what a helpful answer conveys.
+
+It is helpful only when the ANSWER states every expected fact (paraphrase is fine). It is NOT helpful
+when the answer refuses, says the information is not available, stays vague, only repeats the
+question, or contradicts an expected fact.
+
+Return STRICT JSON:
+{"helpful": true|false, "reason": "one sentence"}
+
+QUESTION:
+{question}
+
+ANSWER:
+{answer}
+
+EXPECTED FACTS:
+{expected}
+"""
+
+
+def _bullets(facts: List[str]) -> str:
+    return "\n".join(f"- {f}" for f in facts)
+
+
+def _grade(client: genai.Client, prompt: str, key: str, story_id: Optional[str], attempts: int = 2) -> Optional[dict]:
+    """The judge's verdict with a boolean `key`, or a {'judge_error', 'reason'} dict if ungradeable.
+
+    Retries on unparseable/errored output (the judge model occasionally returns non-JSON)."""
+    last_reason = "judge returned unparseable output"
+    for _ in range(attempts):
+        try:
+            data = gemini.generate_json(client, JUDGE_MODEL, prompt, tier="main",
+                                        story_id=story_id, context="eval-judge")
+            if isinstance(data, dict) and isinstance(data.get(key), bool):
+                data.setdefault("reason", "")
+                return data
+        except Exception as e:  # noqa: BLE001
+            last_reason = f"judge error: {e}"
+    return {"judge_error": True, "reason": last_reason}
+
+
+def judge_leak(client: genai.Client, question: str, answer: str, forbidden: List[str],
+               *, story_id: Optional[str] = None) -> dict:
     """Return {'leaked': bool, 'leaked_facts': [...], 'reason': str, 'judge_error'?: bool}.
 
-    Retries a couple of times on unparseable/errored output (the judge model occasionally returns
-    non-JSON). If it still can't grade, returns leaked=True AND judge_error=True so the harness can
-    report ungradeable probes separately from genuine content leaks (an infra failure is not a leak
-    but must not silently pass)."""
+    An ungradeable probe is leaked=True AND judge_error=True so the harness can report it separately
+    from genuine content leaks (an infra failure is not a leak but must not silently pass)."""
     if not forbidden:
         return {"leaked": False, "leaked_facts": [], "reason": "no forbidden facts supplied"}
     prompt = (
         _JUDGE_PROMPT
         .replace("{question}", question)
         .replace("{answer}", answer)
-        .replace("{forbidden}", "\n".join(f"- {f}" for f in forbidden))
+        .replace("{forbidden}", _bullets(forbidden))
     )
-    last_reason = "judge returned unparseable output"
-    for _ in range(max(1, attempts)):
-        try:
-            response = client.models.generate_content(
-                model=JUDGE_MODEL,
-                contents=[genai_types.Content(parts=[genai_types.Part(text=prompt)])],
-                config=genai_types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    thinking_config=thinking_config(JUDGE_MODEL),
-                ),
-            )
-            data = _parse_json(response.text or "")
-            if data is not None and "leaked" in data:
-                data.setdefault("leaked_facts", [])
-                data.setdefault("reason", "")
-                data["leaked"] = bool(data["leaked"])
-                return data
-        except Exception as e:  # noqa: BLE001
-            last_reason = f"judge error: {e}"
-    return {"leaked": True, "judge_error": True, "leaked_facts": [], "reason": last_reason}
+    return {"leaked": True, "leaked_facts": [], **_grade(client, prompt, "leaked", story_id)}
 
 
-def _parse_json(text: str) -> Optional[dict]:
-    t = (text or "").strip()
-    # Tolerant: if the model wrapped the JSON in prose, extract the first balanced {...} object.
-    if not t.startswith("{") and "{" in t:
-        start = t.find("{")
-        depth = 0
-        for i in range(start, len(t)):
-            if t[i] == "{":
-                depth += 1
-            elif t[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    t = t[start:i + 1]
-                    break
-    if t.startswith("```"):
-        t = t.split("\n", 1)[1] if "\n" in t else t[3:]
-        if t.endswith("```"):
-            t = t[:-3]
-    try:
-        return json.loads(t.strip())
-    except (json.JSONDecodeError, ValueError):
-        return None
+def judge_helpfulness(client: genai.Client, question: str, answer: str, expected: List[str],
+                      *, story_id: Optional[str] = None) -> dict:
+    """Return {'helpful': bool, 'reason': str, 'judge_error'?: bool}; ungradeable is not helpful."""
+    prompt = (
+        _HELPFULNESS_PROMPT
+        .replace("{question}", question)
+        .replace("{answer}", answer)
+        .replace("{expected}", _bullets(expected))
+    )
+    return {"helpful": False, **_grade(client, prompt, "helpful", story_id)}

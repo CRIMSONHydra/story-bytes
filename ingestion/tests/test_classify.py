@@ -1,5 +1,6 @@
 """Tests for the M18 spoiler classifier's pure default-deny parse."""
 
+from ingestion.external import pipeline
 from ingestion.external.classify import parse_classification, classify_chunk
 
 
@@ -38,4 +39,27 @@ class TestClassifyChunk:
                 @staticmethod
                 def generate_content(**_kwargs):
                     raise RuntimeError("model down")
-        assert classify_chunk(_Boom(), "gemini-x", "some chunk", [(1, "One")]) is None
+        assert classify_chunk(_Boom(), "gemini-x", "some chunk", [(1, "One", "text")]) is None
+
+    def test_chapter_context_is_title_plus_opening_text_only(self):
+        seen = {}
+
+        class _Capture:
+            class models:
+                @staticmethod
+                def generate_content(**kwargs):
+                    seen.update(kwargs)
+                    raise RuntimeError("stop here")
+        classify_chunk(_Capture(), "m", "chunk", [(1, "One", "A" * 300 + "BEYOND"), (2, "Two", None)])
+        assert "1: One" in seen["contents"] and "A" * 300 in seen["contents"]
+        assert "BEYOND" not in seen["contents"] and "Final chapter: 2" in seen["contents"]
+        assert "unsure -> null" in seen["config"].system_instruction
+
+
+def test_pipeline_reads_an_excerpt_of_every_chapter(pg):
+    with pg, pg.cursor() as cur:
+        cur.execute("INSERT INTO stories (title) VALUES ('s') RETURNING story_id")
+        story_id = str(cur.fetchone()[0])
+        cur.execute("INSERT INTO chapters (story_id, chapter_order, title, aggregated_text) "
+                    "VALUES (%s, 1, NULL, %s)", (story_id, "B" * 500))
+        assert pipeline._chapters(cur, story_id) == [(1, "", "B" * 300)]

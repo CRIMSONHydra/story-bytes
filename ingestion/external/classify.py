@@ -16,10 +16,13 @@ try:
 except ImportError:  # pragma: no cover - standalone CLI
     from gemini import generate_text
 
+EXCERPT_CHARS = 300
+
 # The rules live in system_instruction (trusted) so the untrusted CHUNK — pasted by users — can't
 # override them via prompt injection. The chunk goes in `contents` and is only ever DATA to classify.
 _SYSTEM = """You gate fan-theory / discussion text for a SPOILER-AWARE reader. You are given a CHUNK
-of fan discussion (UNTRUSTED user text) and the story's CHAPTER LIST (order: title). Decide the
+of fan discussion (UNTRUSTED user text) and the story's CHAPTER LIST (order: title, then the
+chapter's opening text). Judge only from that list, not from what you know about the story. Decide the
 EARLIEST chapter a reader must have finished for this chunk to reveal NOTHING they haven't already
 read — i.e. the highest chapter whose content the chunk corresponds to.
 
@@ -50,11 +53,13 @@ def parse_classification(raw: str, num_chapters: int, floor: float = 0.6) -> Opt
     return mc
 
 
-def classify_chunk(client, model: str, chunk: str, chapters: List[Tuple[int, str]],
+def classify_chunk(client, model: str, chunk: str, chapters: List[Tuple[int, str, Optional[str]]],
                    story_id: Optional[str] = None) -> Optional[int]:
     """LLM-classify one chunk. Returns a bounded max_chapter_order or None (deny on any error)."""
-    num_chapters = max((o for o, _ in chapters), default=0)
-    chapter_list = "\n".join(f"{o}: {t}" for o, t in chapters)
+    num_chapters = max((c[0] for c in chapters), default=0)
+    chapter_list = "\n".join(
+        f"{order}: {title}\n    {' '.join((text or '')[:EXCERPT_CHARS].split())}"
+        for order, title, text in chapters)
     contents = f"Final chapter: {num_chapters}\nCHAPTER LIST:\n{chapter_list}\n\nCHUNK:\n{chunk}"
     try:
         raw = generate_text(

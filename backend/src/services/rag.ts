@@ -9,25 +9,21 @@ import { logger } from './logger';
 import { rewriteQuery, type ChatTurn, type QueryIntent } from './rewrite';
 import { reciprocalRankFusion, applyFloor } from './fusion';
 import { buildStoryContext } from './contextBuilder';
-import { MAIN_MODEL } from '../config/models';
+import { saveRagTrace } from './db';
+import { summarizeSeriesSoFar } from './summaryService';
 import {
   findSimilarBlocks,
   findSimilarExternalKnowledge,
   findRelevantImages,
   findBlocksByKeyword,
-  getChapterTexts,
-  getCachedSummary,
-  saveSummary,
-  getStoriesInSeries,
   getImagesFromChapters,
-} from './db';
+} from './retrieval';
 import {
   getForeshadowLinks, getLivePayoffSummaries, linkEntities, getEgoNetwork, getOpenThreads,
   type GraphEntity, type NamedEdge,
 } from './graph';
-import { checkPayoffLeak } from './answerGuard';
+import { checkPayoffLeak, checkFutureEntityMentions } from './answerGuard';
 import { resolveSpoilerScope, DEFAULT_USER_ID } from './spoilerScope';
-import { saveRagTrace } from './db';
 import { randomUUID } from 'crypto';
 
 interface ParsedAnswer {
@@ -113,9 +109,9 @@ const requiresExternalKnowledge = (query: string, mode: ChatMode): boolean => {
 /**
  * Build mode-specific system prompts.
  */
-const buildSystemPrompt = (mode: ChatMode, currentChapter: number | undefined): string => {
+const buildSystemPrompt = (mode: ChatMode, currentChapter: number): string => {
   const base = `You are an intelligent assistant for a story reading app called "Story Bytes".
-The user is reading a story and is currently at Chapter ${currentChapter ?? 'Unknown'}.`;
+The user is reading a story and is currently at Chapter ${currentChapter}.`;
 
   switch (mode) {
     case 'foreshadowing':
@@ -127,7 +123,7 @@ RULES:
 3. Examine the provided context for recurring symbols, oddly specific statements, and unexplained events.
 4. Point out a detail and say it is worth keeping in mind — but do NOT say what it "leads to", "sets up", "results in", or "means later". Flag the detail; never resolve it.
 5. NEVER confirm, state, or speculatively infer any future plot point — treat this story as an unpublished manuscript you have never seen. Use ONLY the STORY CONTEXT; ignore any knowledge of this story from your training data.
-6. NEVER mention, name, or quote a chapter, chapter title, event, or character the reader has not reached (only chapters up to Chapter ${currentChapter ?? 'the current one'} exist for this purpose). Do NOT reference a "Table of Contents" or list upcoming chapters.
+6. NEVER mention, name, or quote a chapter, chapter title, event, or character the reader has not reached (only chapters up to Chapter ${currentChapter} exist for this purpose). Do NOT reference a "Table of Contents" or list upcoming chapters.
 7. Prefer the FORESHADOWING SEEDS section (if present): those setups + hints are pre-vetted safe. Present them; do not extrapolate past them.
 8. If you cannot find relevant patterns in the context, say so — do NOT invent observations.`;
 
@@ -157,7 +153,7 @@ RULES:
 
 export interface ChatPromptParts {
   mode: ChatMode;
-  boundary: number | undefined;
+  boundary: number;
   storyContext: string;
   graphContext: string;
   externalContext: string;
@@ -210,13 +206,50 @@ const formatGraphContext = (entities: GraphEntity[], edges: NamedEdge[]): string
   return `\n\nKNOWLEDGE GRAPH (facts known as of the reader's current chapter):\n${lines.join('\n')}`;
 };
 
+const PAYOFF_FALLBACK =
+  "I can point to a few details worth keeping in mind, but I won't speculate about where they "
+  + "lead — that would risk spoiling what's ahead.";
+
+const ENTITY_FALLBACK =
+  "I can't answer that without risking a spoiler from further ahead in the story.";
+
+/**
+ * Foreshadowing backstop (plan §2.14.4): the payoff never entered the prompt, but the model could
+ * reconstruct it from training data. Fails closed if the lookup or the judge throws.
+ */
+const leaksPayoff = async (answer: string, storyId: string, boundary: number): Promise<boolean> => {
+  try {
+    const payoffs = await getLivePayoffSummaries(storyId, boundary);
+    return payoffs.length > 0 && await checkPayoffLeak(answer, payoffs);
+  } catch (err) {
+    logger.error({ err }, 'Foreshadowing answer guard failed; withholding the answer');
+    return true;
+  }
+};
+
+/** The answer to show: the model's own, or a safe fallback when a guard trips. */
+const guardAnswer = async (
+  answer: string,
+  mode: ChatMode,
+  storyId: string,
+  boundary: number,
+): Promise<{ answer: string; blocked: boolean }> => {
+  if (mode === 'foreshadowing' && await leaksPayoff(answer, storyId, boundary)) {
+    return { answer: PAYOFF_FALLBACK, blocked: true };
+  }
+  if (await checkFutureEntityMentions(answer, storyId, boundary)) {
+    return { answer: ENTITY_FALLBACK, blocked: true };
+  }
+  return { answer, blocked: false };
+};
+
 /**
  * Answers a user's question about a story using RAG with hybrid search
  * and image-aware responses.
  */
 export const answerQuery = async (
   query: string,
-  storyId?: string,
+  storyId: string,
   currentChapter?: number,
   mode: ChatMode = 'recall',
   userId: string = DEFAULT_USER_ID,
@@ -224,12 +257,11 @@ export const answerQuery = async (
 ): Promise<ChatResponse> => {
   const traceId = randomUUID();
   try {
-    // Resolve the spoiler boundary server-side when a story is scoped (default-deny: an omitted
-    // currentChapter falls back to reading_progress, then 0 — never "everything"). priorVolumeIds
-    // come from resolveSpoilerScope, ordered by volume_number (not the old lexicographic title sort).
-    const scope = storyId ? await resolveSpoilerScope(storyId, currentChapter, userId) : null;
-    const boundary = scope ? scope.maxChapterOrder : currentChapter;
-    const priorVolumeIds = scope && scope.priorVolumeIds.length > 0 ? scope.priorVolumeIds : undefined;
+    // Resolve the spoiler boundary server-side (default-deny: an omitted currentChapter falls back to
+    // reading_progress, then -1 — never "everything"), along with the prior volumes of the series.
+    const scope = await resolveSpoilerScope(storyId, currentChapter, userId);
+    const boundary = scope.maxChapterOrder;
+    const priorVolumeIds = scope.priorVolumeIds.length > 0 ? scope.priorVolumeIds : undefined;
 
     // M10: one Flash-Lite call resolves follow-ups (history → standalone query), classifies intent,
     // and extracts entity mentions — replacing the brittle substring intent hacks. An explicit
@@ -240,22 +272,9 @@ export const answerQuery = async (
     const searchQuery = plan.standaloneQuery;
 
     // Handle summary queries using the summarization pipeline
-    if (plan.intent === 'summary' && storyId) {
-      const seriesStories = await getStoriesInSeries(storyId);
-      const currentIdx = seriesStories.findIndex(s => s.story_id === storyId);
-
-      // Summarize each volume up to and including the current one; prior volumes are fully read,
-      // the current one is capped at the resolved boundary.
-      const summaryParts: string[] = [];
-      for (let i = 0; i <= currentIdx; i++) {
-        const vol = seriesStories[i];
-        const maxChapter = (i < currentIdx) ? 999 : (boundary ?? 0);
-        const summary = await summarizeStory(vol.story_id, maxChapter);
-        summaryParts.push(`## ${vol.title}\n\n${summary}`);
-      }
-
+    if (plan.intent === 'summary') {
       return {
-        answer: summaryParts.join('\n\n---\n\n'),
+        answer: await summarizeSeriesSoFar(storyId, boundary),
         sources: [],
         images: [],
         confidence: 'high',
@@ -265,7 +284,7 @@ export const answerQuery = async (
     }
 
     // Intent from the rewrite (explicit mode already folded in); 'summary' handled above.
-    const effectiveMode: ChatMode = (plan.intent === 'summary' ? 'recall' : plan.intent);
+    const effectiveMode: ChatMode = plan.intent;
 
     // Step 1: Embed the standalone query (gemini-embedding-2 uses the in-prompt query instruction).
     const embedding = await generateEmbedding(searchQuery, 'query');
@@ -277,18 +296,16 @@ export const answerQuery = async (
     // Keyword arm starts from the standalone query + the rewrite's entity mentions, then is widened
     // with spoiler-visible graph aliases below.
     let keywordQuery = [searchQuery, ...plan.entityMentions].join(' ');
-    if (storyId) {
-      try {
-        const linked = await linkEntities(searchQuery, storyId, boundary ?? 0);
-        if (linked.length > 0) {
-          const aliasTerms = [...new Set(linked.flatMap((e) => [e.name, ...e.aliases]))];
-          keywordQuery = `${keywordQuery} ${aliasTerms.join(' ')}`;
-          const ego = await getEgoNetwork(linked.map((e) => e.entityId), storyId, boundary ?? 0);
-          graphContext = formatGraphContext(linked, ego);
-        }
-      } catch (err) {
-        logger.error({ err }, 'Graph linking failed (non-fatal)');
+    try {
+      const linked = await linkEntities(searchQuery, storyId, boundary);
+      if (linked.length > 0) {
+        const aliasTerms = [...new Set(linked.flatMap((e) => [e.name, ...e.aliases]))];
+        keywordQuery = `${keywordQuery} ${aliasTerms.join(' ')}`;
+        const ego = await getEgoNetwork(linked.map((e) => e.entityId), storyId, boundary);
+        graphContext = formatGraphContext(linked, ego);
       }
+    } catch (err) {
+      logger.error({ err }, 'Graph linking failed (non-fatal)');
     }
 
     // Step 2: Hybrid search — semantic + keyword, cross-volume aware (resolved boundary + prior volumes)
@@ -312,8 +329,8 @@ export const answerQuery = async (
     // Step 3: Image retrieval — from asset embeddings + from matched chapters
     const matchedChapterOrders = [...new Set(mergedBlocks.map(b => b.chapter_order))];
     const [relevantImages, chapterImages] = await Promise.all([
-      findRelevantImages(embedding, storyId, boundary),
-      storyId ? getImagesFromChapters(matchedChapterOrders, storyId, boundary) : Promise.resolve([]),
+      findRelevantImages(embedding, scope),
+      getImagesFromChapters(matchedChapterOrders, storyId, boundary),
     ]);
 
     let externalContext = '';
@@ -324,8 +341,8 @@ export const answerQuery = async (
     // spoiler-leak vector. Only already-classified external_knowledge rows whose max_chapter_order is
     // at or below the boundary are eligible (default-deny; see findSimilarExternalKnowledge). Each is
     // labeled [E1]..[En] so the model can attribute a theory to a specific submitted source.
-    if (requiresExternalKnowledge(query, effectiveMode) && storyId) {
-      const knownFacts = await findSimilarExternalKnowledge(embedding, storyId, boundary ?? 0);
+    if (requiresExternalKnowledge(query, effectiveMode)) {
+      const knownFacts = await findSimilarExternalKnowledge(embedding, storyId, boundary);
       if (knownFacts.length > 0) {
         externalContext += '\n\nEXTERNAL KNOWLEDGE (reader-submitted, spoiler-safe — attribute as [E#]):\n'
           + knownFacts.map((k, i) => `[E${i + 1}] ${k.content}`).join('\n');
@@ -353,16 +370,16 @@ export const answerQuery = async (
     // setups whose payoff is still ahead of the reader. Only setup + pre-vetted hint enter the prompt
     // — the payoff was never selected — so this is spoiler-safe by construction.
     let foreshadowContext = '';
-    if (effectiveMode === 'foreshadowing' && storyId) {
+    if (effectiveMode === 'foreshadowing') {
       try {
-        const seeds = await getForeshadowLinks(storyId, boundary ?? 0);
+        const seeds = await getForeshadowLinks(storyId, boundary);
         if (seeds.length > 0) {
           foreshadowContext = '\n\nFORESHADOWING SEEDS (details already read that are worth keeping in mind — '
             + 'do NOT speculate about their future payoff as fact):\n'
             + seeds.map(s => `- [Ch. ${s.setupChapter}] ${s.setupSummary} — ${s.hint}`).join('\n');
         }
         // OPEN PLOT THREADS: unresolved threads as of the boundary, to ground foreshadowing.
-        const threads = await getOpenThreads(storyId, boundary ?? 0);
+        const threads = await getOpenThreads(storyId, boundary);
         if (threads.length > 0) {
           foreshadowContext += '\n\nOPEN PLOT THREADS (unresolved as of the current chapter):\n'
             + threads.map(t => `- ${t.name}: ${t.latestBeat}`).join('\n');
@@ -380,30 +397,16 @@ export const answerQuery = async (
 
     const model = getModel();
     const temperature = effectiveMode === 'theory' ? undefined : 0;
-    const result = await model.generateContent(prompt, { temperature, usageContext: `chat:${effectiveMode}`, storyId });
+    const result = await model.generateContent(prompt, {
+      tier: 'main', temperature, usageContext: `chat:${effectiveMode}`, storyId,
+    });
     const rawOutput = result.response.text();
 
     // Parse structured output; degrade gracefully to plain text if the model didn't return JSON.
     const parsed = parseStructuredAnswer(rawOutput);
-    let answer = parsed.answer;
-    const confidence: Confidence = parsed.confidence;
+    const { answer, blocked } = await guardAnswer(parsed.answer, effectiveMode, storyId, boundary);
+    const confidence: Confidence = blocked ? 'low' : parsed.confidence;
     const insufficientContext = parsed.insufficientContext;
-
-    // Foreshadowing backstop (plan §2.14.4): the payoff never entered the prompt, but as a defense
-    // against the model reconstructing it from training data, check the answer against the live
-    // payoff summaries and fail closed if it leaks.
-    if (effectiveMode === 'foreshadowing' && storyId && foreshadowContext) {
-      try {
-        const payoffs = await getLivePayoffSummaries(storyId, boundary ?? 0);
-        if (payoffs.length > 0 && await checkPayoffLeak(answer, payoffs)) {
-          answer =
-            "I can point to a few details worth keeping in mind, but I won't speculate about where they "
-            + "lead — that would risk spoiling what's ahead. Look again at the highlighted setups above.";
-        }
-      } catch (err) {
-        logger.error({ err }, 'Foreshadowing answer guard failed (non-fatal)');
-      }
-    }
 
     // Build sources. Prefer cited-only (labels validated against the retrieved set — hallucinated
     // labels dropped). If the model returned no valid citations (or didn't produce JSON), fall back
@@ -445,7 +448,7 @@ export const answerQuery = async (
 
     // Fire-and-forget trace for debugging + the eval retrieval suite (never blocks the response).
     void saveRagTrace({
-      traceId, storyId: storyId ?? null, mode: effectiveMode, boundaryChapter: boundary ?? null,
+      traceId, storyId, mode: effectiveMode, boundaryChapter: boundary,
       query, answer, confidence, sourceCount: sources.length, insufficientContext,
     }).catch(err => logger.error({ err }, 'saveRagTrace failed (non-fatal)'));
 
@@ -460,80 +463,4 @@ export const answerQuery = async (
     logger.error({ err: error, traceId }, 'Error in RAG answerQuery');
     throw error;
   }
-};
-
-/**
- * Phase 4: Generate a spoiler-safe summary up to a given chapter.
- * Uses recursive summarization for long stories and caches results.
- */
-export const summarizeStory = async (
-  storyId: string,
-  upToChapter: number
-): Promise<string> => {
-  const modelName = MAIN_MODEL;
-
-  // Check cache first
-  const cached = await getCachedSummary(storyId, upToChapter, modelName);
-  if (cached) return cached;
-
-  const chapters = await getChapterTexts(storyId, upToChapter);
-  if (chapters.length === 0) return 'No chapters found for this story.';
-
-  const model = getModel();
-
-  // For short stories (< 5 chapters), summarize in one pass
-  const allText = chapters
-    .map(c => `## Chapter ${c.chapter_order}: ${c.title}\n${c.aggregated_text || '(no text)'}`)
-    .join('\n\n');
-
-  const MAX_CHUNK_CHARS = 30000;
-
-  let summary: string;
-
-  if (allText.length <= MAX_CHUNK_CHARS) {
-    const result = await model.generateContent(
-      `Summarize this volume in 3-5 sentences. Cover only the main plot arc, central conflict, and outcome. ` +
-      `No chapter-by-chapter breakdown. Do NOT include events beyond Chapter ${upToChapter}.\n\n${allText}`,
-      { usageContext: 'summary', storyId },
-    );
-    summary = result.response.text();
-  } else {
-    // Recursive summarization: summarize in chunks, then summarize summaries
-    const chunkSummaries: string[] = [];
-    let chunk = '';
-
-    for (const ch of chapters) {
-      const entry = `## Chapter ${ch.chapter_order}: ${ch.title}\n${ch.aggregated_text || ''}\n\n`;
-      if (chunk.length + entry.length > MAX_CHUNK_CHARS && chunk.length > 0) {
-        const res = await model.generateContent(
-          `Summarize these chapters in 2-3 sentences covering only the main events:\n\n${chunk}`,
-          { usageContext: 'summary', storyId },
-        );
-        chunkSummaries.push(res.response.text());
-        chunk = '';
-      }
-      chunk += entry;
-    }
-    if (chunk) {
-      const res = await model.generateContent(
-        `Summarize these chapters in 2-3 sentences covering only the main events:\n\n${chunk}`,
-        { usageContext: 'summary', storyId },
-      );
-      chunkSummaries.push(res.response.text());
-    }
-
-    // Final summary of summaries
-    const combined = chunkSummaries.map((s, i) => `Part ${i + 1}:\n${s}`).join('\n\n');
-    const finalResult = await model.generateContent(
-      `Combine into a single 3-5 sentence summary of this volume's main plot. ` +
-      `No bullet points, no chapter references, just a flowing narrative:\n\n${combined}`,
-      { usageContext: 'summary', storyId },
-    );
-    summary = finalResult.response.text();
-  }
-
-  // Cache the result
-  await saveSummary(storyId, upToChapter, summary, modelName);
-
-  return summary;
 };

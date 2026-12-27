@@ -1,198 +1,13 @@
 /**
- * Database service for semantic search operations.
- * Uses pgvector for similarity search on text embeddings.
+ * Database service: CRUD for stories, chapters, summaries, progress, traces and assets.
+ * Search queries live in ./retrieval.
  */
 
 import { pool } from '../db/pool';
-import { EMBEDDING_MODEL_TAG } from './llm';
-import { logger } from './logger';
-
-/**
- * Represents a text block with similarity score from vector search.
- */
-interface SimilarBlock {
-  block_id: string;
-  text_content: string;
-  similarity: number;
-  chapter_order: number;
-  title: string;
-  story_title?: string;
-}
-
-interface ExternalKnowledge {
-  knowledge_id: string;
-  content: string;
-  source_url: string;
-  knowledge_type: 'fact' | 'theory' | 'speculation';
-  similarity: number;
-}
-
-interface RelevantImage {
-  asset_id: string;
-  href: string;
-  visual_description: string;
-  enriched_metadata: Record<string, unknown>;
-  similarity: number;
-  chapter_order: number;
-}
-
-/**
- * Finds the most similar text blocks to a given embedding vector.
- * Uses pgvector's cosine distance operator (<=>) for similarity search.
- * 
- * @param embedding - The embedding vector to search for (array of numbers)
- * @param storyId - Optional story ID to filter results to a specific story
- * @param currentChapter - Optional chapter number to prevent spoilers (only returns blocks from this chapter or earlier)
- * @param limit - Maximum number of results to return (default: 5)
- * @returns Array of similar blocks with their similarity scores
- * 
- * @remarks
- * - Uses cosine distance (<=>) operator from pgvector extension
- * - Joins block_embeddings -> chapter_blocks -> chapters for filtering
- * - Filters by model name to ensure consistent embedding model
- * - Returns empty array on error to prevent breaking the calling code
- */
-export const findSimilarBlocks = async (
-  embedding: number[],
-  storyId?: string,
-  currentChapter?: number,
-  limit = 5,
-  priorVolumeIds?: string[],
-): Promise<SimilarBlock[]> => {
-  const embeddingString = `[${embedding.join(',')}]`;
-
-  // Cross-volume search: include all chapters from prior volumes + current volume up to currentChapter
-  if (priorVolumeIds && priorVolumeIds.length > 0 && storyId) {
-    const allSeriesIds = [...priorVolumeIds, storyId];
-    const query = `
-      SELECT
-        cb.block_id,
-        cb.text_content,
-        c.chapter_order,
-        c.title,
-        s.title as story_title,
-        1 - (be.vector <=> $1) as similarity
-      FROM block_embeddings be
-      JOIN chapter_blocks cb ON be.block_id = cb.block_id
-      JOIN chapters c ON cb.chapter_id = c.chapter_id
-      JOIN stories s ON c.story_id = s.story_id
-      WHERE
-        be.model = $6
-        AND (
-          (c.story_id = ANY($2::uuid[]) AND c.story_id != $3)
-          OR (c.story_id = $3 AND ($4::int IS NULL OR c.chapter_order <= $4))
-        )
-      ORDER BY be.vector <=> $1 ASC
-      LIMIT $5;
-    `;
-    try {
-      const result = await pool.query(query, [
-        embeddingString,
-        allSeriesIds,
-        storyId,
-        currentChapter !== undefined ? currentChapter : null,
-        limit,
-        EMBEDDING_MODEL_TAG,
-      ]);
-      return result.rows;
-    } catch (error) {
-      logger.error({ err: error }, 'Error finding similar blocks (cross-volume)');
-      return [];
-    }
-  }
-
-  // Single-volume search (original behavior)
-  const query = `
-    SELECT
-      cb.block_id,
-      cb.text_content,
-      c.chapter_order,
-      c.title,
-      1 - (be.vector <=> $1) as similarity
-    FROM block_embeddings be
-    JOIN chapter_blocks cb ON be.block_id = cb.block_id
-    JOIN chapters c ON cb.chapter_id = c.chapter_id
-    WHERE
-      be.model = $5
-      AND ($2::uuid IS NULL OR c.story_id = $2)
-      AND ($3::int IS NULL OR c.chapter_order <= $3)
-    ORDER BY be.vector <=> $1 ASC
-    LIMIT $4;
-  `;
-
-  try {
-    const result = await pool.query(query, [
-      embeddingString,
-      storyId || null,
-      currentChapter !== undefined ? currentChapter : null,
-      limit,
-      EMBEDDING_MODEL_TAG,
-    ]);
-    return result.rows;
-  } catch (error) {
-    logger.error({ err: error }, 'Error finding similar blocks');
-    return [];
-  }
-};
-
-export const findSimilarExternalKnowledge = async (
-  embedding: number[],
-  storyId: string,
-  boundary: number,
-  limit = 3
-): Promise<ExternalKnowledge[]> => {
-  // Spoiler-safe (M18): DEFAULT-DENY. Only chunks classified with a concrete max_chapter_order at or
-  // below the reader's boundary are eligible; NULL (unclassified/unsafe) chunks are NEVER returned.
-  const query = `
-    SELECT
-      ek.knowledge_id,
-      ek.content,
-      ek.source_url,
-      ek.knowledge_type,
-      1 - (ke.vector <=> $1) as similarity
-    FROM knowledge_embeddings ke
-    JOIN external_knowledge ek ON ke.knowledge_id = ek.knowledge_id
-    WHERE ke.model = $5
-      AND ek.story_id = $2
-      AND ek.max_chapter_order IS NOT NULL
-      AND ek.max_chapter_order <= $3
-    ORDER BY ke.vector <=> $1 ASC
-    LIMIT $4;
-  `;
-
-  const embeddingString = `[${embedding.join(',')}]`;
-
-  try {
-    const result = await pool.query(query, [embeddingString, storyId, boundary, limit, EMBEDDING_MODEL_TAG]);
-    return result.rows;
-  } catch (error) {
-    logger.error({ err: error }, 'Error finding similar external knowledge');
-    return [];
-  }
-};
-
-// (M18) The unsafe legacy write path `insertExternalKnowledge` was removed: it wrote chunks with no
-// spoiler scope (NULL max_chapter_order) under a stale embedding tag. External knowledge is now
-// written only by the classify pipeline (ingestion/external), which assigns a max_chapter_order.
+import { listSeriesVolumes } from './spoilerScope';
 
 export const getAllStories = async () => {
   const result = await pool.query('SELECT * FROM stories ORDER BY created_at DESC');
-  return result.rows;
-};
-
-/**
- * Get all stories in the same series, ordered by title (for cross-volume search).
- * Returns story_ids that share the same series_title.
- */
-export const getStoriesInSeries = async (storyId: string): Promise<{ story_id: string; title: string }[]> => {
-  const result = await pool.query(
-    `SELECT s2.story_id, s2.title
-     FROM stories s1
-     JOIN stories s2 ON s2.series_title = s1.series_title
-     WHERE s1.story_id = $1
-     ORDER BY s2.title ASC`,
-    [storyId]
-  );
   return result.rows;
 };
 
@@ -201,19 +16,13 @@ export const getStoryById = async (storyId: string) => {
   return result.rows[0];
 };
 
-const FRONT_MATTER_PATTERNS = [
-  'Table of Contents', 'Copyrights', 'Credits',
-  'Title Page', 'Newsletter', 'Copyright', 'Cover',
-];
-const FRONT_MATTER_FILTER = FRONT_MATTER_PATTERNS.map((_, i) => `title NOT ILIKE $${i + 2}`).join(' AND ');
-
 export const getChaptersByStoryId = async (storyId: string) => {
   const result = await pool.query(
     `SELECT chapter_id, story_id, chapter_order, title
      FROM chapters
-     WHERE story_id = $1 AND ${FRONT_MATTER_FILTER}
+     WHERE story_id = $1 AND is_front_matter = false
      ORDER BY chapter_order ASC`,
-    [storyId, ...FRONT_MATTER_PATTERNS.map(p => `%${p}%`)]
+    [storyId]
   );
   return result.rows;
 };
@@ -233,103 +42,17 @@ export const getChapterById = async (chapterId: string) => {
 };
 
 /**
- * Phase 3 Pass 3: Find relevant images by vector search on asset_embeddings.
- * Respects spoiler boundary via chapter_order filtering on the associated chapter_blocks.
- */
-export const findRelevantImages = async (
-  embedding: number[],
-  storyId?: string,
-  currentChapter?: number,
-  limit = 3
-): Promise<RelevantImage[]> => {
-  const query = `
-    SELECT DISTINCT ON (a.asset_id)
-      a.asset_id,
-      a.href,
-      a.visual_description,
-      a.enriched_metadata,
-      1 - (ae.vector <=> $1) as similarity,
-      c.chapter_order
-    FROM asset_embeddings ae
-    JOIN assets a ON ae.asset_id = a.asset_id
-    LEFT JOIN chapter_blocks cb ON cb.image_src = a.href
-    LEFT JOIN chapters c ON cb.chapter_id = c.chapter_id
-    WHERE
-      ae.model = $5
-      AND ($2::uuid IS NULL OR a.story_id = $2)
-      AND ($3::int IS NULL OR c.chapter_order IS NULL OR c.chapter_order <= $3)
-    ORDER BY a.asset_id, ae.vector <=> $1 ASC
-    LIMIT $4;
-  `;
-
-  const embeddingString = `[${embedding.join(',')}]`;
-
-  try {
-    const result = await pool.query(query, [
-      embeddingString,
-      storyId || null,
-      currentChapter !== undefined ? currentChapter : null,
-      limit,
-      EMBEDDING_MODEL_TAG,
-    ]);
-    return result.rows;
-  } catch (error) {
-    logger.error({ err: error }, 'Error finding relevant images');
-    return [];
-  }
-};
-
-/**
- * Get image blocks from chapters that matched in search results.
- * Returns images from the same chapters as the text blocks found by RAG.
- */
-export const getImagesFromChapters = async (
-  chapterOrders: number[],
-  storyId: string,
-  currentChapter?: number,
-  limit = 5
-): Promise<{ image_src: string; chapter_order: number; title: string; story_id: string }[]> => {
-  if (chapterOrders.length === 0) return [];
-
-  const query = `
-    SELECT DISTINCT cb.image_src, c.chapter_order, c.title, c.story_id
-    FROM chapter_blocks cb
-    JOIN chapters c ON cb.chapter_id = c.chapter_id
-    WHERE cb.block_type = 'image'
-      AND cb.image_src IS NOT NULL
-      AND c.story_id = $1
-      AND c.chapter_order = ANY($2::int[])
-      AND ($3::int IS NULL OR c.chapter_order <= $3)
-    ORDER BY c.chapter_order ASC
-    LIMIT $4;
-  `;
-
-  try {
-    const result = await pool.query(query, [
-      storyId,
-      chapterOrders,
-      currentChapter !== undefined ? currentChapter : null,
-      limit,
-    ]);
-    return result.rows;
-  } catch (error) {
-    logger.error({ err: error }, 'Error getting chapter images');
-    return [];
-  }
-};
-
-/**
  * Get all volumes in a series with their filtered chapter lists (for spoiler selector).
  */
 export const getSeriesChapters = async (storyId: string) => {
-  const seriesStories = await getStoriesInSeries(storyId);
+  const volumes = await listSeriesVolumes(storyId);
   const result = [];
 
-  for (const story of seriesStories) {
-    const chapters = await getChaptersByStoryId(story.story_id);
+  for (const volume of volumes) {
+    const chapters = await getChaptersByStoryId(volume.storyId);
     result.push({
-      story_id: story.story_id,
-      story_title: story.title,
+      story_id: volume.storyId,
+      story_title: volume.title,
       chapters: chapters.map((c: { chapter_order: number; title: string }) => ({
         chapter_order: c.chapter_order,
         title: c.title,
@@ -338,78 +61,6 @@ export const getSeriesChapters = async (storyId: string) => {
   }
 
   return result;
-};
-
-/**
- * Phase 4: Keyword-based full-text search using PostgreSQL ts_vector.
- */
-export const findBlocksByKeyword = async (
-  query: string,
-  storyId?: string,
-  currentChapter?: number,
-  limit = 5,
-  priorVolumeIds?: string[],
-): Promise<SimilarBlock[]> => {
-  if (priorVolumeIds && priorVolumeIds.length > 0 && storyId) {
-    const allSeriesIds = [...priorVolumeIds, storyId];
-    const sql = `
-      SELECT
-        cb.block_id,
-        cb.text_content,
-        c.chapter_order,
-        c.title,
-        s.title as story_title,
-        ts_rank(to_tsvector('english', COALESCE(cb.text_content, '')), plainto_tsquery('english', $1)) as similarity
-      FROM chapter_blocks cb
-      JOIN chapters c ON cb.chapter_id = c.chapter_id
-      JOIN stories s ON c.story_id = s.story_id
-      WHERE
-        to_tsvector('english', COALESCE(cb.text_content, '')) @@ plainto_tsquery('english', $1)
-        AND (
-          (c.story_id = ANY($2::uuid[]) AND c.story_id != $3)
-          OR (c.story_id = $3 AND ($4::int IS NULL OR c.chapter_order <= $4))
-        )
-      ORDER BY similarity DESC
-      LIMIT $5;
-    `;
-    try {
-      const result = await pool.query(sql, [query, allSeriesIds, storyId, currentChapter !== undefined ? currentChapter : null, limit]);
-      return result.rows;
-    } catch (error) {
-      logger.error({ err: error }, 'Error in keyword search (cross-volume)');
-      return [];
-    }
-  }
-
-  const sql = `
-    SELECT
-      cb.block_id,
-      cb.text_content,
-      c.chapter_order,
-      c.title,
-      ts_rank(to_tsvector('english', COALESCE(cb.text_content, '')), plainto_tsquery('english', $1)) as similarity
-    FROM chapter_blocks cb
-    JOIN chapters c ON cb.chapter_id = c.chapter_id
-    WHERE
-      to_tsvector('english', COALESCE(cb.text_content, '')) @@ plainto_tsquery('english', $1)
-      AND ($2::uuid IS NULL OR c.story_id = $2)
-      AND ($3::int IS NULL OR c.chapter_order <= $3)
-    ORDER BY similarity DESC
-    LIMIT $4;
-  `;
-
-  try {
-    const result = await pool.query(sql, [
-      query,
-      storyId || null,
-      currentChapter !== undefined ? currentChapter : null,
-      limit,
-    ]);
-    return result.rows;
-  } catch (error) {
-    logger.error({ err: error }, 'Error in keyword search');
-    return [];
-  }
 };
 
 /**
@@ -448,7 +99,7 @@ export const getChapterTexts = async (
   const result = await pool.query(
     `SELECT chapter_order, title, aggregated_text
      FROM chapters
-     WHERE story_id = $1 AND chapter_order <= $2
+     WHERE story_id = $1 AND chapter_order <= $2 AND is_front_matter = false
      ORDER BY chapter_order`,
     [storyId, upToChapter]
   );

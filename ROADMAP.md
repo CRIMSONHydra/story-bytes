@@ -194,7 +194,7 @@ After all chapters are loaded, run an enrichment script with full story context:
   - Character list built from the full story text
   - Chapter context and title
 - **Update `assets.enriched_metadata JSONB`**:
-  - `{"characters": ["Eris Boreas Greyrat", "Ghislaine Dedoldia"], "location": "Fittoa Region - Boreas estate grounds", "scene": "sword training", "plot_significance": "establishes Eris's combat development arc"}`
+  - `{"characters": ["Eris Boreas Greyrat", "Ghislaine Dedoldia"], "location": "Fittoa Region - Boreas estate grounds", "scene": "sword training"}`
 - This resolves "red-haired girl" to "Eris Boreas Greyrat"
 
 ### Pass 3 -- Query-time image selection
@@ -408,6 +408,18 @@ Phase 1 (Fix embeddings)
           |
           +---> Phase 7+ (Improvement Plan — see docs/IMPROVEMENT_PLAN.md)
 ```
+
+## Audit remediation
+
+- [x] Loader: hash-based story identity, volume numbers, diff-by-default re-ingest, append-to-story,
+  story-scoped image store, resumable embedding (migration 1700000000011)
+- [x] Retrieval: OR keyword search, similarity-ranked images, `is_front_matter` flag everywhere, surfaced
+  search errors, HNSW iterative scan (migration 1700000000012 backfills the flag; run `pnpm migrate:up`)
+- [x] Spoiler hardening: chat requires a story, story-so-far summaries, fail-closed future-entity and
+  payoff guards, guarded foreshadow links only, boundaries clamped with a `-1` default
+- [x] One volume-ordering rule: `volume_number` only, NULL never prior; recap and chat summaries cover prior
+  volumes; later/unnumbered volumes' entities are guarded; admin can set series and volume number
+- [ ] Serve images from the asset store (`DATA_DIR`)
 
 ## Key Decisions
 

@@ -4,6 +4,7 @@
  */
 
 import { pool } from '../db/pool';
+import { EMBEDDING_MODEL_TAG } from '../services/llm';
 import type { IngestJob, JobEvent, JobStatus } from './types';
 
 interface IngestJobRow {
@@ -68,13 +69,26 @@ export const listIngestJobs = async (limit = 50): Promise<IngestJob[]> => {
   return rows.map(mapJob);
 };
 
-/** Dedup: the most recent job for identical file bytes that hasn't failed/cancelled. */
+/**
+ * Dedup: the most recent job for identical file bytes that hasn't failed/cancelled. A completed job
+ * whose story still has unembedded text is not reused, so uploading the file again resumes the load.
+ * The block filter mirrors ingestion/loader/embed.py.
+ */
 export const findReusableJobBySha = async (sha: string): Promise<IngestJob | null> => {
   const { rows } = await pool.query<IngestJobRow>(
-    `SELECT ${JOB_COLS} FROM ingest_jobs
-     WHERE source_sha256 = $1 AND status IN ('queued', 'active', 'completed')
-     ORDER BY created_at DESC LIMIT 1`,
-    [sha],
+    `WITH latest AS (
+       SELECT ${JOB_COLS} FROM ingest_jobs
+       WHERE source_sha256 = $1 AND status IN ('queued', 'active', 'completed')
+       ORDER BY created_at DESC LIMIT 1
+     )
+     SELECT ${JOB_COLS} FROM latest
+     WHERE latest.status <> 'completed' OR NOT EXISTS (
+       SELECT 1 FROM chapters c JOIN chapter_blocks cb ON cb.chapter_id = c.chapter_id
+       WHERE c.story_id = latest.story_id AND cb.block_type = 'text'
+         AND length(btrim(cb.text_content, E' \\t\\r\\n')) > 10
+         AND NOT EXISTS (SELECT 1 FROM block_embeddings e
+                         WHERE e.block_id = cb.block_id AND e.model = $2))`,
+    [sha, EMBEDDING_MODEL_TAG],
   );
   return rows[0] ? mapJob(rows[0]) : null;
 };

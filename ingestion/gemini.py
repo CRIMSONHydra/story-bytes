@@ -8,7 +8,6 @@ token counts in `llm_usage` (mirrors backend/src/services/usage.ts).
 import json
 import logging
 import math
-import os
 import random
 import time
 from typing import Any, Callable, List, Literal, Optional, TypeVar
@@ -19,8 +18,10 @@ from google.genai import errors, types as genai_types
 
 # Dual import: package run mode (pytest / `python -m`) and standalone CLI.
 try:
+    from . import db
     from .models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, embedding_input, thinking_config
 except ImportError:  # pragma: no cover - standalone CLI
+    import db
     from models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL, embedding_input, thinking_config
 
 load_dotenv()
@@ -72,13 +73,8 @@ def parse_json(text: Optional[str]) -> Any:
 
 
 def _connect_usage():
-    conn = psycopg2.connect(
-        host=os.getenv("DB_HOST", "localhost"), port=os.getenv("DB_PORT", "5432"),
-        dbname=os.getenv("DB_NAME", "postgres"), user=os.getenv("DB_USER", "postgres"),
-        password=os.getenv("DB_PASSWORD", "postgres"),
-        # Accounting must never stall ingestion (e.g. on a lock held by the caller's transaction).
-        connect_timeout=5, options="-c lock_timeout=2000 -c statement_timeout=5000",
-    )
+    # Accounting must never stall ingestion (e.g. on a lock held by the caller's transaction).
+    conn = db.connect(connect_timeout=5, options="-c lock_timeout=2000 -c statement_timeout=5000")
     conn.autocommit = True
     return conn
 
@@ -145,7 +141,7 @@ def generate_text(client, model: str, prompt: Any, *, tier: Tier, story_id: Opti
         system_instruction=system_instruction,
         response_mime_type="application/json" if json_mode or schema else None,
         response_schema=schema,
-        thinking_config=thinking_config(tier),
+        thinking_config=thinking_config(tier, model),
     )
     response = with_retry(
         lambda: client.models.generate_content(model=model, contents=prompt, config=config),

@@ -14,8 +14,7 @@ vi.mock('../db/pool', () => ({
   closePool: vi.fn(),
 }));
 
-vi.mock('../services/rag', () => ({
-  answerQuery: vi.fn(),
+vi.mock('../services/summaryService', () => ({
   summarizeStory: vi.fn(),
 }));
 
@@ -30,7 +29,13 @@ vi.mock('../services/db', () => ({
   getSeriesChapters: vi.fn(),
 }));
 
-import { summarizeStory } from '../services/rag';
+import { clampToStory } from '../services/spoilerScope';
+import { summarizeStory } from '../services/summaryService';
+
+vi.mock('../services/spoilerScope', async (original) => ({
+  ...(await original<typeof import('../services/spoilerScope')>()),
+  clampToStory: vi.fn(async (_storyId: string, chapter: number) => Math.min(chapter, 12)),
+}));
 
 const TEST_UUID = '123e4567-e89b-12d3-a456-426614174000';
 
@@ -53,6 +58,18 @@ describe('POST /api/stories/:storyId/summarize', () => {
       upToChapter: 5,
     });
     expect(summarizeStory).toHaveBeenCalledWith(TEST_UUID, 5);
+  });
+
+  it('uses and echoes the clamped upToChapter', async () => {
+    vi.mocked(summarizeStory).mockResolvedValueOnce('So far.');
+
+    const response = await request(createApp())
+      .post(`/api/stories/${TEST_UUID}/summarize`)
+      .send({ upToChapter: 999 });
+
+    expect(response.body).toMatchObject({ upToChapter: 12 });
+    expect(clampToStory).toHaveBeenCalledWith(TEST_UUID, 999);
+    expect(summarizeStory).toHaveBeenCalledWith(TEST_UUID, 12);
   });
 
   it('missing upToChapter returns 400', async () => {

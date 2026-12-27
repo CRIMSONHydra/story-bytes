@@ -8,9 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../services/llm', () => ({
   generateJson: vi.fn(),
 }));
+vi.mock('../db/pool', () => ({ pool: { query: vi.fn() } }));
 
 import * as llm from '../services/llm';
-import { checkPayoffLeak } from '../services/answerGuard';
+import { pool } from '../db/pool';
+import { checkFutureEntityMentions, checkPayoffLeak } from '../services/answerGuard';
+
+const query = vi.mocked(pool.query as (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>);
 
 const mockGen = vi.mocked(llm.generateJson);
 
@@ -50,5 +54,147 @@ describe('answerGuard.checkPayoffLeak', () => {
   it('fails CLOSED when the model call throws', async () => {
     mockGen.mockRejectedValueOnce(new Error('network'));
     expect(await checkPayoffLeak('anything', ['secret'])).toBe(true);
+  });
+});
+
+describe('answerGuard.checkPayoffLeak tier', () => {
+  it('judges on the lite tier', async () => {
+    mockGen.mockResolvedValueOnce({ leaks: false });
+    await checkPayoffLeak('text', ['payoff']);
+    expect(mockGen.mock.calls.at(-1)?.[1]).toMatchObject({ tier: 'lite' });
+  });
+});
+
+interface Row {
+  entity_id: string; story_id: string; canonical_name: string; first_chapter_order: number;
+  alias: string | null; alias_order: number | null;
+}
+
+const row = (
+  id: string, name: string, first: number, alias: string | null = null, aliasOrder: number | null = null,
+  storyId = 'story-2',
+): Row => ({
+  entity_id: id, story_id: storyId, canonical_name: name, first_chapter_order: first, alias, alias_order: aliasOrder,
+});
+
+describe('answerGuard.checkFutureEntityMentions', () => {
+  afterEach(() => query.mockReset());
+
+  /** `story-2` is the current volume (number 2); `prior` are numbered 1, `later` 3, `unnumbered` NULL. */
+  const world = (rows: Row[], prior: string[] = [], later: string[] = [], unnumbered: string[] = []) => {
+    const volume = (volume_number: number | null) => (story_id: string) => ({
+      story_id, title: story_id, volume_number,
+    });
+    const volumes = [
+      ...prior.map(volume(1)), volume(2)('story-2'), ...later.map(volume(3)), ...unnumbered.map(volume(null)),
+    ];
+    query.mockImplementation(async (sql) => ({ rows: sql.includes('kg_entities') ? rows : volumes }));
+  };
+  const check = (answer: string, boundary = 3) => checkFutureEntityMentions(answer, 'story-2', boundary);
+
+  it('flags a future-only entity by name or alias', async () => {
+    world([row('e1', 'Ruijerd', 9, 'Dead End', 9)]);
+    expect(await check('Then Ruijerd appears.')).toBe(true);
+    expect(await check('The legend of Dead End.')).toBe(true);
+    expect(await check('Nothing of note.')).toBe(false);
+  });
+
+  it('flags a future alias of a visible entity (identity reveal)', async () => {
+    world([row('e1', 'Masked Man', 1, 'Aldric', 9), row('e1', 'Masked Man', 1, 'The Stranger', 2)]);
+    expect(await check('The masked one is Aldric.')).toBe(true);
+    expect(await check('The Stranger and the Masked Man.')).toBe(false);
+    expect(await check('The masked one is Aldric.', 9)).toBe(false);
+  });
+
+  it.each([
+    ['an alias of a visible entity', [row('e2', 'Old Smith', 1, 'ALDRIC', 1)], []],
+    ['the name of a visible entity', [row('e2', 'Aldric', 2)], []],
+    ['a name from a prior volume', [row('e2', 'Aldric', 40, null, null, 'story-1')], ['story-1']],
+  ])('passes a future alias that is also %s', async (_case, others, prior) => {
+    world([row('e1', 'Masked Man', 1, 'Aldric', 9), ...others], prior);
+    expect(await check('Aldric waved.')).toBe(false);
+  });
+
+  it('matches capitalised names case-sensitively, as proper nouns', async () => {
+    world([row('e1', 'Hope', 9)]);
+    expect(await check('I hope so.')).toBe(false);
+    expect(await check('Then Hope arrived.')).toBe(true);
+  });
+
+  it('matches all-lowercase names in any case, from 5 characters', async () => {
+    world([row('e1', 'watcher', 9), row('e2', 'seer', 9)]);
+    expect(await check('The Watcher stirs.')).toBe(true);
+    expect(await check('the watcher stirs.')).toBe(true);
+    expect(await check('A seer spoke.')).toBe(false);
+  });
+
+  it('matches whole words only', async () => {
+    world([row('e1', 'Eris', 9)]);
+    expect(await check('Erisian lore and Cheris.')).toBe(false);
+    expect(await check('Eris\u00e9 arrived.')).toBe(false);
+    expect(await check("Eris's sword.")).toBe(true);
+  });
+
+  it('skips names shorter than 4 characters', async () => {
+    world([row('e1', 'Zed', 9), row('e2', 'Masked Man', 1, 'Roa', 9)]);
+    expect(await check('Roa is here.')).toBe(false);
+    expect(await check('Zed is here.')).toBe(false);
+  });
+
+  it('passes an entity with a visible alias', async () => {
+    world([row('e1', 'Aldric', 9, 'Masked Knight', 2)]);
+    expect(await check('The Masked Knight rode in.')).toBe(false);
+  });
+
+  it('passes an entity revealed exactly at the boundary', async () => {
+    world([row('e1', 'Aldric', 3)]);
+    expect(await check('Aldric rode in.')).toBe(false);
+  });
+
+  it('does not flag a name that another visible entity or a prior volume already uses', async () => {
+    world([
+      row('e1', 'Aria', 9), row('e2', 'Aria', 1, null, null, 'story-1'),
+      row('e3', 'Bram', 9), row('e4', 'Ferryman', 1, 'Bram', 2),
+    ], ['story-1']);
+    expect(await check('Aria met Bram.')).toBe(false);
+  });
+
+  it('treats every entity of a prior volume as visible', async () => {
+    world([row('e1', 'Sylphie', 40, null, null, 'story-1')], ['story-1']);
+    expect(await check('Sylphie waved.')).toBe(false);
+    expect(query.mock.calls.at(-1)?.[1]).toEqual([['story-2', 'story-1']]);
+  });
+
+  it.each([
+    ['a later volume', ['story-3'], []],
+    ['an unnumbered sibling', [], ['story-3']],
+  ])('flags entities of %s, at any chapter', async (_case, later, unnumbered) => {
+    world([row('e1', 'Sylphie', 0, 'Fitz', 0, 'story-3')], [], later, unnumbered);
+    expect(await check('Sylphie waved.', 999)).toBe(true);
+    expect(await check('Fitz waved.', 999)).toBe(true);
+    expect(query.mock.calls.at(-1)?.[1]).toEqual([['story-2', 'story-3']]);
+  });
+
+  it('passes a later-volume name the reader has already met', async () => {
+    world([row('e1', 'Aldric', 1), row('e2', 'Aldric', 0, null, null, 'story-3')], [], ['story-3']);
+    expect(await check('Aldric waved.')).toBe(false);
+  });
+
+  it('flags the canonical name of an unrevealed entity even when an alias is visible', async () => {
+    world([row('e1', 'Aldric', 9, 'Masked Knight', 2)]);
+    expect(await check('The Masked Knight is Aldric.')).toBe(true);
+    expect(await check('The Masked Knight is Aldric.', 9)).toBe(false);
+  });
+
+  it('escapes regex metacharacters in names', async () => {
+    world([row('e1', 'Mr. X (the 2nd)', 9), row('e2', 'C++ [Guild]*', 9)]);
+    expect(await check('He met Mr. X (the 2nd) today.')).toBe(true);
+    expect(await check('Joined C++ [Guild]* now')).toBe(true);
+    expect(await check('He met MrZ X the 2nd today.')).toBe(false);
+  });
+
+  it('fails CLOSED when the lookup throws', async () => {
+    query.mockRejectedValue(new Error('db down'));
+    expect(await check('anything')).toBe(true);
   });
 });

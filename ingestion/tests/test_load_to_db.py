@@ -2,17 +2,18 @@
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock
 
 import pytest
 
-from ingestion.load_to_db import (
-    _format_duration,
-    _guess_media_type,
+from ingestion.load_to_db import load_json_data, parse_args
+from ingestion.loader.assets import guess_media_type
+from ingestion.loader.story import (
+    StoryOptions,
     compute_series_title,
-    insert_story,
-    load_json_data,
+    file_sha256,
     resolve_content_type,
+    upsert_story,
 )
 
 
@@ -100,61 +101,33 @@ class TestComputeSeriesTitle:
 
 
 # ---------------------------------------------------------------------------
-# _format_duration
-# ---------------------------------------------------------------------------
-
-class TestFormatDuration:
-    def test_seconds_only(self):
-        assert _format_duration(30.5) == "30.5s"
-
-    def test_minutes_and_seconds(self):
-        assert _format_duration(90) == "1m 30s"
-
-    def test_zero(self):
-        assert _format_duration(0) == "0.0s"
-
-    def test_under_one_second(self):
-        assert _format_duration(0.3) == "0.3s"
-
-    def test_exactly_60(self):
-        assert _format_duration(60) == "1m 0s"
-
-    def test_large_value(self):
-        assert _format_duration(3661) == "61m 1s"
-
-    def test_fractional_minutes(self):
-        result = _format_duration(90.7)
-        assert result == "1m 31s"
-
-
-# ---------------------------------------------------------------------------
-# _guess_media_type
+# guess_media_type
 # ---------------------------------------------------------------------------
 
 class TestGuessMediaType:
     def test_jpg(self):
-        assert _guess_media_type(Path("photo.jpg")) == "image/jpeg"
+        assert guess_media_type(Path("photo.jpg")) == "image/jpeg"
 
     def test_jpeg(self):
-        assert _guess_media_type(Path("photo.jpeg")) == "image/jpeg"
+        assert guess_media_type(Path("photo.jpeg")) == "image/jpeg"
 
     def test_png(self):
-        assert _guess_media_type(Path("image.png")) == "image/png"
+        assert guess_media_type(Path("image.png")) == "image/png"
 
     def test_gif(self):
-        assert _guess_media_type(Path("anim.gif")) == "image/gif"
+        assert guess_media_type(Path("anim.gif")) == "image/gif"
 
     def test_webp(self):
-        assert _guess_media_type(Path("modern.webp")) == "image/webp"
+        assert guess_media_type(Path("modern.webp")) == "image/webp"
 
     def test_bmp(self):
-        assert _guess_media_type(Path("old.bmp")) == "image/bmp"
+        assert guess_media_type(Path("old.bmp")) == "image/bmp"
 
     def test_unknown_defaults_to_jpeg(self):
-        assert _guess_media_type(Path("file.xyz")) == "image/jpeg"
+        assert guess_media_type(Path("file.xyz")) == "image/jpeg"
 
     def test_no_extension_defaults_to_jpeg(self):
-        assert _guess_media_type(Path("noext")) == "image/jpeg"
+        assert guess_media_type(Path("noext")) == "image/jpeg"
 
 
 # ---------------------------------------------------------------------------
@@ -200,118 +173,83 @@ class TestLoadJsonData:
 
 
 # ---------------------------------------------------------------------------
-# insert_story
+# story identity
 # ---------------------------------------------------------------------------
 
-class TestInsertStory:
-    def _make_cursor(self, existing_story_id=None):
-        """Create a mock cursor that simulates DB behavior."""
-        cursor = MagicMock()
-        if existing_story_id:
-            cursor.fetchone.side_effect = [(existing_story_id,), None]
-        else:
-            cursor.fetchone.side_effect = [None, ("new-uuid-123",)]
-        return cursor
+class TestFileSha256:
+    def test_depends_on_content_not_name(self, tmp_path):
+        (tmp_path / "a.txt").write_text("same")
+        (tmp_path / "b.txt").write_text("same")
+        (tmp_path / "c.txt").write_text("other")
+        assert file_sha256(tmp_path / "a.txt") == file_sha256(tmp_path / "b.txt")
+        assert file_sha256(tmp_path / "a.txt") != file_sha256(tmp_path / "c.txt")
 
-    def test_inserts_new_story(self):
-        cursor = self._make_cursor(existing_story_id=None)
-        story_data = {
-            "identifier": "isbn-12345",
-            "title": "Test Novel",
-            "authors": ["Author A"],
-            "language": "en",
-        }
 
-        result = insert_story(cursor, story_data, content_type="novel", epub_path="/path/to/book.epub")
+def _cursor(*fetches):
+    cursor = MagicMock()
+    cursor.fetchone.side_effect = list(fetches)
+    return cursor
 
-        assert result == "new-uuid-123"
-        # Should have called SELECT to check existence, then INSERT
-        assert cursor.execute.call_count == 2
-        # Verify the INSERT call contains correct params
-        insert_call = cursor.execute.call_args_list[1]
-        sql = insert_call[0][0]
-        assert "INSERT INTO stories" in sql
-        params = insert_call[0][1]
-        assert params[0] == "isbn-12345"  # external_id
-        assert params[1] == "Test Novel"  # title
-        assert params[4] == "novel"  # content_type
 
-    def test_updates_existing_story(self):
-        cursor = self._make_cursor(existing_story_id="existing-uuid-456")
-        story_data = {
-            "identifier": "isbn-12345",
-            "title": "Updated Novel",
-            "authors": ["Author B"],
-            "language": "en",
-        }
+def _options(**overrides):
+    return StoryOptions(**{"content_type": "novel", "source_sha256": "abc", "source_stem": "book",
+                           **overrides})
 
-        result = insert_story(cursor, story_data, content_type="comic")
 
-        assert result == "existing-uuid-456"
-        # Should have called SELECT then UPDATE
-        assert cursor.execute.call_count == 2
-        update_call = cursor.execute.call_args_list[1]
-        sql = update_call[0][0]
-        assert "UPDATE stories" in sql
-        params = update_call[0][1]
-        assert params[0] == "Updated Novel"  # title
-        assert params[3] == "comic"  # content_type
-
-    def test_uses_series_title_override(self):
-        cursor = self._make_cursor(existing_story_id="existing-uuid")
-        story_data = {
-            "identifier": "id-1",
-            "title": "My Book - Volume 1",
-            "authors": [],
-            "language": None,
-        }
-
-        insert_story(
-            cursor, story_data,
-            content_type="novel",
-            series_title_override="Custom Series",
-        )
-
-        update_call = cursor.execute.call_args_list[1]
-        params = update_call[0][1]
-        # series_title should be the override, not computed
-        assert params[4] == "Custom Series"
-
-    def test_computes_series_title_when_no_override(self):
-        cursor = self._make_cursor(existing_story_id=None)
-        story_data = {
-            "identifier": "id-2",
-            "title": "My Book - Volume 1",
-            "authors": [],
-            "language": None,
-        }
-
-        insert_story(cursor, story_data, content_type="novel")
-
-        insert_call = cursor.execute.call_args_list[1]
-        params = insert_call[0][1]
-        # series_title should be computed from title
+class TestUpsertStory:
+    def test_inserts_with_hash_identity_series_and_volume_hint(self):
+        cursor = _cursor(None, None, ("new-id",))  # hash, legacy identifier, RETURNING
+        data = {"identifier": "isbn-1", "title": "My Book - Volume 3", "volume_number_hint": 3}
+        assert upsert_story(cursor, data, _options()) == "new-id"
+        sql, params = cursor.execute.call_args_list[-1].args
+        assert "INSERT INTO stories" in sql and "epub_path" not in sql
+        assert params[0] == "sha256:abc"
         assert params[5] == "My Book"
+        assert params[6] == 3
 
-    def test_handles_missing_optional_fields(self):
-        cursor = self._make_cursor(existing_story_id=None)
-        story_data = {"identifier": "minimal-id"}
+    def test_volume_flag_beats_the_hint(self):
+        cursor = _cursor(None, ("new-id",))
+        upsert_story(cursor, {"title": "T", "volume_number_hint": 3}, _options(volume_number=7))
+        assert cursor.execute.call_args_list[-1].args[1][6] == 7
 
-        result = insert_story(cursor, story_data, content_type="novel")
-        assert result == "new-uuid-123"
+    def test_volume_is_null_without_flag_or_hint(self):
+        cursor = _cursor(None, ("new-id",))
+        upsert_story(cursor, {"title": "T"}, _options())
+        assert cursor.execute.call_args_list[-1].args[1][6] is None
 
-        insert_call = cursor.execute.call_args_list[1]
-        params = insert_call[0][1]
-        assert params[1] is None  # title
-        assert params[2] == []    # authors (default)
+    def test_updates_the_row_with_the_same_hash(self):
+        cursor = _cursor(("existing",))
+        assert upsert_story(cursor, {"title": "T"}, _options()) == "existing"
+        sql = cursor.execute.call_args_list[-1].args[0]
+        assert "UPDATE stories" in sql and "epub_path" not in sql
+
+    def test_identifier_reused_by_a_different_title_is_a_new_story(self):
+        cursor = _cursor(None, ("old", "Volume One"), ("new-id",))
+        data = {"identifier": "isbn-1", "title": "Volume Two"}
+        assert upsert_story(cursor, data, _options()) == "new-id"
+
+    def test_same_identifier_and_title_but_different_text_is_a_new_story(self):
+        cursor = _cursor(None, ("old", "Saga"), None, ("new-id",))
+        data = {"identifier": "isbn-1", "title": "Saga", "chapters": [{"text": "x" * 600}]}
+        assert upsert_story(cursor, data, _options()) == "new-id"
+
+    def test_stem_identifier_without_shared_text_is_a_new_story(self):
+        cursor = _cursor(None, ("old", "chapter1"), None, ("new-id",))
+        data = {"identifier": "chapter1", "title": "chapter1", "chapters": [{"text": "different " * 80}]}
+        assert upsert_story(cursor, data, _options(source_stem="chapter1")) == "new-id"
+
+    def test_stem_identifier_with_no_text_at_all_is_a_new_story(self):
+        cursor = _cursor(None, ("old", "scan"), ("new-id",))
+        data = {"identifier": "scan", "title": "scan", "chapters": [{"text": ""}]}
+        assert upsert_story(cursor, data, _options(source_stem="scan")) == "new-id"
 
 
-class TestImageSource:
-    def test_stores_the_archive_path_the_backend_can_serve(self):
-        from ingestion.load_to_db import _write_chapter
+class TestArguments:
+    def test_diff_is_the_default_mode(self):
+        args = parse_args(["x.json"])
+        assert args.mode == "diff"
+        assert args.volume_number is None and args.append_to_story is None
 
-        cursor = MagicMock()
-        cursor.fetchone.return_value = ["id"]
-        block = {"type": "image", "src": "b_images/x.png", "archive_path": "Images/p.png"}
-        _write_chapter(cursor, "s", {"order": 0, "content": [block]}, "h", False, None, [], [])
-        assert "Images/p.png" in cursor.execute.call_args_list[-1].args[1]
+    def test_append_to_story_must_be_a_uuid(self):
+        with pytest.raises(SystemExit):
+            parse_args(["x.json", "--append-to-story", "nope"])

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app';
+import { env } from '../config/env';
 
 vi.mock('../db/pool', () => ({
   pool: {
@@ -15,9 +16,10 @@ vi.mock('../services/admin', () => ({
   deleteStory: vi.fn(),
   getSeriesTitleForStory: vi.fn(),
   getStoryIdsBySeriesTitle: vi.fn(),
+  updateStorySeries: vi.fn(),
 }));
 
-import { getAdminStories, deleteStory } from '../services/admin';
+import { getAdminStories, deleteStory, updateStorySeries } from '../services/admin';
 
 const app = createApp();
 
@@ -69,6 +71,52 @@ describe('Admin API', () => {
     it('returns 400 for invalid UUID', async () => {
       const res = await request(app).delete('/api/admin/stories/not-a-uuid');
       expect(res.status).toBe(400);
+    });
+  });
+
+  describe('PATCH /api/admin/stories/:storyId', () => {
+    const id = '123e4567-e89b-12d3-a456-426614174000';
+    const updated = { story_id: id, title: 'T', series_title: 'Saga', volume_number: 2 };
+    const patch = (body: object, storyId = id) => request(app).patch(`/api/admin/stories/${storyId}`).send(body);
+
+    it.each([
+      [{ seriesTitle: 'Saga', volumeNumber: 2 }, { seriesTitle: 'Saga', volumeNumber: 2 }],
+      [{ seriesTitle: '  Saga  ' }, { seriesTitle: 'Saga' }],
+      [{ volumeNumber: 1 }, { volumeNumber: 1 }],
+      [{ seriesTitle: null, volumeNumber: null }, { seriesTitle: null, volumeNumber: null }],
+    ])('accepts %j', async (body, passed) => {
+      vi.mocked(updateStorySeries).mockResolvedValue(updated);
+      const res = await patch(body);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(updated);
+      expect(updateStorySeries).toHaveBeenCalledWith(id, passed);
+    });
+
+    it.each([
+      {}, { volumeNumber: 0 }, { volumeNumber: -1 }, { volumeNumber: 1.5 }, { volumeNumber: '2' },
+      { volumeNumber: 3_000_000_000 }, { seriesTitle: '   ' }, { seriesTitle: 5 }, { title: 'x' },
+      { volumeNumber: 1, title: 'x' },
+    ])('rejects %j', async (body) => {
+      const res = await patch(body);
+      expect(res.status).toBe(400);
+      expect(updateStorySeries).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 for an invalid UUID and 404 for an unknown story', async () => {
+      expect((await patch({ volumeNumber: 1 }, 'nope')).status).toBe(400);
+      vi.mocked(updateStorySeries).mockResolvedValue(null);
+      expect((await patch({ volumeNumber: 1 })).status).toBe(404);
+    });
+
+    it('requires the admin token when one is configured', async () => {
+      const original = env.adminToken;
+      (env as { adminToken?: string }).adminToken = 'secret';
+      try {
+        expect((await patch({ volumeNumber: 1 })).status).toBe(401);
+        expect(updateStorySeries).not.toHaveBeenCalled();
+      } finally {
+        (env as { adminToken?: string }).adminToken = original;
+      }
     });
   });
 

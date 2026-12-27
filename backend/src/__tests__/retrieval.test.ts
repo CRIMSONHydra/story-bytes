@@ -1,9 +1,19 @@
 /**
  * M10 retrieval-ladder unit tests: RRF fusion + similarity floor, budgeted context assembly, and
- * query rewrite (intent classification, explicit-mode override, fail-open).
+ * query rewrite (intent classification, explicit-mode override, fail-open); plus the retrieval SQL
+ * wrappers (tsquery building, vector-search transaction, surfaced errors).
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../db/pool', () => ({
+  pool: { query: vi.fn(), connect: vi.fn() }, checkDatabase: vi.fn(), closePool: vi.fn(),
+}));
+
+import { pool } from '../db/pool';
+import {
+  buildOrTsQuery, findBlocksByKeyword, findRelevantImages, findSimilarBlocks, getImagesFromChapters,
+} from '../services/retrieval';
 
 import { reciprocalRankFusion, applyFloor } from '../services/fusion';
 import { buildStoryContext, type ContextBlock } from '../services/contextBuilder';
@@ -95,5 +105,83 @@ describe('rewriteQuery', () => {
     const plan = await rewriteQuery('q');
     expect(plan.intent).toBe('recall');
     expect(plan.standaloneQuery).toBe('q');
+  });
+});
+
+describe('buildOrTsQuery', () => {
+  it('ORs the words of every term, lowercased and deduplicated', () => {
+    expect(buildOrTsQuery(['Paul Greyrat', "Ruijerd's", 'PAUL'])).toBe("'paul' | 'greyrat' | 'ruijerd'");
+  });
+
+  it('strips tsquery syntax and quotes', () => {
+    expect(buildOrTsQuery(["a'); DROP & | ! ( ) :* <-> \\x"])).toBe("'drop'");
+  });
+
+  it('keeps digits and non-Latin words', () => {
+    expect(buildOrTsQuery(['Vol 2', 'Éris ルディ'])).toBe("'vol' | '2' | 'éris' | 'ルディ'");
+  });
+
+  it('is empty when there is nothing to search for', () => {
+    expect(buildOrTsQuery([])).toBe('');
+    expect(buildOrTsQuery(['', '?!', 's'])).toBe('');
+  });
+});
+
+describe('retrieval queries', () => {
+  const clientQuery = vi.fn();
+  const release = vi.fn();
+  const scope = { storyId: 's', priorVolumeIds: [], maxChapterOrder: 1, boundaryKey: 'k' };
+  const statements = () => clientQuery.mock.calls.map(([sql]) => String(sql).trim());
+
+  beforeEach(() => {
+    clientQuery.mockReset().mockResolvedValue({ rows: [] });
+    release.mockReset();
+    vi.mocked(pool.connect).mockReset().mockResolvedValue({ query: clientQuery, release } as never);
+    vi.mocked(pool.query).mockReset().mockResolvedValue({ rows: [] } as never);
+  });
+
+  it.each([
+    ['findSimilarBlocks', () => findSimilarBlocks([0.1], 's', 1)],
+    ['findRelevantImages', () => findRelevantImages([0.1], scope)],
+  ])('%s runs inside a transaction with the HNSW settings', async (_name, run) => {
+    await run();
+    const sql = statements();
+    expect(sql.slice(0, 3)).toEqual([
+      'BEGIN', "SET LOCAL hnsw.iterative_scan = 'relaxed_order'", 'SET LOCAL hnsw.ef_search = 100',
+    ]);
+    expect(sql).toHaveLength(5);
+    expect(sql[4]).toBe('COMMIT');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back, releases and rethrows when a vector query fails', async () => {
+    clientQuery.mockImplementation(async (sql: string) => {
+      if (sql.includes('<=>')) throw new Error('db down');
+      return { rows: [] };
+    });
+    await expect(findSimilarBlocks([0.1], 's', 1)).rejects.toThrow('db down');
+    expect(statements().at(-1)).toBe('ROLLBACK');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards the client and keeps the original error when ROLLBACK fails too', async () => {
+    clientQuery.mockImplementation(async (sql: string) => {
+      if (sql === 'ROLLBACK') throw new Error('rollback failed');
+      if (sql.includes('<=>')) throw new Error('db down');
+      return { rows: [] };
+    });
+    await expect(findSimilarBlocks([0.1], 's', 1)).rejects.toThrow('db down');
+    expect(release).toHaveBeenCalledWith(true);
+  });
+
+  it('keyword and chapter-image queries throw instead of returning []', async () => {
+    vi.mocked(pool.query).mockRejectedValue(new Error('db down') as never);
+    await expect(findBlocksByKeyword('Aria', 's', 1)).rejects.toThrow('db down');
+    await expect(getImagesFromChapters([1], 's', 1)).rejects.toThrow('db down');
+  });
+
+  it('keyword search does not query for an empty tsquery', async () => {
+    await expect(findBlocksByKeyword('?!', 's', 1)).resolves.toEqual([]);
+    expect(pool.query).not.toHaveBeenCalled();
   });
 });

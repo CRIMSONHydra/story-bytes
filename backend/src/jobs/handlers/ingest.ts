@@ -8,7 +8,7 @@ import { resolve } from 'path';
 import { rm, unlink } from 'fs/promises';
 
 import { runPythonJson } from '../../services/pythonRunner';
-import { getProjectRoot } from '../../services/paths';
+import { getDataDir, getProjectRoot } from '../../services/paths';
 import { logger } from '../../services/logger';
 import { QUEUE_INGEST, type IngestJobData } from '../types';
 import { recordJobEvent, setIngestStatus } from '../progress';
@@ -40,7 +40,11 @@ export const runIngestPipeline = async (jobId: string, data: IngestJobData): Pro
 
     const jsonStem = data.filename.replace(/\.[^.]+$/, '');
     const outputJson = resolve(data.workDir, `${jsonStem}.json`);
-    const loadArgs = ['ingestion/load_to_db.py', outputJson, '--tag-images'];
+    // The loader hashes the upload for story identity and copies images out of workDir into the store.
+    const loadArgs = [
+      'ingestion/load_to_db.py', outputJson, '--tag-images', '--mode', 'diff',
+      '--source-path', data.filePath, '--data-dir', getDataDir(),
+    ];
     if (data.seriesTitle) loadArgs.push('--series-title', data.seriesTitle);
 
     const load = await runPythonJson(projectRoot, loadArgs, {
@@ -49,7 +53,14 @@ export const runIngestPipeline = async (jobId: string, data: IngestJobData): Pro
     const storyId = typeof load.result?.story_id === 'string' ? load.result.story_id : null;
 
     await setIngestStatus(jobId, 'completed', { storyId: storyId ?? undefined });
-    await ev('completed', 'load', storyId ? 'Loaded; enrichment queued' : 'Loaded (no story_id returned)',
+    // The loader explains here when some blocks were saved without embeddings.
+    const warning = typeof load.result?.message === 'string' ? load.result.message : null;
+    if (load.result?.partial === true) {
+      const { embedded, text_blocks: textBlocks } = load.result;
+      await ev('partial', 'load', warning ?? 'Some text blocks have no embedding', { embedded, textBlocks });
+    }
+    await ev('completed', 'load',
+      warning ?? (storyId ? 'Loaded; enrichment queued' : 'Loaded (no story_id returned)'),
       storyId ? { storyId } : undefined);
     return storyId;
   } catch (error) {

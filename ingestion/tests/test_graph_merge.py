@@ -76,6 +76,38 @@ class TestEntityIndex:
         assert idx.resolve("Lord Aldric") == "Aldric"
 
 
+class TestSingleTokenFallback:
+    def test_shared_surname_is_a_new_entity(self):
+        idx = EntityIndex()
+        idx.add("Paul Greyrat")
+        assert idx.resolve("Zenith Greyrat") is None
+
+    def test_token_carried_by_two_entities_does_not_resolve(self):
+        idx = EntityIndex()
+        idx.add("Paul Greyrat")
+        idx.add("Rudeus Greyrat")
+        assert idx.resolve("Greyrat") is None
+        assert idx.resolve("Lord Greyrat") is None
+        assert idx.resolve("the boy", llm_known_entity="Greyrat") is None
+        assert idx.resolve("Rudeus") == "Rudeus Greyrat"
+
+    def test_full_name_extends_a_known_given_name(self):
+        idx = EntityIndex()
+        idx.add("Paul")
+        assert idx.resolve("Paul Greyrat") == "Paul"
+
+    def test_known_single_name_is_not_matched_by_surname(self):
+        idx = EntityIndex()
+        idx.add("Greyrat")
+        assert idx.resolve("Zenith Greyrat") is None
+
+    def test_exact_name_wins_over_shared_token(self):
+        idx = EntityIndex()
+        idx.add("Greyrat")
+        idx.add("Paul Greyrat")
+        assert idx.resolve("Greyrat") == "Greyrat"
+
+
 class TestChooseCanonical:
     def test_prefers_longer_more_specific(self):
         assert choose_canonical("Eris", "Eris Boreas Greyrat") == "Eris Boreas Greyrat"

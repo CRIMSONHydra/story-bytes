@@ -5,7 +5,9 @@
 
 import { GoogleGenAI, type GenerateContentResponseUsageMetadata } from '@google/genai';
 import { env } from '../config/env';
-import { MAIN_MODEL, LITE_MODEL, EMBEDDING_MODEL_ID, EMBEDDING_DIMENSIONS, thinkingConfigFor } from '../config/models';
+import {
+  EMBEDDING_MODEL_ID, EMBEDDING_DIMENSIONS, modelFor, thinkingConfigFor, type ModelTier,
+} from '../config/models';
 import { recordUsage } from './usage';
 import { tokenCounts } from './tokens';
 
@@ -42,20 +44,27 @@ const genAIModels = () => {
 export const getModel = () => {
   return {
     /**
-     * Generates text content using the main model (default thinking).
+     * Generates text content.
      * @param prompt - The text prompt to send to the model
+     * @param options.tier - 'main' (default thinking) or 'lite' (minimal thinking)
      * @returns Promise resolving to response object with text() method
      */
     generateContent: async (
       prompt: string,
-      options?: { temperature?: number; usageContext?: string; storyId?: string },
+      options: { tier: ModelTier; temperature?: number; usageContext?: string; storyId?: string },
     ) => {
+      const model = modelFor(options.tier);
+      const thinkingConfig = thinkingConfigFor(options.tier);
+      const config = {
+        ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
+      };
       const response = await genAIModels().generateContent({
-        model: MAIN_MODEL,
+        model,
         contents: prompt,
-        config: options?.temperature !== undefined ? { temperature: options.temperature } : undefined,
+        config: Object.keys(config).length > 0 ? config : undefined,
       });
-      track(options?.usageContext ?? 'generate', MAIN_MODEL, response.usageMetadata, options?.storyId);
+      track(options.usageContext ?? 'generate', model, response.usageMetadata, options.storyId);
       return {
         response: {
           text: () => response.text || ''
@@ -66,30 +75,30 @@ export const getModel = () => {
 };
 
 /**
- * Generates a JSON object from a prompt using a chosen Gemini model with true system-role
+ * Generates a JSON object from a prompt using the model of the given tier, with true system-role
  * separation and enforced JSON output. Returns the parsed object, or null if the model output
  * cannot be parsed as JSON (callers decide how to handle — e.g. the answer-guard fails closed).
  *
  * @param prompt - the user prompt
- * @param options.model - model id (default LITE_MODEL: cheap, fast, for guard/rewrite/judge)
+ * @param options.tier - 'lite' (cheap, fast, for guard/rewrite/judge) or 'main'
  * @param options.systemInstruction - system-role instruction (prompt-injection separation)
  */
 export const generateJson = async (
   prompt: string,
-  options?: { model?: string; systemInstruction?: string; usageContext?: string; storyId?: string },
+  options: { tier: ModelTier; systemInstruction?: string; usageContext?: string; storyId?: string },
 ): Promise<Record<string, unknown> | null> => {
-  const model = options?.model ?? LITE_MODEL;
-  const thinkingConfig = thinkingConfigFor(model);
+  const model = modelFor(options.tier);
+  const thinkingConfig = thinkingConfigFor(options.tier);
   const response = await genAIModels().generateContent({
     model,
     contents: prompt,
     config: {
       responseMimeType: 'application/json',
       ...(thinkingConfig ? { thinkingConfig } : {}),
-      ...(options?.systemInstruction ? { systemInstruction: options.systemInstruction } : {}),
+      ...(options.systemInstruction ? { systemInstruction: options.systemInstruction } : {}),
     },
   });
-  track(options?.usageContext ?? 'json', model, response.usageMetadata, options?.storyId);
+  track(options.usageContext ?? 'json', model, response.usageMetadata, options.storyId);
   return parseJsonResponse(response.text || '');
 };
 

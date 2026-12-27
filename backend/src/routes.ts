@@ -12,7 +12,7 @@ import { handleGetRecap } from './controllers/recap';
 import { handleGetStoryGraph, handleSearchEntities, handleGetEntity, handleGetThreads } from './controllers/graph';
 import { handleGetAssetImage, handleGetStoryImage } from './controllers/assets';
 import { handleGetProgress, handleUpdateProgress } from './controllers/progress';
-import { handleAdminGetStories, handleAdminDeleteStory, handleAdminIngest, handleGetSeries, handleGetTrace, handleBackfillStory } from './controllers/admin';
+import { handleAdminGetStories, handleAdminDeleteStory, handleAdminIngest, handleGetSeries, handleGetTrace, handleBackfillStory, handleAdminUpdateStory } from './controllers/admin';
 import { handleListUsers, handleGetUser, handleCreateUser, handleUpdateUser, handleDeleteUser } from './controllers/users';
 import { handleGetJob, handleListJobs, handleCancelJob } from './controllers/jobs';
 import { handleGetUsage } from './controllers/usage';
@@ -103,6 +103,7 @@ router.post('/admin/jobs/:jobId/cancel', adminAuth, handleCancelJob);
 
 // Admin — gated by ADMIN_TOKEN when configured (no-op in dev if unset)
 router.get('/admin/stories', adminAuth, handleAdminGetStories);
+router.patch('/admin/stories/:storyId', adminAuth, handleAdminUpdateStory);
 router.delete('/admin/stories/:storyId', adminAuth, handleAdminDeleteStory);
 router.post('/admin/ingest', adminAuth, ingestLimiter, upload.single('file'), handleAdminIngest);
 router.get('/admin/traces/:traceId', adminAuth, handleGetTrace);

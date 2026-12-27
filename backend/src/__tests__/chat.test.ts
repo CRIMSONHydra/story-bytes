@@ -16,7 +16,6 @@ vi.mock('../db/pool', () => ({
 
 vi.mock('../services/rag', () => ({
   answerQuery: vi.fn(),
-  summarizeStory: vi.fn(),
 }));
 
 vi.mock('../services/db', () => ({
@@ -73,6 +72,15 @@ describe('POST /api/chat', () => {
 
     expect(response.status).toBe(400);
     expect(response.body).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+  });
+
+  it.each([undefined, '', null])('rejects a missing storyId (%j) without calling the pipeline', async (storyId) => {
+    vi.mocked(answerQuery).mockClear();
+    const response = await request(createApp()).post('/api/chat').send({ query: 'Who?', storyId });
+
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ error: { code: 'VALIDATION_ERROR' } });
+    expect(answerQuery).not.toHaveBeenCalled();
   });
 
   it('invalid storyId returns 400', async () => {

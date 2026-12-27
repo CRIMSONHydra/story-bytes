@@ -2,7 +2,7 @@
 
 from itertools import pairwise
 
-from ingestion.load_to_db import split_into_chunks
+from ingestion.loader.chapters import split_into_chunks
 
 
 class TestSplitIntoChunks:

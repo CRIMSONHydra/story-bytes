@@ -10,6 +10,8 @@ from google.genai import errors
 
 from ingestion import gemini, models
 
+_REAL_CONNECT_USAGE = gemini._connect_usage
+
 
 def _client_intercepting(vectors: int, calls: list):
     """A real google-genai client whose transport is replaced, so the request body is observable."""
@@ -132,13 +134,14 @@ class TestGenerate:
         gemini.generate_text(_text_client(response), "m", "p", tier="main", story_id=None, context="c")
         assert usage == [("m", "c", 0, 0, None)]
 
-    def test_tier_not_model_id_decides_thinking(self, usage):
-        client = _text_client(_response("{}"), _response("{}"))
-        gemini.generate_json(client, models.MAIN_MODEL, "p", tier="lite", story_id=None, context="c")
+    def test_lite_tier_asks_for_minimal_thinking_only_of_models_that_accept_it(self, usage):
+        client = _text_client(_response("{}"), _response("{}"), _response("{}"))
+        gemini.generate_json(client, models.LITE_MODEL, "p", tier="lite", story_id=None, context="c")
         gemini.generate_json(client, models.LITE_MODEL, "p", tier="main", story_id=None, context="c")
-        lite, main = [c.kwargs["config"] for c in client.models.generate_content.call_args_list]
+        gemini.generate_json(client, models.MAIN_MODEL, "p", tier="lite", story_id=None, context="c")
+        lite, main, rejecting = [c.kwargs["config"] for c in client.models.generate_content.call_args_list]
         assert lite.thinking_config.thinking_level.value == "MINIMAL"
-        assert main.thinking_config is None
+        assert main.thinking_config is None and rejecting.thinking_config is None
         assert lite.response_mime_type == "application/json"
 
     def test_passes_system_instruction_and_schema(self, usage):
@@ -162,28 +165,36 @@ def _cursor(conn):
     return conn.cursor.return_value.__enter__.return_value
 
 
+class TestUsageConnection:
+    def test_is_autocommit_with_short_timeouts_on_port_5433(self, monkeypatch):
+        seen: dict = {}
+        monkeypatch.delenv("DB_PORT", raising=False)
+        monkeypatch.setattr(gemini.psycopg2, "connect", lambda **kw: seen.update(kw) or _fake_conn())
+        conn = _REAL_CONNECT_USAGE()
+        assert conn.autocommit is True
+        assert seen["port"] == "5433"
+        assert "lock_timeout" in seen["options"]
+
+
 class TestRecordUsage:
-    def test_record_usage_does_not_touch_caller_transaction(self, monkeypatch):
-        caller, usage_conn = _fake_conn(), _fake_conn()
-        monkeypatch.setattr(gemini.psycopg2, "connect", lambda **_: usage_conn)
+    def test_rows_go_to_the_usage_connection(self, monkeypatch):
+        usage_conn = _fake_conn()
+        monkeypatch.setattr(gemini, "_connect_usage", lambda: usage_conn)
         gemini.record_usage("m", "guard", 1, 2, "story")
         gemini.record_usage("m", "guard", 3, 4, None)
-        assert usage_conn.autocommit is True
         assert _cursor(usage_conn).execute.call_count == 2
         assert _cursor(usage_conn).execute.call_args_list[0].args[1] == ("guard", "m", 1, 2, "story")
-        caller.cursor.assert_not_called()
-        caller.commit.assert_not_called()
 
     def test_connection_is_cached(self, monkeypatch):
         connect = MagicMock(return_value=_fake_conn())
-        monkeypatch.setattr(gemini.psycopg2, "connect", connect)
+        monkeypatch.setattr(gemini, "_connect_usage", connect)
         gemini.record_usage("m", "c", 0, 0, None)
         gemini.record_usage("m", "c", 0, 0, None)
         assert connect.call_count == 1
 
     def test_connect_failure_is_swallowed_and_retried_next_time(self, monkeypatch):
         connect = MagicMock(side_effect=[psycopg2.OperationalError("down"), _fake_conn()])
-        monkeypatch.setattr(gemini.psycopg2, "connect", connect)
+        monkeypatch.setattr(gemini, "_connect_usage", connect)
         gemini.record_usage("m", "c", 0, 0, None)
         gemini.record_usage("m", "c", 0, 0, None)
         assert connect.call_count == 2
@@ -191,6 +202,6 @@ class TestRecordUsage:
     def test_uncommitted_story_is_recorded_without_attribution(self, monkeypatch):
         conn = _fake_conn()
         _cursor(conn).execute.side_effect = [psycopg2.errors.ForeignKeyViolation("fk"), None]
-        monkeypatch.setattr(gemini.psycopg2, "connect", lambda **_: conn)
+        monkeypatch.setattr(gemini, "_connect_usage", lambda: conn)
         gemini.record_usage("m", "c", 5, 6, "new-story")
         assert _cursor(conn).execute.call_args.args[1] == ("c", "m", 5, 6, None)

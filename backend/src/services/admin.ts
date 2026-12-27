@@ -1,4 +1,5 @@
 import { pool } from '../db/pool';
+import { SERIES_ORDER_SQL } from './spoilerScope';
 
 export interface AdminStory {
   story_id: string;
@@ -53,7 +54,7 @@ export const getDistinctSeries = async (): Promise<SeriesInfo[]> => {
     SELECT
       series_title,
       COUNT(*)::int AS story_count,
-      MIN(story_id::text) AS first_story_id
+      (ARRAY_AGG(story_id ORDER BY ${SERIES_ORDER_SQL}))[1] AS first_story_id
     FROM stories
     WHERE series_title IS NOT NULL
     GROUP BY series_title
@@ -64,8 +65,37 @@ export const getDistinctSeries = async (): Promise<SeriesInfo[]> => {
 
 export const getStoryIdsBySeriesTitle = async (seriesTitle: string): Promise<string[]> => {
   const result = await pool.query(
-    'SELECT story_id FROM stories WHERE series_title = $1',
+    `SELECT story_id FROM stories WHERE series_title = $1 ORDER BY ${SERIES_ORDER_SQL}`,
     [seriesTitle]
   );
   return result.rows.map((r: { story_id: string }) => r.story_id);
+};
+
+export interface StorySeriesPatch {
+  seriesTitle?: string | null;
+  volumeNumber?: number | null;
+}
+
+export interface StorySeries {
+  story_id: string;
+  title: string;
+  series_title: string | null;
+  volume_number: number | null;
+}
+
+/** Set a story's series and/or volume number; omitted fields are kept. Null when there is no story. */
+export const updateStorySeries = async (storyId: string, patch: StorySeriesPatch): Promise<StorySeries | null> => {
+  const result = await pool.query<StorySeries>(
+    `UPDATE stories SET
+       series_title = CASE WHEN $2::boolean THEN $3::text ELSE series_title END,
+       volume_number = CASE WHEN $4::boolean THEN $5::int ELSE volume_number END
+     WHERE story_id = $1
+     RETURNING story_id, title, series_title, volume_number`,
+    [
+      storyId,
+      patch.seriesTitle !== undefined, patch.seriesTitle ?? null,
+      patch.volumeNumber !== undefined, patch.volumeNumber ?? null,
+    ],
+  );
+  return result.rows[0] ?? null;
 };

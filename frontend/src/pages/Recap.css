@@ -102,6 +102,19 @@
   color: #d6d6d6;
 }
 
+.recap-prose > :first-child {
+  margin-top: 0;
+}
+
+.recap-prose > :last-child {
+  margin-bottom: 0;
+}
+
+/* Volume headings in a series recap */
+.recap-prose h2 {
+  font-size: 1rem;
+}
+
 /* Recent chapters */
 .recap-recent {
   list-style: none;

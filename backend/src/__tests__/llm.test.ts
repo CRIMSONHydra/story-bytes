@@ -2,6 +2,12 @@
  * Gemini wrapper tests: per-tier thinking config and token accounting. The SDK is mocked.
  */
 
+// Default model ids must not depend on the developer's shell or .env overrides.
+vi.hoisted(() => {
+  for (const name of ['GEMINI_MAIN_MODEL', 'GEMINI_LITE_MODEL']) delete process.env[name];
+});
+vi.mock('dotenv', () => ({ default: { config: () => ({ parsed: {} }) } }));
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { generateContent, recordUsage } = vi.hoisted(() => ({ generateContent: vi.fn(), recordUsage: vi.fn() }));
@@ -28,7 +34,7 @@ describe('llm wrapper', () => {
   });
 
   it('uses minimal thinking for lite-tier JSON calls', async () => {
-    await generateJson('p', { systemInstruction: 's' });
+    await generateJson('p', { tier: 'lite', systemInstruction: 's' });
     expect(generateContent.mock.calls[0][0]).toMatchObject({
       model: LITE_MODEL,
       config: {
@@ -39,18 +45,34 @@ describe('llm wrapper', () => {
     });
   });
 
+  it('leaves thinking at the default when the lite model override rejects MINIMAL', async () => {
+    vi.stubEnv('GEMINI_LITE_MODEL', 'gemini-3.8-flash');
+    vi.resetModules();
+    const models = await import('../config/models.js');
+    expect(models.thinkingConfigFor('lite')).toBeUndefined();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
   it('leaves thinking at the model default for main-tier calls', async () => {
-    await generateJson('p', { model: MAIN_MODEL });
-    await getModel().generateContent('p', { temperature: 0 });
-    await getModel().generateContent('p');
+    await generateJson('p', { tier: 'main' });
+    await getModel().generateContent('p', { tier: 'main', temperature: 0 });
     for (const [params] of generateContent.mock.calls) {
       expect(params.model).toBe(MAIN_MODEL);
       expect(params.config?.thinkingConfig).toBeUndefined();
     }
   });
 
+  it('follows the tier, not the model id, for lite text generation', async () => {
+    await getModel().generateContent('p', { tier: 'lite' });
+    expect(generateContent.mock.calls[0][0]).toMatchObject({
+      model: LITE_MODEL,
+      config: { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } },
+    });
+  });
+
   it('bills thinking tokens as output', async () => {
-    await getModel().generateContent('p', { usageContext: 'chat:recall' });
+    await getModel().generateContent('p', { tier: 'main', usageContext: 'chat:recall' });
     expect(recordUsage).toHaveBeenCalledWith(
       expect.objectContaining({ context: 'chat:recall', inputTokens: 10, outputTokens: 12 }),
     );
@@ -58,7 +80,7 @@ describe('llm wrapper', () => {
 
   it('records zeros when the response has no usage metadata', async () => {
     generateContent.mockResolvedValueOnce({ text: 'x' });
-    await getModel().generateContent('p');
+    await getModel().generateContent('p', { tier: 'main' });
     expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ inputTokens: 0, outputTokens: 0 }));
   });
 

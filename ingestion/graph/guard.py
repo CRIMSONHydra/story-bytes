@@ -13,8 +13,7 @@ from typing import Optional
 
 from google import genai
 
-# GUARD_MODEL is centralized in ingestion/models.py (single source; GEMINI_LITE_MODEL override +
-# demo-stage default live there). Dual import supports the package run mode (pytest / `python -m`)
+# GUARD_MODEL comes from ingestion/models.py (GEMINI_LITE_MODEL overrides it). Dual import supports the package run mode (pytest / `python -m`)
 # and the standalone CLI mode (importer puts `ingestion/` on sys.path before importing this module).
 try:
     from ..gemini import generate_json  # ingestion.graph.guard
