@@ -64,6 +64,10 @@ describe('isSafeRelPath', () => {
 });
 
 describe('resolveStoryAsset', () => {
+  it('finds the store directory for an uppercase story id', async () => {
+    expect(await resolveStoryAsset(STORY.toUpperCase(), 'assets/a.png')).not.toBeNull();
+  });
+
   it('serves a file from the story store without consulting the database', async () => {
     const found = await resolveStoryAsset(STORY, 'assets/a.png');
     expect(found).toMatchObject({ mime: 'image/png' });

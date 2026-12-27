@@ -143,6 +143,12 @@ def _linking_variants(name: str) -> Set[str]:
     return {words[0], words[-1]} if words else set()
 
 
+def is_full_name(alias: str, names: Iterable[str]) -> bool:
+    """Whether writing `alias` says which person of `names` is meant: several words, or an identity
+    that has no fuller name than a single word."""
+    return len(linking_name(alias).split()) > 1 or all(len(linking_name(n).split()) == 1 for n in names)
+
+
 def match_identity(name: str, identities: Mapping[str, Iterable[str]]) -> Tuple[Optional[str], bool]:
     """Which already-known identity `name` refers to, as (key, matched on the full name).
 

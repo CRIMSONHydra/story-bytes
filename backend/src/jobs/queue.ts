@@ -10,7 +10,7 @@
 import { randomUUID } from 'crypto';
 import { rm } from 'fs/promises';
 import { PgBoss } from 'pg-boss';
-import type { Job } from 'pg-boss';
+import type { Job, JobWithMetadata } from 'pg-boss';
 
 import { env } from '../config/env';
 import { logger } from '../services/logger';
@@ -139,8 +139,8 @@ const startWorkers = async (boss: PgBoss): Promise<void> => {
       runTracked(job.data.submissionId, job.signal, (signal) => runTheoryPipeline(job.data, signal))));
   await boss.work<BackfillJobData>(QUEUE_BACKFILL, SERIAL, async ([job]) =>
     tracked(job, (signal) => runBackfillPipeline(job.id, job.data, signal)));
-  await boss.work<EmbedChapterJobData>(QUEUE_EMBED_CHAPTER, SERIAL, async ([job]) =>
-    tracked(job, (signal) => runEmbedChapter(job.id, job.data, signal)));
+  await boss.work(QUEUE_EMBED_CHAPTER, { ...SERIAL, includeMetadata: true }, async ([job]: JobWithMetadata<EmbedChapterJobData>[]) =>
+    tracked(job, (signal) => runEmbedChapter(job.id, job.data, signal, job.retryCount < job.retryLimit)));
 
   logger.info('Job queue started (ingest + ingest-continue + enrich + theory + backfill + embed-chapter workers registered)');
 };
