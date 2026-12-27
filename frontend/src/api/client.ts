@@ -121,9 +121,12 @@ export const apiRequest = async <T>(path: string, options: RequestOptions = {}):
     return await send<T>(path, options, userId);
   } catch (error) {
     if (!userId || !isUnknownProfile(error)) throw error;
-    // Stale after an account switch. The request was rejected before it did anything, so it is safe
-    // to repeat, once, as the server's default profile.
-    if (getCurrentUserId() === userId) clearCurrentUser();
+    // Another tab may have chosen a different profile meanwhile: this request was not meant for it.
+    if (getCurrentUserId() !== userId) throw error;
+    // Stale after an account switch.
+    clearCurrentUser();
+    // Only a read is repeated as the default profile: a write would land on a profile nobody chose.
+    if ((options.method ?? 'GET') !== 'GET') throw error;
     return send<T>(path, options, null);
   }
 };
