@@ -50,7 +50,7 @@ export const getEntityCanon = async (entityIds: string[], scope: GraphScope): Pr
      JOIN kg_entities e ON e.entity_id = f.entity_id
      JOIN stories v ON v.story_id = e.story_id
      WHERE f.entity_id = ANY($4::uuid[]) AND ${seen('e.story_id', 'f.chapter_order')}
-     ORDER BY (e.story_id = $1), v.volume_number, f.chapter_order`,
+     ORDER BY (e.story_id = $1), v.volume_number, f.chapter_order, e.entity_id, f.fact_id`,
     [...scopeParams(scope), entityIds],
   );
   return canonOf(rows.map((r) => ({ factType: r.fact_type, value: r.value })));

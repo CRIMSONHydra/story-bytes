@@ -13,7 +13,7 @@ from collections import defaultdict
 from itertools import groupby
 from typing import Dict, List, NamedTuple, Optional, Set
 
-from .merge import match_identity
+from .merge import is_full_name, match_identity
 
 EXACT_CONFIDENCE = 1.0
 TOKEN_CONFIDENCE = 0.8
@@ -116,7 +116,10 @@ def _claim(entity: _Entity, identities: Dict[str, Set[str]]) -> Optional[_Claim]
             return None
         # An alias counts only as a full name: "Miss Greyrat" names a family, not which person.
         matches = [match_identity(alias, identities) for alias in entity.opening_aliases]
-        roots = {key for key, full_name in matches if key is not None and full_name}
+        roots = {
+            key for alias, (key, full_name) in zip(entity.opening_aliases, matches)
+            if key is not None and full_name and is_full_name(alias, identities[key])
+        }
         if len(roots) != 1:
             return None
         root, exact = roots.pop(), False
