@@ -6,15 +6,18 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
 
+import { env } from '../config/env';
 import { isAdmin } from '../middleware/adminAuth';
-import { asyncHandler, conflict, fromZod, notFound } from '../middleware/errors';
+import { asyncHandler, conflict, forbidden, fromZod, notFound } from '../middleware/errors';
+import { assertStoryAccess } from '../middleware/storyAccess';
 import { abortRun } from '../jobs/cancellation';
-import { getIngestJob, listIngestJobs, getJobEvents, setIngestStatus } from '../jobs/progress';
+import { getIngestJob, listIngestJobs, listAllJobSummaries, getJobEvents, setIngestStatus } from '../jobs/progress';
 import { cancelQueuedJob } from '../jobs/queue';
 import { confirmUpload } from '../services/ingestConfirm';
 import { logger } from '../services/logger';
 import { discardPending } from '../services/pendingUploads';
-import { redactStderr } from '../services/pythonRunner';
+import { publicMessage } from '../services/pythonRunner';
+import type { IngestJob } from '../jobs/types';
 
 /** Largest value of the Postgres int column. */
 const MAX_VOLUME_NUMBER = 2_147_483_647;
@@ -34,8 +37,20 @@ export const handleConfirmJob = asyncHandler(async (req: Request, res: Response)
   const body = confirmSchema.safeParse(req.body);
   if (!body.success) throw fromZod(body.error);
   const jobId = req.params.jobId as string;
+  if (body.data.as === 'chapter') await assertStoryAccess(body.data.storyId);
   await confirmUpload(jobId, body.data);
   res.status(202).json({ jobId, status: 'queued' });
+});
+
+/** Script stderr and error messages can name server paths and configuration. */
+const withoutServerDetails = (job: IngestJob): IngestJob => ({ ...job, error: job.error && publicMessage(job.error) });
+
+/** Event payloads are what the scripts reported, so their strings are cleaned too. */
+const publicEvent = <T extends { message?: string | null; payload?: unknown }>(event: T): T => ({
+  ...event,
+  message: event.message && publicMessage(event.message),
+  payload: event.payload && JSON.parse(JSON.stringify(event.payload),
+    (_key, value: unknown) => (typeof value === 'string' ? publicMessage(value) : value)) as unknown,
 });
 
 export const handleGetJob = asyncHandler(async (req: Request, res: Response) => {
@@ -47,20 +62,32 @@ export const handleGetJob = asyncHandler(async (req: Request, res: Response) => 
     res.json({ job, events });
     return;
   }
-  // Script stderr can name server paths and configuration, and the suggestion says what is being
-  // read: admins only.
+  // Server details are for admins. The suggestion says what is being read: in local mode that is for
+  // admins too; with accounts only the job's owner gets this far, and needs it to confirm.
+  const suggestion = env.authMode === 'accounts' ? job.suggestion : null;
   res.json({
-    job: { ...job, error: job.error && redactStderr(job.error), suggestion: null },
-    events: events.map((e) => ({ ...e, message: e.message && redactStderr(e.message) })),
+    job: { ...withoutServerDetails(job), suggestion },
+    events: events.map(publicEvent),
   });
 });
 
-export const handleListJobs = asyncHandler(async (_req: Request, res: Response) => {
-  res.json({ jobs: await listIngestJobs() });
+const listSchema = z.object({ scope: z.enum(['all']).optional() });
+
+/** The caller's jobs; with `?scope=all` (accounts mode, admin) every account's, without content. */
+export const handleListJobs = asyncHandler(async (req: Request, res: Response) => {
+  const query = listSchema.safeParse(req.query);
+  if (!query.success) throw fromZod(query.error, 'Invalid query');
+  if (env.authMode === 'accounts' && query.data.scope === 'all') {
+    if (!isAdmin(req)) throw forbidden('Administrator account required');
+    res.json({ jobs: await listAllJobSummaries() });
+    return;
+  }
+  const jobs = await listIngestJobs();
+  res.json({ jobs: isAdmin(req) ? jobs : jobs.map(withoutServerDetails) });
 });
 
 export const handleCancelJob = asyncHandler(async (req: Request, res: Response) => {
-  const jobId = req.params.jobId as string;
+  const jobId = req.params.cancelJobId as string;
   const job = await getIngestJob(jobId);
   if (!job) throw notFound('Job not found');
 

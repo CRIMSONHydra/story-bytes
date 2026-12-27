@@ -11,7 +11,7 @@ not part of it. Links are derived data, recomputed for the whole series each tim
 
 from collections import defaultdict
 from itertools import groupby
-from typing import Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set
 
 from .merge import is_full_name, match_identity
 
@@ -44,13 +44,18 @@ def _series_story_ids(cursor, story_id: str) -> List[str]:
     return [row[0] for row in cursor.fetchall()]
 
 
-def _lock_series(cursor, titles: List[str]) -> None:
-    """Hold each series until the transaction ends; the backend takes the same lock when a series or
-    volume number changes (services/seriesLinks.ts). Ordered, so two callers cannot deadlock."""
+def _lock_series(cursor, story_id: str, titles: List[str]) -> None:
+    """Hold series of the story's account until the transaction ends; the backend takes the same locks
+    when a series or volume number changes (services/seriesLinks.ts). Ordered, so two callers cannot
+    deadlock: the account's own series lock comes first, because a relink following a moved story asks for
+    a second title while holding the first."""
+    cursor.execute("SELECT pg_advisory_xact_lock(hashtext('series:' || account_id::text)::bigint) "
+                   "FROM stories WHERE story_id = %s", (story_id,))
     cursor.execute(
         """SELECT pg_advisory_xact_lock(key)
-           FROM (SELECT DISTINCT hashtext(t)::bigint AS key FROM unnest(%s::text[]) AS t ORDER BY key) AS keys""",
-        (titles,),
+           FROM (SELECT DISTINCT hashtext(s.account_id::text || ':' || t)::bigint AS key
+                 FROM stories s, unnest(%s::text[]) AS t WHERE s.story_id = %s ORDER BY key) AS keys""",
+        (titles, story_id),
     )
 
 
@@ -63,7 +68,7 @@ def _lock_series_of(cursor, story_id: str) -> None:
         title = row[0] if row else None
         if title is None or title == locked:
             return
-        _lock_series(cursor, [title])
+        _lock_series(cursor, story_id, [title])
         locked = title
 
 
@@ -79,7 +84,7 @@ def _clear_links(cursor, story_ids: List[str]) -> None:
 def clear_series_links(cursor, story_id: str, series_titles: List[Optional[str]]) -> None:
     """Drop the links of a story and of the series it left and joined, until the next relink: after a
     change of reading order, what justified a link may be a later reveal."""
-    _lock_series(cursor, [title for title in series_titles if title is not None])
+    _lock_series(cursor, story_id, [title for title in series_titles if title is not None])
     cursor.execute(
         """SELECT story_id::text FROM stories
            WHERE story_id = %s

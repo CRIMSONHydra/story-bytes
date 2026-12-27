@@ -1,36 +1,33 @@
 #!/usr/bin/env bash
+# Container entrypoint. Runs as root only to prepare the mounted folders and to start supervisor
+# (nginx needs port 80); migrations and the backend run as the unprivileged `app` user.
 set -euo pipefail
 
-mkdir -p /app/dataset /app/processed
-
-# Start supervisor (manages backend + nginx)
-/usr/bin/supervisord -c /etc/supervisor/conf.d/supervisor.conf &
-SUPERVISOR_PID=$!
-
-# Wait for supervisor socket
-until [ -S /var/run/supervisor.sock ]; do sleep 0.5; done
-
-echo "Waiting for backend to be ready..."
-TRIES=0
-MAX_TRIES=30
-while [ $TRIES -lt $MAX_TRIES ]; do
-    if wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
-        echo "Backend is ready."
-        break
-    fi
-    TRIES=$((TRIES + 1))
-    sleep 1
-done
-
-if [ $TRIES -eq $MAX_TRIES ]; then
-    echo "ERROR: Backend failed to start after ${MAX_TRIES}s. Check DB_HOST and DB_PASSWORD."
-    echo "Logs from backend:"
-    supervisorctl tail backend stderr || true
+APP_UID="${APP_UID:-1000}"
+APP_GID="${APP_GID:-1000}"
+if [[ "$APP_UID" == "0" || "$APP_GID" == "0" ]]; then
+    echo "ERROR: APP_UID and APP_GID must not be 0." >&2
     exit 1
 fi
+# Match the host user who owns the bind mounts.
+if [[ "$(id -g app)" != "$APP_GID" ]]; then groupmod --non-unique --gid "$APP_GID" app; fi
+if [[ "$(id -u app)" != "$APP_UID" ]]; then usermod --non-unique --uid "$APP_UID" app; fi
 
-# Start nginx via supervisor
-supervisorctl start nginx
-echo "Nginx started on port 80."
+as_app() { setpriv --reuid=app --regid=app --init-groups env HOME=/home/app USER=app "$@"; }
 
-wait $SUPERVISOR_PID
+for dir in /app/dataset /app/processed /app/data; do
+    mkdir -p "$dir"
+    # Root-owned entries are folders Docker created, or files written by older images that ran as
+    # root. Files owned by any other user are left alone.
+    find "$dir" -xdev \( -user root -o -group root \) -exec chown --no-dereference app:app {} + \
+        || echo "WARNING: could not change ownership under $dir" >&2
+    if ! as_app test -w "$dir"; then
+        echo "WARNING: $dir is not writable by uid $APP_UID; set APP_UID/APP_GID to its owner." >&2
+    fi
+done
+
+cd /app
+echo "Applying database migrations..."
+as_app node backend/dist/scripts/migrate.js
+
+exec /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisor.conf

@@ -1,4 +1,5 @@
 import { pool } from '../db/pool';
+import { ownedBy } from './libraryScope';
 import { clearSeriesLinks, lockSeries } from './seriesLinks';
 import { assertStoriesIdle } from './storyBusy';
 import { SERIES_ORDER_SQL } from './spoilerScope';
@@ -18,6 +19,7 @@ export interface AdminStory {
 }
 
 export const getAdminStories = async (): Promise<AdminStory[]> => {
+  const own = ownedBy('s.account_id', 1);
   const result = await pool.query(`
     SELECT
       s.story_id, s.title, s.authors, s.content_type, s.series_title, s.created_at,
@@ -31,8 +33,9 @@ export const getAdminStories = async (): Promise<AdminStory[]> => {
        WHERE c.story_id = s.story_id)::int AS embedding_count,
       (SELECT COUNT(*) FROM assets WHERE story_id = s.story_id)::int AS asset_count
     FROM stories s
+    WHERE TRUE${own.sql}
     ORDER BY s.created_at DESC
-  `);
+  `, own.params);
   return result.rows;
 };
 
@@ -53,23 +56,25 @@ export interface SeriesInfo {
 }
 
 export const getDistinctSeries = async (): Promise<SeriesInfo[]> => {
+  const own = ownedBy('account_id', 1);
   const result = await pool.query(`
     SELECT
       series_title,
       COUNT(*)::int AS story_count,
       (ARRAY_AGG(story_id ORDER BY ${SERIES_ORDER_SQL}))[1] AS first_story_id
     FROM stories
-    WHERE series_title IS NOT NULL
+    WHERE series_title IS NOT NULL${own.sql}
     GROUP BY series_title
     ORDER BY series_title ASC
-  `);
+  `, own.params);
   return result.rows;
 };
 
 export const getStoryIdsBySeriesTitle = async (seriesTitle: string): Promise<string[]> => {
+  const own = ownedBy('account_id', 2);
   const result = await pool.query(
-    `SELECT story_id FROM stories WHERE series_title = $1 ORDER BY ${SERIES_ORDER_SQL}`,
-    [seriesTitle]
+    `SELECT story_id FROM stories WHERE series_title = $1${own.sql} ORDER BY ${SERIES_ORDER_SQL}`,
+    [seriesTitle, ...own.params]
   );
   return result.rows.map((r: { story_id: string }) => r.story_id);
 };
@@ -115,9 +120,10 @@ export const updateStorySeries = async (
     }
     // Every story whose "what came before" this changes must be idle, and no relink may be running.
     const titles = [before.series_title, after.series_title].filter((t): t is string => t !== null);
-    await lockSeries(client, titles);
+    await lockSeries(client, storyId, titles);
+    const own = ownedBy('account_id', 2);
     const members = await client.query<{ story_id: string }>(
-      'SELECT story_id FROM stories WHERE series_title = ANY($1::text[])', [titles],
+      `SELECT story_id FROM stories WHERE series_title = ANY($1::text[])${own.sql}`, [titles, ...own.params],
     );
     await assertStoriesIdle(client, [storyId, ...members.rows.map((r) => r.story_id)]);
     const left = await clearSeriesLinks(client, storyId);

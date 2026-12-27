@@ -30,6 +30,11 @@ const envSchema = z.object({
   GOOGLE_CX: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
   ADMIN_TOKEN: z.string().optional(),
+  // `accounts` adds login and private per-account libraries; `local` is the no-login single user.
+  AUTH_MODE: z.enum(['local', 'accounts']).default('local'),
+  SIGNUP_ENABLED: z.enum(['true', 'false', '']).optional(),
+  // Unset: Secure in production. `false` for plain HTTP on a LAN.
+  COOKIE_SECURE: z.enum(['true', 'false', '']).optional(),
   DATA_DIR: z.string().optional(),
   DB_USER: z.string().optional(),
   DB_PASSWORD: z.string().optional(),
@@ -98,7 +103,7 @@ export const env = {
   ...data,
   nodeEnv: data.NODE_ENV,
   port: data.PORT,
-  /** Loopback unless told otherwise: the API has no user authentication. */
+  /** Loopback unless told otherwise: in local mode the API has no user authentication. */
   host: data.HOST || '127.0.0.1',
   corsOrigins,
   allowedHosts,
@@ -108,6 +113,9 @@ export const env = {
   googleCx: data.GOOGLE_CX,
   geminiApiKey: data.GEMINI_API_KEY,
   adminToken: data.ADMIN_TOKEN,
+  authMode: data.AUTH_MODE,
+  signupEnabled: data.SIGNUP_ENABLED === 'true',
+  cookieSecure: data.COOKIE_SECURE ? data.COOKIE_SECURE === 'true' : data.NODE_ENV === 'production',
   dataDir: data.DATA_DIR,
   awsBucket: data.AWS_BUCKET,
   awsRegion: data.AWS_REGION,
@@ -115,6 +123,11 @@ export const env = {
 };
 
 export type Env = typeof env;
+
+/** The server speaks HTTP, so TLS shows only as an https origin or a proxy in front of nginx. */
+const suggestsHttps = (): boolean =>
+  env.corsOrigins.some((origin) => origin.startsWith('https://'))
+  || (typeof env.trustProxy === 'number' ? env.trustProxy >= 2 : env.trustProxy !== false);
 
 /**
  * Boot-time environment audit (M1). Fails fast on an unresolvable database URL (the one thing the API
@@ -130,7 +143,11 @@ export const validateAtBoot = (): void => {
   if (!env.geminiApiKey) {
     logger.warn('GEMINI_API_KEY not set — chat, summaries, embeddings and graph extraction will fail');
   }
-  if (!env.adminToken) {
+  if (env.authMode === 'accounts' && env.cookieSecure && !suggestsHttps()) {
+    logger.warn('Session cookies are Secure but nothing here suggests HTTPS: over plain HTTP browsers drop '
+      + 'them (except on localhost) and nobody can stay signed in. Serve HTTPS or set COOKIE_SECURE=false');
+  }
+  if (env.authMode === 'local' && !env.adminToken) {
     logger.warn('ADMIN_TOKEN not set — /api/admin/* routes are UNAUTHENTICATED (fine for local dev only)');
   }
 };

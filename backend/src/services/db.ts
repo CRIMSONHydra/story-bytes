@@ -4,10 +4,12 @@
  */
 
 import { pool } from '../db/pool';
+import { ownedBy } from './libraryScope';
 import { listSeriesVolumes } from './spoilerScope';
 
 export const getAllStories = async () => {
-  const result = await pool.query('SELECT * FROM stories ORDER BY created_at DESC');
+  const own = ownedBy('account_id', 1);
+  const result = await pool.query(`SELECT * FROM stories WHERE TRUE${own.sql} ORDER BY created_at DESC`, own.params);
   return result.rows;
 };
 
@@ -132,7 +134,12 @@ export const saveRagTrace = async (t: RagTrace): Promise<void> => {
 };
 
 export const getRagTrace = async (traceId: string) => {
-  const result = await pool.query('SELECT * FROM rag_traces WHERE trace_id = $1', [traceId]);
+  // Traces carry questions and answers, so they are as private as the story.
+  const own = ownedBy('account_id', 2);
+  const inLibrary = own.sql && ` AND story_id IN (SELECT story_id FROM stories WHERE TRUE${own.sql})`;
+  const result = await pool.query(
+    `SELECT * FROM rag_traces WHERE trace_id = $1${inLibrary}`, [traceId, ...own.params],
+  );
   return result.rows[0] ?? null;
 };
 

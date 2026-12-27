@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS annotations (
     story_id        UUID NOT NULL REFERENCES stories(story_id) ON DELETE CASCADE,
     chapter_id      UUID REFERENCES chapters(chapter_id) ON DELETE CASCADE,
     block_id        UUID REFERENCES chapter_blocks(block_id) ON DELETE SET NULL,
-    user_id         UUID REFERENCES users(user_id) ON DELETE SET NULL,
+    user_id         UUID CONSTRAINT fk_annotations_user REFERENCES users(user_id) ON DELETE SET NULL,
     tag             TEXT,
     note            TEXT,
     start_char      INT,
@@ -277,7 +277,7 @@ CREATE INDEX IF NOT EXISTS idx_blocks_text_fts
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS reading_progress (
-    user_id             UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    user_id             UUID NOT NULL CONSTRAINT fk_reading_progress_user REFERENCES users(user_id) ON DELETE CASCADE,
     story_id            UUID NOT NULL REFERENCES stories(story_id) ON DELETE CASCADE,
     last_chapter_order  INT NOT NULL DEFAULT 0,
     updated_at          TIMESTAMPTZ DEFAULT NOW(),
@@ -674,3 +674,12 @@ BEGIN
     END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS idx_llm_usage_account ON llm_usage (account_id);
+
+-- Portrait generations started per account per day (accounts mode; local mode keeps the one global
+-- count in image_generation_days).
+CREATE TABLE IF NOT EXISTS image_generation_account_days (
+    account_id UUID NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+    day        DATE NOT NULL,
+    used       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, day)
+);

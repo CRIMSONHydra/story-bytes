@@ -92,12 +92,16 @@ export interface SeriesVolume {
   volumeNumber: number | null;
 }
 
-/** Every volume of the story's series in reading order; [] for a story outside any series. */
+/**
+ * Every volume of the story's series in reading order; [] for a story outside any series. A series
+ * is the owner's alone: another account's volumes of the same name are not part of it.
+ */
 export const listSeriesVolumes = async (storyId: string): Promise<SeriesVolume[]> => {
   const result = await pool.query<{ story_id: string; title: string; volume_number: number | null }>(
     `SELECT story_id, title, volume_number
      FROM stories
      WHERE series_title = (SELECT series_title FROM stories WHERE story_id = $1)
+       AND account_id = (SELECT account_id FROM stories WHERE story_id = $1)
      ORDER BY ${SERIES_ORDER_SQL}`,
     [storyId],
   );

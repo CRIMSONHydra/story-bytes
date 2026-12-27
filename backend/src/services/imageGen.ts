@@ -2,7 +2,8 @@
  * Entity image orchestration (M17). Spoiler-gates the entity (existence at the boundary), builds the
  * canon-only prompt, and runs a cache → cap → generate state machine:
  *   - cache: one image per (entity_id, canon_hash); an unchanged canon reuses it (unless `force`)
- *   - cap:   IMAGE_GEN_DAILY_CAP generations started/day, forced ones included (cost guard)
+ *   - cap:   IMAGE_GEN_DAILY_CAP generations started/day, forced ones included (cost guard); per
+ *            account in accounts mode
  *   - gate:  IMAGE_GEN_ENABLED must be on
  * Images are written under DATA_DIR (private; served by id) and the exact prompt is stored for audit.
  * A ready row whose file is gone is marked 'missing' and rendered again on the next request.
@@ -11,7 +12,9 @@
 import { randomUUID } from 'crypto';
 import { readFile } from 'fs/promises';
 
+import { env } from '../config/env';
 import { pool } from '../db/pool';
+import { currentAccountId } from './requestContext';
 import { fileExists, generatedFilePath, removeGeneratedFile, writeGeneratedFile } from './generatedStore';
 import { imageMimeForPath } from './imageMime';
 import { getEntityCanon } from './canon';
@@ -55,11 +58,14 @@ const findRender = async (memberIds: string[], canonHash: string): Promise<strin
 /** Take one of today's generations, in a single statement so concurrent requests cannot overshoot. */
 const reserveGeneration = async (): Promise<boolean> => {
   if (IMAGE_GEN_DAILY_CAP < 1) return false;
+  const [table, key, value, params] = env.authMode === 'accounts'
+    ? ['image_generation_account_days', 'account_id, day', '$2, CURRENT_DATE', [currentAccountId()]]
+    : ['image_generation_days', 'day', 'CURRENT_DATE', []];
   const { rows } = await pool.query(
-    `INSERT INTO image_generation_days AS d (day, used) VALUES (CURRENT_DATE, 1)
-     ON CONFLICT (day) DO UPDATE SET used = d.used + 1 WHERE d.used < $1
+    `INSERT INTO ${table} AS d (${key}, used) VALUES (${value}, 1)
+     ON CONFLICT (${key}) DO UPDATE SET used = d.used + 1 WHERE d.used < $1
      RETURNING used`,
-    [IMAGE_GEN_DAILY_CAP],
+    [IMAGE_GEN_DAILY_CAP, ...params],
   );
   return rows.length > 0;
 };

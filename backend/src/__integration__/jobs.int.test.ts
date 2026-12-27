@@ -260,7 +260,7 @@ describe.skipIf(!hasDb)('jobs (real Postgres)', () => {
       const relink = await pool.connect();
       try {
         await relink.query('BEGIN');
-        await relink.query(`SELECT pg_advisory_xact_lock(hashtext('Saga')::bigint)`);
+        await relink.query(`SELECT pg_advisory_xact_lock(hashtext('00000000-0000-0000-0000-0000000000a1:Saga')::bigint)`);
         let done = false;
         const patch = changes().volume().then((res) => { done = true; return res; });
         await vi.waitFor(async () => {

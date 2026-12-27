@@ -11,7 +11,9 @@ import { resolve } from 'path';
 
 import { unlink } from 'fs/promises';
 
+import { isAdmin } from '../middleware/adminAuth';
 import { asyncHandler, fromZod, invalidId, notFound } from '../middleware/errors';
+import { publicMessage } from '../services/pythonRunner';
 import { getProjectRoot } from '../services/paths';
 import { enqueueTheory } from '../jobs/queue';
 import { createSubmission, getSubmission, listSubmissions, failSubmission } from '../services/theories';
@@ -43,6 +45,10 @@ export const handleSubmitTheory = asyncHandler(async (req: Request, res: Respons
   await writeFile(filePath, parsed.data.text, 'utf-8');
 
   const submissionId = await createSubmission(storyId, userId, parsed.data.sourceUrl);
+  if (!submissionId) {
+    await unlink(filePath).catch(() => { /* best effort */ });
+    throw notFound('Story not found');
+  }
   try {
     await enqueueTheory({ submissionId, storyId, filePath, sourceUrl: parsed.data.sourceUrl, userId });
   } catch (err) {
@@ -54,12 +60,17 @@ export const handleSubmitTheory = asyncHandler(async (req: Request, res: Respons
   res.status(202).json({ submissionId, status: 'queued' });
 });
 
+/** Script errors can name server paths. */
+const withPublicError = <T extends { error: string | null }>(submission: T): T =>
+  ({ ...submission, error: submission.error && publicMessage(submission.error) });
+
 export const handleGetSubmission = asyncHandler(async (req: Request, res: Response) => {
   const submission = await getSubmission(parseId(req.params.submissionId));
   if (!submission) throw notFound('Submission not found');
-  res.json(submission);
+  res.json(isAdmin(req) ? submission : withPublicError(submission));
 });
 
 export const handleListSubmissions = asyncHandler(async (req: Request, res: Response) => {
-  res.json({ submissions: await listSubmissions(parseId(req.params.storyId)) });
+  const submissions = await listSubmissions(parseId(req.params.storyId));
+  res.json({ submissions: isAdmin(req) ? submissions : submissions.map(withPublicError) });
 });

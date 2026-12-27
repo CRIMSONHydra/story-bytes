@@ -36,8 +36,6 @@ jobs:
       # Unit tests mock all Gemini/network/DB calls; these values just satisfy config validation and
       # keep the environment realistic. No real external calls are made in the test job.
       GEMINI_API_KEY: ci-dummy-key
-      GOOGLE_SEARCH_API_KEY: ci-dummy
-      GOOGLE_CX: ci-dummy
       DB_HOST: localhost
       DB_PORT: "5432"
       DB_NAME: postgres
@@ -46,15 +44,15 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
@@ -68,26 +66,32 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Verify database migrations apply
-        working-directory: backend
-        run: pnpm migrate:up
+      # Migrations on an empty database, on a schema.sql database and twice over must all leave the
+      # same schema. pg_dump runs in the service container: it must not be older than the server.
+      - name: Migrations are replayable and match schema.sql
+        run: scripts/check_schema_drift.sh "$DATABASE_URL"
+        env:
+          PG_DUMP: docker exec ${{ job.services.postgres.id }} pg_dump
 
       - name: Unit tests (backend + frontend)
         run: pnpm test
 
       # Before the integration tests: they run the extractors and the loader.
       - name: Setup Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.14.0"
 
       - name: Install Python dependencies (locked)
         run: uv sync --locked --project ingestion
+
+      - name: Python lint
+        run: uvx ruff@0.17.8 check ingestion eval db
 
       # Real-Postgres suite: creates and drops its own database on the service above.
       - name: Integration tests (backend)
@@ -97,40 +101,73 @@ jobs:
 
       - name: Python tests
         run: uv run --project ingestion python -m pytest ingestion/tests/ -v
+        env:
+          # The loader tests create and drop their own database on the service above.
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
-  smoke:
-    # Proof the built image boots migrated, talks to the DB, and enforces the M1 spine.
+  image:
+    # Build the image once, prove it boots migrated, and (on master) push that very image.
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Write .env for docker-compose
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: story-bytes:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Write .env for docker compose
         run: |
           cat > .env <<'EOF'
           DB_PASSWORD=postgres
           DB_NAME=postgres
-          DB_USER=postgres
           GEMINI_API_KEY=ci-dummy-key
-          GOOGLE_SEARCH_API_KEY=ci-dummy
-          GOOGLE_CX=ci-dummy
           ADMIN_TOKEN=smoke-secret
+          APP_IMAGE=story-bytes:ci
           EOF
 
-      - name: Build + start the stack
-        run: docker compose up -d --build
+      - name: Start the stack
+        run: docker compose up -d --no-build
 
       - name: Wait for /health
         run: |
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl -fsS http://localhost/health | grep -q '"db":"ok"'; then
               echo "healthy"; exit 0
             fi
             sleep 3
           done
-          echo "backend never became healthy"; docker compose logs --no-color | tail -100; exit 1
+          echo "backend never became healthy"; exit 1
+
+      - name: Assert migrations and job queue
+        run: |
+          set -euo pipefail
+          expected="$(find db/migrations -name '*.sql' | wc -l)"
+          applied="$(docker compose exec -T db psql -U postgres -d postgres -Atc 'SELECT COUNT(*) FROM schema_migrations')"
+          echo "migrations applied: $applied of $expected"
+          test "$applied" -eq "$expected"
+          for _ in $(seq 1 30); do
+            docker compose logs --no-color app > app.log
+            if grep -q 'Job queue started' app.log; then echo "job queue started"; exit 0; fi
+            sleep 2
+          done
+          echo "job queue never started"; exit 1
+
+      - name: Assert the ingestion environment works as the app user
+        run: |
+          docker compose exec -T -u app app uv run --project ingestion \
+            python -c 'import bs4, ebooklib, google.genai, pdfplumber, psycopg2, pytesseract'
 
       - name: Assert API contract
         run: |
@@ -154,36 +191,20 @@ jobs:
         if: always()
         run: docker compose down -v
 
-  docker:
-    needs: [test, smoke]
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Extract version
-        id: version
-        run: echo "version=$(node -p 'require("./package.json").version')" >> "$GITHUB_OUTPUT"
-
-      - name: Build and push
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/story-bytes:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/story-bytes:${{ steps.version.outputs.version }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/story-bytes:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Push the smoked image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/story-bytes
+        run: |
+          set -euo pipefail
+          for tag in "sha-${GITHUB_SHA::7}" latest; do
+            docker tag story-bytes:ci "$REPOSITORY:$tag"
+            docker push "$REPOSITORY:$tag"
+          done

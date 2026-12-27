@@ -22,32 +22,48 @@ import {
 } from './controllers/chapterAdmin';
 import { handleGetCast, handleGenerateEntityImage, handleServeGeneratedImage } from './controllers/images';
 import { handleSubmitTheory, handleGetSubmission, handleListSubmissions } from './controllers/theories';
+import { handleSignup, handleLogin, handleLogout, handleMe } from './controllers/auth';
+import { bindAccount } from './middleware/auth';
+import { registerStoryAccess } from './middleware/storyAccess';
 import { upload } from './middleware/upload';
-import { adminAuth } from './middleware/adminAuth';
+import { adminAuth, ownerAuth } from './middleware/adminAuth';
 import { costlyGetGuard } from './middleware/originGuard';
-import { chatLimiter, ingestLimiter, llmLimiter } from './middleware/rateLimits';
+import { chatLimiter, ingestLimiter, llmLimiter, loginLimiter, signupLimiter } from './middleware/rateLimits';
 import { asyncHandler } from './middleware/errors';
 import { getSeriesChapters } from './services/db';
 
 const router = Router();
 
-// `llmLimiter` is one shared per-IP budget for the routes below that spend model tokens, chat aside.
+/** Mounted at /api/auth, the only API routes reachable without a session. */
+export const authRoutes = Router();
+authRoutes.post('/signup', signupLimiter, handleSignup);
+authRoutes.post('/login', loginLimiter, handleLogin);
+authRoutes.post('/logout', handleLogout);
+authRoutes.get('/me', handleMe);
+
+// Another account's story, chapter, entity, asset, image, submission or job answers 404.
+registerStoryAccess(router);
+
+// `llmLimiter` is one shared budget for the routes below that spend model tokens, chat aside: per
+// account when signed in, else per IP.
 
 // Stories
 router.get('/stories', handleGetStories);
-router.get('/stories/:id', handleGetStory);
+router.get('/stories/:storyId', handleGetStory);
 router.get('/stories/:storyId/chapters', handleGetChapters);
 
 // Chapters
-router.get('/chapters/:id', handleGetChapter);
+router.get('/chapters/:chapterId', handleGetChapter);
+
+// `ownerAuth`: ADMIN_TOKEN in local mode; in accounts mode any account, on its own library only.
 
 // Chapter management (M13) — mutations gated (append incurs embedding cost); list/estimate open.
 router.get('/stories/:storyId/chapters/manage', handleListChaptersAdmin);
 router.post('/stories/:storyId/chapters/estimate', llmLimiter, handleEstimateAppend);
-router.post('/stories/:storyId/chapters', adminAuth, llmLimiter, handleAppendChapter);
-router.post('/stories/:storyId/chapters/reorder', adminAuth, handleReorderChapters);
-router.patch('/chapters/:chapterId', adminAuth, handleUpdateChapter);
-router.delete('/chapters/:chapterId', adminAuth, handleDeleteChapter);
+router.post('/stories/:storyId/chapters', ownerAuth, llmLimiter, handleAppendChapter);
+router.post('/stories/:storyId/chapters/reorder', ownerAuth, handleReorderChapters);
+router.patch('/chapters/:chapterId', ownerAuth, handleUpdateChapter);
+router.delete('/chapters/:chapterId', ownerAuth, handleDeleteChapter);
 
 // Chat (RAG) — rate-limited (each call fans out to embedding + model inference)
 router.post('/chat', chatLimiter, handleChat);
@@ -65,7 +81,7 @@ router.get('/stories/:storyId/recap', costlyGetGuard, llmLimiter, handleGetRecap
 
 // Character images (M17) — upToChapter required; unrevealed entity 404s. Generation is gated (cost).
 router.get('/stories/:storyId/cast', handleGetCast);
-router.post('/stories/:storyId/entities/:entityId/image', adminAuth, handleGenerateEntityImage);
+router.post('/stories/:storyId/entities/:entityId/image', ownerAuth, handleGenerateEntityImage);
 router.get('/generated-images/:imageId', handleServeGeneratedImage);
 
 // Knowledge graph (M15) — upToChapter required on all; spoiler-gated
@@ -91,9 +107,9 @@ router.put('/stories/:storyId/progress', handleUpdateProgress);
 // Users / profiles (M4)
 router.get('/users', handleListUsers);
 router.post('/users', handleCreateUser);
-router.get('/users/:id', handleGetUser);
-router.put('/users/:id', handleUpdateUser);
-router.delete('/users/:id', handleDeleteUser);
+router.get('/users/:userId', handleGetUser);
+router.put('/users/:userId', handleUpdateUser);
+router.delete('/users/:userId', handleDeleteUser);
 
 // Series
 router.get('/series', handleGetSeries);
@@ -101,17 +117,18 @@ router.get('/series', handleGetSeries);
 // Jobs (M5) — async ingestion status. Reading a job by id is open (the admin UI polls it); the
 // admin job list + cancel are gated.
 router.get('/jobs/:jobId', handleGetJob);
-router.get('/admin/jobs', adminAuth, handleListJobs);
-router.post('/admin/jobs/:jobId/cancel', adminAuth, handleCancelJob);
-router.post('/admin/jobs/:jobId/confirm', adminAuth, handleConfirmJob);
+router.get('/admin/jobs', ownerAuth, handleListJobs);
+router.post('/admin/jobs/:cancelJobId/cancel', ownerAuth, handleCancelJob);
+router.post('/admin/jobs/:jobId/confirm', ownerAuth, handleConfirmJob);
 
-// Admin — gated by ADMIN_TOKEN when configured (no-op in dev if unset)
-router.get('/admin/stories', adminAuth, handleAdminGetStories);
-router.patch('/admin/stories/:storyId', adminAuth, handleAdminUpdateStory);
-router.delete('/admin/stories/:storyId', adminAuth, handleAdminDeleteStory);
-router.post('/admin/ingest', adminAuth, ingestLimiter, upload.single('file'), handleAdminIngest);
+// Library administration — ADMIN_TOKEN in local mode (no-op in dev if unset), the owner in accounts
+// mode. Traces are for administrators.
+router.get('/admin/stories', ownerAuth, handleAdminGetStories);
+router.patch('/admin/stories/:storyId', ownerAuth, handleAdminUpdateStory);
+router.delete('/admin/stories/:storyId', ownerAuth, handleAdminDeleteStory);
+router.post('/admin/ingest', ownerAuth, ingestLimiter, upload.single('file'), bindAccount, handleAdminIngest);
 router.get('/admin/traces/:traceId', adminAuth, handleGetTrace);
-router.get('/admin/usage', adminAuth, handleGetUsage);
-router.post('/admin/stories/:storyId/backfill', adminAuth, handleBackfillStory);
+router.get('/admin/usage', ownerAuth, handleGetUsage);
+router.post('/admin/stories/:storyId/backfill', ownerAuth, llmLimiter, handleBackfillStory);
 
 export default router;

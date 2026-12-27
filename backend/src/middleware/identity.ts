@@ -1,14 +1,15 @@
 /**
  * Identity middleware (M4). Resolves the caller's profile from the `x-user-id` header:
- *   - absent    → the seeded DEFAULT_USER_ID (single-profile default)
+ *   - absent    → the default profile: DEFAULT_USER_ID in local mode, else the account's first one
  *   - malformed → 400 (not a UUID)
- *   - unknown   → 404 (well-formed UUID with no matching profile)
- * The resolved id is stored on `req.userId` for user-scoped controllers. The DEFAULT_USER_ID short
- * circuits the existence check (it is always seeded), so the common no-header path costs no query.
+ *   - unknown   → 404 (no such profile in the caller's library)
+ * The resolved id is stored on `req.userId` for user-scoped controllers. In local mode the default
+ * short circuits the existence check (it is always seeded), so the common path costs no query.
  */
 
+import { env } from '../config/env';
 import { asyncHandler, badRequest, notFound } from './errors';
-import { userExists } from '../services/users';
+import { defaultProfileId, userExists } from '../services/users';
 import { DEFAULT_USER_ID } from '../services/spoilerScope';
 
 // Permissive UUID shape (any 8-4-4-4-12 hex), matching Postgres's `uuid` type — NOT Zod's strict
@@ -18,17 +19,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const identity = asyncHandler(async (req, _res, next) => {
   const raw = req.headers['x-user-id'];
   const header = Array.isArray(raw) ? raw[0] : raw;
+  const local = env.authMode === 'local';
 
   if (!header) {
-    req.userId = DEFAULT_USER_ID;
+    const fallback = local ? DEFAULT_USER_ID : await defaultProfileId();
+    if (!fallback) throw notFound('Unknown user profile');
+    req.userId = fallback;
     next();
     return;
   }
 
   if (!UUID_RE.test(header)) throw badRequest('Malformed x-user-id header (must be a UUID)');
 
-  // The seeded default always exists — skip the lookup for the common case.
-  if (header !== DEFAULT_USER_ID && !(await userExists(header))) {
+  if (!(local && header === DEFAULT_USER_ID) && !(await userExists(header))) {
     throw notFound('Unknown user profile');
   }
 

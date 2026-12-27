@@ -9,7 +9,9 @@ import { createApp } from './app';
 import { env, validateAtBoot } from './config/env';
 import { closePool } from './db/pool';
 import { logger } from './services/logger';
+import { detectForeignAccounts } from './services/libraryScope';
 import { startJobs, stopJobs } from './jobs/queue';
+import { startWithRetry } from './jobs/startWithRetry';
 import { createShutdown } from './jobs/shutdown';
 import { moveLegacyGeneratedImages } from './services/generatedStore';
 
@@ -19,23 +21,29 @@ validateAtBoot();
 // Initialize Express application
 const app = createApp();
 
-// Start the HTTP server
-const server = app.listen(env.port, env.host, () => {
-  logger.info(`Server running at http://${env.host}:${env.port}`);
+// Start the background job queue. Without it nothing uploaded would ever run, so giving up is fatal
+// (the supervisor, or the developer, restarts the process).
+void startWithRetry(startJobs).catch((err) => {
+  logger.fatal({ err }, 'Failed to start the job queue');
+  process.exit(1);
 });
 
-// Portraits generated before DATA_DIR held them (best effort; logs its own failures).
-void moveLegacyGeneratedImages();
-
-// Start the background job queue. Non-fatal if it fails — the API still serves reads; only async
-// ingestion is unavailable until the queue can connect.
-void startJobs().catch((err) => logger.error({ err }, 'Failed to start job queue (async ingest disabled)'));
-
+let server: ReturnType<typeof app.listen> | undefined;
 const shutdown = createShutdown({
-  closeServer: () => new Promise<void>((done) => server.close(() => done())),
+  closeServer: () => new Promise<void>((done) => (server ? server.close(() => done()) : done())),
   stopJobs,
   closePool,
   exit: (code) => process.exit(code),
+});
+
+// Start the HTTP server, once it is known whether local mode shares the database with accounts.
+// Portraits generated before DATA_DIR held them move first: a request served mid-move would find the
+// old file gone and mark the portrait missing. Best effort; it logs its own failures.
+void detectForeignAccounts().then(moveLegacyGeneratedImages).then(() => {
+  if (shutdown.begun()) return; // a signal arrived first: nothing would ever close this listener
+  server = app.listen(env.port, env.host, () => {
+    logger.info(`Server running at http://${env.host}:${env.port}`);
+  });
 });
 
 const handle = (signal: NodeJS.Signals) => {

@@ -41,7 +41,7 @@ A failed run exits non-zero with diagnostics on stderr, and may emit no result l
 
 Future tasks will extend this pipeline to:
 
-- push extracted data into PostgreSQL (`db/schema.sql`);
+- push extracted data into PostgreSQL (schema from `db/migrations/`);
 - perform OCR over panel images;
 - compute embeddings and cache them in pgvector / local vector store.
 

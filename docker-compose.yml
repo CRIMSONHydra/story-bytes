@@ -1,36 +1,48 @@
 services:
   db:
     image: pgvector/pgvector:1.0.0-pg19
+    restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
       POSTGRES_DB: ${DB_NAME:-postgres}
+    # No init scripts: the app applies db/migrations when it starts.
     volumes:
       - pgdata:/var/lib/postgresql
-      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
-      - ./db/seed.sh:/docker-entrypoint-initdb.d/02-seed.sh
-      - ./db/seed.dump:/docker-entrypoint-initdb.d/seed.dump
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      # Over TCP: the server that runs during first-boot initialisation listens on a socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 20
 
   app:
     build: .
+    image: ${APP_IMAGE:-story-bytes-app}
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     env_file: .env
     environment:
+      # Fixed by this file, whatever .env (which local development shares) says.
+      NODE_ENV: production
+      DATABASE_URL: ""
       DB_HOST: db
       DB_PORT: 5432
+      DB_USER: postgres
+      DB_NAME: ${DB_NAME:-postgres}
+      HOST: 127.0.0.1
+      PORT: 5001
+      DATA_DIR: /app/data
     ports:
-      - "80:80"
+      # Loopback only unless BIND_ADDRESS says otherwise (see README, "Reaching it from other machines").
+      - "${BIND_ADDRESS:-127.0.0.1}:80:80"
     volumes:
       - ./dataset:/app/dataset
       - ./processed:/app/processed
-      # Extracted images and generated portraits (DATA_DIR).
+      # Story images, generated portraits and uploads (DATA_DIR). Back this folder up.
       - ./data:/app/data
+    stop_grace_period: 40s
 
 volumes:
   pgdata:

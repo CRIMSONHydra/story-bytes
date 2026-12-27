@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 
-from psycopg2.extras import Json, RealDictCursor
+from psycopg2.extras import Json
 from google import genai
 from google.genai import types as genai_types
 from dotenv import load_dotenv

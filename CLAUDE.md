@@ -38,9 +38,10 @@ story-bytes/
 │   ├── db.py              # Shared Postgres connect (port 5433 default)
 │   └── enrich_images.py   # Post-ingestion image enrichment with story context
 ├── db/                # PostgreSQL schema + migrations (pgvector)
-│   ├── schema.sql         # Full schema (13 tables)
-│   └── migrations/        # 001-005 migration scripts
-├── scripts/           # Utility scripts (wsl_setup.sh)
+│   ├── schema.sql         # Full schema (reference; mirrors the migrations)
+│   └── migrations/        # node-pg-migrate raw SQL, idempotent
+├── docker/            # Container entrypoint (migrates at boot), nginx, supervisor
+├── scripts/           # check_schema_drift.sh, upgrade_pg_volume.sh, seed_demo.sh, wsl_setup.sh
 ├── run.sh             # Start both dev servers with hot reload
 ├── package.json       # Root pnpm workspace orchestrator
 └── pnpm-workspace.yaml
@@ -104,7 +105,10 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 ## Database
 
 - PostgreSQL runs on **port 5433** (configured in `.env` as `DB_PORT=5433`)
-- Schema defined in `db/schema.sql` (first-boot bootstrap + drift reference). **Migrations are managed by
+- Schema defined in `db/schema.sql` (reference; must match the migrations, checked by
+  `scripts/check_schema_drift.sh <server url>`). Docker applies migrations at every start. Migrations must
+  be safe to replay over a `schema.sql` database: guard DDL, and run destructive statements or backfills
+  only when the old shape is present. **Migrations are managed by
   `node-pg-migrate`** with timestamp-named raw-SQL files in `db/migrations/` (see `docs/IMPROVEMENT_PLAN.md` §2.1).
   Legacy numbered migrations 001-007 are archived in `db/legacy-migrations/`. Run migrations:
   `cd backend && DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres pnpm migrate:up`
@@ -185,8 +189,6 @@ DB_USER=postgres
 DB_PASSWORD=1234321
 DB_NAME=postgres
 GEMINI_API_KEY=...
-GOOGLE_SEARCH_API_KEY=...
-GOOGLE_CX=...
 ```
 
 Optional: `DATA_DIR` (asset store root, default `<project>/data`).
@@ -227,6 +229,18 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
 - **Origin guards** (`middleware/originGuard.ts`): a `Host` outside loopback + `CORS_ORIGINS` hosts +
   `ALLOWED_HOSTS` ⇒ 421 `HOST_NOT_ALLOWED`; cross-site writes ⇒ 403 `CROSS_SITE_FORBIDDEN`. A GET
   that calls the model must mount `costlyGetGuard`.
+
+### Accounts and private libraries (`AUTH_MODE`)
+
+- `local` (default) runs every request as the local account; `accounts` needs a session
+  (`middleware/auth.ts`, `/api/auth/*`). Library-management routes use `ownerAuth` (any account, own
+  library; `ADMIN_TOKEN` in local mode); `adminAuth` then means `req.account.isAdmin` and is only for
+  cross-account or operator views.
+- **Every route parameter naming story-owned data must be listed in `middleware/storyAccess.ts`**
+  (a test enforces it); ids in a query or body need `assertStoryAccess`. List queries filter with
+  `ownedBy` (`services/libraryScope.ts`); series queries always stay within the story's account.
+- `services/requestContext.ts` carries the account through requests and jobs (usage, job ownership,
+  loader `--account-id`). Re-bind it (`bindAccount`) after stream middleware such as multer.
 
 ### Identity, jobs & usage (M4–M6)
 

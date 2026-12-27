@@ -55,7 +55,8 @@ const createEmbedJob = async (
 ): Promise<string> => {
   const jobId = randomUUID();
   await client.query(
-    `INSERT INTO ingest_jobs (job_id, filename, status, story_id, queue) VALUES ($1, $2, 'queued', $3, $4)`,
+    `INSERT INTO ingest_jobs (job_id, filename, status, story_id, queue, account_id)
+     SELECT $1, $2, 'queued', story_id, $4, account_id FROM stories WHERE story_id = $3`,
     [jobId, title, storyId, QUEUE_EMBED_CHAPTER],
   );
   await client.query(

@@ -13,9 +13,10 @@ import { checkDatabase } from './db/pool';
 import { errorHandler, notFoundHandler } from './middleware/errors';
 import { apiLimiter } from './middleware/rateLimits';
 import { identity } from './middleware/identity';
+import { authenticate, requireAccount } from './middleware/auth';
 import { hostGuard, originGuard } from './middleware/originGuard';
 import { httpLogger, logger } from './services/logger';
-import routes from './routes';
+import routes, { authRoutes } from './routes';
 
 const pkg = JSON.parse(readFileSync(resolve(__dirname, '..', 'package.json'), 'utf-8'));
 
@@ -35,12 +36,15 @@ export const createApp = () => {
   });
   app.use(hostGuard);
   // Browsers on other origins get no CORS headers. Same-origin traffic (nginx in Docker) needs none.
-  // No `credentials` yet: nothing is sent by cookie. Cookie sessions will need `credentials: true`.
-  app.use(cors({ origin: env.corsOrigins }));
+  // `credentials` lets the allow-listed origins send the session cookie.
+  app.use(cors({ origin: env.corsOrigins, credentials: true }));
   // Pasted chapters and theories run to 500,000 characters, up to about 2 MB of UTF-8.
   app.use(express.json({ limit: '4mb' }));
 
-  app.use('/api', apiLimiter, originGuard, identity, routes);
+  // Authentication first: the rate limit is per account when there is one.
+  app.use('/api', authenticate, apiLimiter, originGuard);
+  app.use('/api/auth', authRoutes);
+  app.use('/api', requireAccount, identity, routes);
 
   // Root endpoint - service information
   app.get('/', (_req, res) => {

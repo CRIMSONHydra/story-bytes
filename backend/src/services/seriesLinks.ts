@@ -12,17 +12,25 @@ const SERIES_ENTITIES = `
   SELECT e.entity_id FROM kg_entities e
   JOIN stories s ON s.story_id = e.story_id
   WHERE s.story_id = $1
-     OR s.series_title = (SELECT series_title FROM stories WHERE story_id = $1)`;
+     OR (s.series_title = (SELECT series_title FROM stories WHERE story_id = $1)
+         AND s.account_id = (SELECT account_id FROM stories WHERE story_id = $1))`;
 
 /**
- * Hold each series against relinking (ingestion/graph/series.py takes the same advisory lock) until
- * the caller's transaction ends. Ordered, so two callers cannot deadlock.
+ * Hold series of the story's account against relinking (ingestion/graph/series.py takes the same
+ * advisory locks) until the caller's transaction ends. Ordered, so two callers cannot deadlock.
  */
-export const lockSeries = async (client: PoolClient, titles: string[]): Promise<void> => {
+export const lockSeries = async (client: PoolClient, storyId: string, titles: string[]): Promise<void> => {
+  // The account's own series lock first: a relink following a moved story asks for a second title while
+  // holding the first, which title locks alone cannot order.
+  await client.query(
+    `SELECT pg_advisory_xact_lock(hashtext('series:' || account_id::text)::bigint) FROM stories WHERE story_id = $1`,
+    [storyId],
+  );
   await client.query(
     `SELECT pg_advisory_xact_lock(key)
-     FROM (SELECT DISTINCT hashtext(t)::bigint AS key FROM unnest($1::text[]) AS t ORDER BY key) AS keys`,
-    [titles],
+     FROM (SELECT DISTINCT hashtext(s.account_id::text || ':' || t)::bigint AS key
+           FROM stories s, unnest($2::text[]) AS t WHERE s.story_id = $1 ORDER BY key) AS keys`,
+    [storyId, titles],
   );
 };
 
@@ -32,7 +40,7 @@ export const lockStorySeries = async (client: PoolClient, storyId: string): Prom
     'SELECT series_title FROM stories WHERE story_id = $1', [storyId],
   );
   const title = rows[0]?.series_title;
-  if (title) await lockSeries(client, [title]);
+  if (title) await lockSeries(client, storyId, [title]);
 };
 
 /**
