@@ -27,3 +27,5 @@ eval
 ingestion/tests
 **/*.md
 /backups
+# Database dumps must never enter the image.
+**/*.dump

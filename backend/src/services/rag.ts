@@ -344,8 +344,8 @@ export const answerQuery = async (
     const externalSources: ExternalSource[] = [];
 
     // Step 4: External knowledge — classified, spoiler-scoped sources only (M18).
-    // Live web-search (Google CSE) snippets are NEVER injected — raw web results are the top
-    // spoiler-leak vector. Only already-classified external_knowledge rows whose max_chapter_order is
+    // Raw web results are NEVER injected — they are the top spoiler-leak vector. Only
+    // already-classified external_knowledge rows whose max_chapter_order is
     // at or below the boundary are eligible (default-deny; see findSimilarExternalKnowledge). Each is
     // labeled [E1]..[En] so the model can attribute a theory to a specific submitted source.
     if (requiresExternalKnowledge(query, effectiveMode)) {

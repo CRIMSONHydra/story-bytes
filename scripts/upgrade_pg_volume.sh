@@ -50,13 +50,23 @@ DB_PASSWORD="$(setting DB_PASSWORD)"
 # Run one program on the volume, without starting a database.
 on_volume() { docker run --rm -v "$VOLUME:/pg" --entrypoint "$1" "$OLD_IMAGE" "${@:2}"; }
 
-docker volume inspect "$VOLUME" >/dev/null 2>&1 || die "no volume named $VOLUME (see: docker volume ls)"
-[[ -z "$(docker ps -q --filter "volume=$VOLUME")" ]] || die "$VOLUME is in use; run 'docker compose down' first"
-if on_volume test -e /pg/pg18-backup 2>/dev/null; then
+# Whether a path exists in the volume. Any other failure is docker's, and ends the script.
+in_volume() {
+  local status=0
+  on_volume test -e "$1" || status=$?
+  [[ $status -le 1 ]] || die "docker could not read $VOLUME (see its error above)"
+  return "$status"
+}
+
+# docker's own error stays visible: "no such volume" and "cannot reach the daemon" differ.
+docker volume inspect "$VOLUME" >/dev/null || die "cannot inspect volume $VOLUME (see: docker volume ls)"
+users="$(docker ps -q --filter "volume=$VOLUME")" || die "docker ps failed"
+[[ -z "$users" ]] || die "$VOLUME is in use; run 'docker compose down' first"
+if in_volume /pg/pg18-backup; then
   die "$VOLUME already has pg18-backup/ (upgraded before, or a failed attempt); not touching it"
 fi
-version="$(on_volume cat /pg/18/docker/PG_VERSION 2>/dev/null)" \
-  || die "$VOLUME does not hold a PostgreSQL 18 cluster; nothing to upgrade"
+in_volume /pg/18/docker/PG_VERSION || die "$VOLUME does not hold a PostgreSQL 18 cluster; nothing to upgrade"
+version="$(on_volume cat /pg/18/docker/PG_VERSION)" || die "could not read the cluster version"
 [[ "$version" == "18" ]] || die "$VOLUME holds PostgreSQL $version, not 18"
 
 DUMP="backups/${VOLUME}-$(date +%Y%m%d-%H%M%S).dump"

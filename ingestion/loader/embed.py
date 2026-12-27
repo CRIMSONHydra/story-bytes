@@ -1,12 +1,13 @@
 """Embed whatever has no vector for the current model tag. Resumable: each batch is committed."""
 
 import logging
-from typing import List, Tuple
+from typing import Callable, List, Tuple
 
 from google.genai import errors
 
 from ingestion.gemini import embed_documents
 from ingestion.models import EMBEDDING_DIMENSIONS, EMBEDDING_MODEL_TAG
+from ingestion.windowing import windowed_text
 
 EMBEDDING_BATCH_SIZE = 100  # Gemini supports up to 100 per batch
 
@@ -17,7 +18,10 @@ _EMBEDDABLE_BLOCKS = """
       AND length(btrim(cb.text_content, E' \\t\\r\\n')) > 10
 """
 _PENDING_BLOCKS = f"""
-    SELECT cb.block_id, cb.text_content {_EMBEDDABLE_BLOCKS}
+    SELECT cb.block_id, cb.text_content,
+           (SELECT p.text_content FROM chapter_blocks p WHERE p.chapter_id = cb.chapter_id
+              AND p.block_index = cb.block_index - 1 AND p.block_type = 'text')
+    {_EMBEDDABLE_BLOCKS}
       AND NOT EXISTS (SELECT 1 FROM block_embeddings e WHERE e.block_id = cb.block_id AND e.model = %s)
     ORDER BY c.chapter_order, cb.block_index
 """
@@ -72,11 +76,12 @@ def _store(conn, sql: str, pairs: list) -> None:
             cur.execute(sql, (item_id, EMBEDDING_MODEL_TAG, EMBEDDING_DIMENSIONS, str(vector)))
 
 
-def _embed_pending(conn, client, story_id: str, query: str, sql: str) -> bool:
+def _embed_pending(conn, client, story_id: str, query: str, sql: str,
+                   to_input: Callable[..., str] = str) -> bool:
     """Returns False if a rate limit stopped the run."""
     with conn, conn.cursor() as cur:
         cur.execute(query, (story_id, EMBEDDING_MODEL_TAG))
-        pending = cur.fetchall()
+        pending = [(row[0], to_input(*row[1:])) for row in cur.fetchall()]
     for start in range(0, len(pending), EMBEDDING_BATCH_SIZE):
         try:
             _embed_batch(conn, client, story_id, sql, pending[start:start + EMBEDDING_BATCH_SIZE])
@@ -89,7 +94,8 @@ def _embed_pending(conn, client, story_id: str, query: str, sql: str) -> bool:
 
 def embed_blocks(conn, client, story_id: str) -> bool:
     sql = _INSERT.format(table="block_embeddings", key="block_id")
-    return _embed_pending(conn, client, story_id, _PENDING_BLOCKS, sql)
+    return _embed_pending(conn, client, story_id, _PENDING_BLOCKS, sql,
+                          lambda block, previous: windowed_text(previous, block))
 
 
 def embed_assets(conn, client, story_id: str) -> bool:

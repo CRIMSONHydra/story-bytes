@@ -22,7 +22,6 @@ export const redactPaths = [
   'password',
   '*.password',
   'GEMINI_API_KEY',
-  'GOOGLE_SEARCH_API_KEY',
 ];
 
 export const logger = pino({

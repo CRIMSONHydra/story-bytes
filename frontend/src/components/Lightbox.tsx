@@ -33,7 +33,9 @@ export default function Lightbox({ src, label, caption, onClose }: LightboxProps
   };
 
   return createPortal(
-    <div className="lightbox" role="dialog" aria-modal="true" aria-label={label} onClick={onClose} onKeyDown={onKeyDown}>
+    // Preventing the mouse down keeps focus on the close button.
+    <div className="lightbox" role="dialog" aria-modal="true" aria-label={label} onClick={onClose} onKeyDown={onKeyDown}
+      onMouseDown={(e) => e.preventDefault()}>
       <button ref={closeRef} type="button" className="lightbox-close" aria-label="Close">&times;</button>
       <img src={src} alt={label} />
       {caption && <p>{caption}</p>}

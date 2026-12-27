@@ -17,8 +17,8 @@ as_app() { setpriv --reuid=app --regid=app --init-groups env HOME=/home/app USER
 
 for dir in /app/dataset /app/processed /app/data; do
     mkdir -p "$dir"
-    # Root-owned entries are folders Docker created, or files written by older images that ran as
-    # root. Files owned by any other user are left alone.
+    # Entries owned by root, by user or group, are folders Docker created or files written by older
+    # images that ran as root: they are handed to `app`. Everything else is left alone.
     find "$dir" -xdev \( -user root -o -group root \) -exec chown --no-dereference app:app {} + \
         || echo "WARNING: could not change ownership under $dir" >&2
     if ! as_app test -w "$dir"; then

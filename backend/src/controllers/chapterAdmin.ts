@@ -6,7 +6,8 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
 
-import { asyncHandler, badRequest, fromZod, invalidId, notFound } from '../middleware/errors';
+import { asyncHandler, badRequest, fromZod, notFound } from '../middleware/errors';
+import { parseUuidParam } from '../middleware/params';
 import {
   listChaptersForAdmin,
   updateChapter,
@@ -15,13 +16,6 @@ import {
 } from '../services/chapters';
 import { estimateAppendCost } from '../services/chapterAppend';
 import { appendAndQueue } from '../services/appendSubmit';
-
-const uuidSchema = z.string().uuid();
-const parseId = (v: unknown): string => {
-  const p = uuidSchema.safeParse(v);
-  if (!p.success) throw invalidId('Invalid id');
-  return p.data;
-};
 
 const updateSchema = z
   .object({ title: z.string().trim().min(1).max(500).optional(), isFrontMatter: z.boolean().optional() })
@@ -37,11 +31,11 @@ const appendSchema = z.object({
 const estimateSchema = z.object({ text: z.string().min(1).max(MAX_PASTE_CHARS) });
 
 export const handleListChaptersAdmin = asyncHandler(async (req: Request, res: Response) => {
-  res.json({ chapters: await listChaptersForAdmin(parseId(req.params.storyId)) });
+  res.json({ chapters: await listChaptersForAdmin(parseUuidParam(req.params.storyId)) });
 });
 
 export const handleUpdateChapter = asyncHandler(async (req: Request, res: Response) => {
-  const chapterId = parseId(req.params.chapterId);
+  const chapterId = parseUuidParam(req.params.chapterId);
   const parsed = updateSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
   const chapter = await updateChapter(chapterId, parsed.data);
@@ -50,14 +44,14 @@ export const handleUpdateChapter = asyncHandler(async (req: Request, res: Respon
 });
 
 export const handleDeleteChapter = asyncHandler(async (req: Request, res: Response) => {
-  const chapterId = parseId(req.params.chapterId);
+  const chapterId = parseUuidParam(req.params.chapterId);
   const result = await deleteChapterWithCount(chapterId);
   if (!result) throw notFound('Chapter not found');
   res.json({ deleted: true, ...result });
 });
 
 export const handleReorderChapters = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = parseId(req.params.storyId);
+  const storyId = parseUuidParam(req.params.storyId);
   const parsed = reorderSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
 
@@ -68,7 +62,7 @@ export const handleReorderChapters = asyncHandler(async (req: Request, res: Resp
 });
 
 export const handleAppendChapter = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = parseId(req.params.storyId);
+  const storyId = parseUuidParam(req.params.storyId);
   const parsed = appendSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
   const { title, text, isFrontMatter } = parsed.data;
@@ -78,7 +72,7 @@ export const handleAppendChapter = asyncHandler(async (req: Request, res: Respon
 });
 
 export const handleEstimateAppend = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = parseId(req.params.storyId);
+  const storyId = parseUuidParam(req.params.storyId);
   const parsed = estimateSchema.safeParse(req.body);
   if (!parsed.success) throw fromZod(parsed.error);
   const estimate = await estimateAppendCost(storyId, parsed.data.text);

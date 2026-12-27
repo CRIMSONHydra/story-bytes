@@ -13,8 +13,9 @@
   --text-soft: #cccccc;
   --text-muted: #b4b4b4;
   --accent: #646cff;
-  /* Behind white text, where --accent itself is too light. */
+  /* Filled controls. Their text is --on-accent: --text is too dim there, and --accent too light under it. */
   --accent-solid: #5258e0;
+  --on-accent: #ffffff;
   --accent-text: #b4b7ff;
   --accent-tint: #646cff22;
   --accent-tint-strong: #646cff33;
@@ -22,6 +23,11 @@
   --accent-tint-line: #646cff66;
   --error: #ff9a9a;
   --warning: #ffc56b;
+  --success-text: #a3e89a;
+  --success-tint: #2d5a2733;
+  --neutral-tint: #44444488;
+  --foreshadow-text: #b8a774;
+  --foreshadow-line: #6b5f3d;
   --danger: #c22f2f;
   --danger-hover: #a82626;
   --overlay: rgba(0, 0, 0, 0.85);

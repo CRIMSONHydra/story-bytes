@@ -1,12 +1,16 @@
 """Existing data on a real Postgres: legacy adoption, origin backfill, and missing image files."""
 
+import os
 import shutil
 import sys
+import threading
 
+import psycopg2
 import pytest
 
 from ingestion import gemini, load_to_db
 from ingestion.loader.chapters import LoadError, chapter_content_hash
+from ingestion.loader.story import StoryOptions, find_story
 from ingestion.tests.loader_fixtures import (
     Book, FakeGemini, backfill_origin, chapter, chapters_of, image, load, rows, text, value,
 )
@@ -122,6 +126,81 @@ class TestLegacyOrigin:
         book = Book(tmp_path, "a", "s", [chapter(0, text(f"new {LONG}"))],
                     identifier="chapter1", title="Saga")
         book.source = book.source.rename(book.dir / "saga.epub")
+        assert load(pg, book, tmp_path)["story_id"] != legacy
+
+
+PARAGRAPHS = [f"Paragraph {i}: \u201cStay,\u201d the keeper\u2019s voice said. " + "Ships passed the point. " * 8
+              for i in range(4)]
+
+
+def _space_joined(paragraphs):
+    """The legacy extractor's shape: the whole chapter in one line, straight or curly as found."""
+    return " ".join(" ".join(paragraphs).split())
+
+
+class TestWhitespaceInsensitiveAdoption:
+    """The legacy extractor space-joined chapters; today's keeps paragraph breaks."""
+
+    @pytest.mark.parametrize("straight_quotes", [False, True])
+    def test_a_space_joined_story_is_adopted_by_a_paragraph_extraction(self, pg, tmp_path,
+                                                                        straight_quotes):
+        old = _space_joined(PARAGRAPHS)
+        if straight_quotes:
+            old = old.replace("\u201c", '"').replace("\u201d", '"').replace("\u2019", "'")
+        legacy = _legacy(pg, [(0, old, None, False)], title="Saga")
+        new = "\n\n".join(PARAGRAPHS).replace(" ", "\u00a0", 3)
+        book = Book(tmp_path, "a", "s", [chapter(0, text(new))], title="Saga")
+
+        assert load(pg, book, tmp_path, client=FakeGemini())["story_id"] == legacy
+        assert value(pg, "SELECT COUNT(*) FROM stories") == 1
+
+    def test_a_story_with_split_drop_caps_and_punctuation_is_adopted(self, pg, tmp_path):
+        """The old extractor put a space between every inline element: "W hen", "splash , the"."""
+        new = "\n\n".join(PARAGRAPHS)
+        old = _space_joined(PARAGRAPHS).replace("Paragraph", "P aragraph").replace(",", " ,")
+        legacy = _legacy(pg, [(0, old, None, False)], title="Saga")
+        book = Book(tmp_path, "a", "s", [chapter(0, text(new))], title="Saga")
+
+        assert load(pg, book, tmp_path, client=FakeGemini())["story_id"] == legacy
+
+    def test_a_row_another_load_is_adopting_is_not_adopted_twice(self, pg):
+        text_ = "\n\n".join(PARAGRAPHS)
+        _legacy(pg, [(0, text_, None, False)], title="Saga")
+        data = {"identifier": "chapter1", "title": "Saga", "chapters": [{"text": text_}]}
+        options = StoryOptions(content_type="novel", source_sha256="b" * 64)
+        other = psycopg2.connect(pg.dsn, password=os.environ["DB_PASSWORD"])
+        found = []
+
+        def second_load():
+            with other, other.cursor() as cur:
+                found.append(find_story(cur, data, options))
+
+        with pg, pg.cursor() as first:
+            assert find_story(first, data, options)
+            first.execute("UPDATE stories SET external_id = %s", ("sha256:" + "a" * 64,))
+            thread = threading.Thread(target=second_load)
+            thread.start()
+            thread.join(0.5)
+            assert thread.is_alive()  # waiting for the first load's row
+        thread.join(10)
+        other.close()
+        assert found == [None]
+
+    def test_boilerplate_overlap_in_another_shape_does_not_adopt(self, pg, tmp_path):
+        front = _space_joined(PARAGRAPHS)
+        legacy = _legacy(pg, [(0, front, None, True), (1, "All rights reserved.", None, False),
+                              (2, f"old {LONG}", None, False)])
+        book = Book(tmp_path, "a", "s", [chapter(0, text("\n\n".join(PARAGRAPHS)), front=True),
+                                         chapter(1, text("All rights\n\nreserved.")),
+                                         chapter(2, text(f"new {LONG}"))])
+        assert load(pg, book, tmp_path)["story_id"] != legacy
+
+    def test_whitespace_does_not_make_a_short_chapter_evidence(self, pg, tmp_path):
+        words = ["The fleet was gone."] * 10
+        legacy = _legacy(pg, [(0, " ".join(words), None, False)])
+        padded = ("\n" * 40).join(words)
+        assert len(padded) > 500
+        book = Book(tmp_path, "a", "s", [chapter(0, text(padded))])
         assert load(pg, book, tmp_path)["story_id"] != legacy
 
 

@@ -38,9 +38,6 @@ CREATE TABLE IF NOT EXISTS chapters (
     updated_at      TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_chapters_story_order
-    ON chapters (story_id, chapter_order);
-
 -- ---------------------------------------------------------------------------
 -- Chapter structure and provenance
 -- ---------------------------------------------------------------------------
@@ -683,3 +680,15 @@ CREATE TABLE IF NOT EXISTS image_generation_account_days (
     used       INTEGER NOT NULL,
     PRIMARY KEY (account_id, day)
 );
+
+-- ---------------------------------------------------------------------------
+--  Foreign-key indexes (migration 1700000000019)
+-- ---------------------------------------------------------------------------
+
+CREATE INDEX IF NOT EXISTS idx_kg_evidence_story ON kg_evidence (story_id);
+CREATE INDEX IF NOT EXISTS idx_kg_evidence_block ON kg_evidence (block_id);
+CREATE INDEX IF NOT EXISTS idx_kg_beats_block ON kg_thread_beats (block_id);
+CREATE INDEX IF NOT EXISTS idx_foreshadow_setup_block ON kg_foreshadow_links (setup_block_id);
+CREATE INDEX IF NOT EXISTS idx_kg_event_participants_entity ON kg_event_participants (entity_id);
+CREATE INDEX IF NOT EXISTS idx_annotations_chapter ON annotations (chapter_id);
+CREATE INDEX IF NOT EXISTS idx_annotations_block ON annotations (block_id);

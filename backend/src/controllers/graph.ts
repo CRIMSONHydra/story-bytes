@@ -7,31 +7,16 @@
  */
 
 import { Request, Response } from 'express';
-import { z } from 'zod';
 import { pool } from '../db/pool';
 import { getSeriesGraph, searchEntities, getEntityDetail } from '../services/seriesGraph';
 import { getThreadsWithStatus } from '../services/seriesNarrative';
 import { chosenScope } from '../services/spoilerScope';
-import { asyncHandler, badRequest, invalidId, notFound } from '../middleware/errors';
+import { asyncHandler, notFound } from '../middleware/errors';
+import { parseBoundary, parseUuidParam } from '../middleware/params';
 import { assertStoryAccess } from '../middleware/storyAccess';
 
-const uuidSchema = z.string().uuid();
-const boundarySchema = z.coerce.number().int().min(0);
-
-const parseBoundary = (value: unknown): number => {
-  const parsed = boundarySchema.safeParse(value);
-  if (!parsed.success) throw badRequest('upToChapter (int >= 0) is required');
-  return parsed.data;
-};
-
-const parseId = (value: unknown): string => {
-  const parsed = uuidSchema.safeParse(value);
-  if (!parsed.success) throw invalidId('Invalid id');
-  return parsed.data;
-};
-
 export const handleGetStoryGraph = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = parseId(req.params.storyId);
+  const storyId = parseUuidParam(req.params.storyId);
   const upTo = parseBoundary(req.query.upToChapter);
   const typesParam = typeof req.query.types === 'string' ? req.query.types : undefined;
   const types = typesParam ? typesParam.split(',').map((t) => t.trim()).filter(Boolean) : undefined;
@@ -39,7 +24,7 @@ export const handleGetStoryGraph = asyncHandler(async (req: Request, res: Respon
 });
 
 export const handleSearchEntities = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = parseId(req.params.storyId);
+  const storyId = parseUuidParam(req.params.storyId);
   const upTo = parseBoundary(req.query.upToChapter);
   const q = typeof req.query.q === 'string' ? req.query.q : undefined;
   const type = typeof req.query.type === 'string' ? req.query.type : undefined;
@@ -49,7 +34,7 @@ export const handleSearchEntities = asyncHandler(async (req: Request, res: Respo
 /** The volume `upToChapter` refers to: the one being read, else the entity's own. */
 const readingStory = async (entityId: string, storyId: unknown): Promise<string | null> => {
   if (storyId !== undefined) {
-    const chosen = parseId(storyId);
+    const chosen = parseUuidParam(storyId);
     await assertStoryAccess(chosen);
     return chosen;
   }
@@ -60,7 +45,7 @@ const readingStory = async (entityId: string, storyId: unknown): Promise<string 
 };
 
 export const handleGetEntity = asyncHandler(async (req: Request, res: Response) => {
-  const entityId = parseId(req.params.entityId);
+  const entityId = parseUuidParam(req.params.entityId);
   const upTo = parseBoundary(req.query.upToChapter);
   const storyId = await readingStory(entityId, req.query.storyId);
   const detail = storyId ? await getEntityDetail(entityId, await chosenScope(storyId, upTo)) : null;
@@ -69,7 +54,7 @@ export const handleGetEntity = asyncHandler(async (req: Request, res: Response) 
 });
 
 export const handleGetThreads = asyncHandler(async (req: Request, res: Response) => {
-  const storyId = parseId(req.params.storyId);
+  const storyId = parseUuidParam(req.params.storyId);
   const upTo = parseBoundary(req.query.upToChapter);
   res.json({ threads: await getThreadsWithStatus(await chosenScope(storyId, upTo)) });
 });

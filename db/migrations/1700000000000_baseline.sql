@@ -1,6 +1,6 @@
 -- Up Migration
 -- Baseline: reproduces db/schema.sql (all IF NOT EXISTS — safe no-op on existing databases).
--- Legacy numbered migrations 001-007 are preserved in db/legacy-migrations/ for history.
+-- Legacy numbered migrations 001-007 (removed) are in git history.
 -- Story Bytes prototype schema
 -- Requires: PostgreSQL 15+, pgcrypto (for gen_random_uuid), pgvector (for embeddings)
 

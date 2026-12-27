@@ -2,10 +2,25 @@
 
 import importlib
 
+import dotenv
 import pytest
 from google.genai import types as genai_types
 
 from ingestion import models
+
+MODEL_VARS = ("GEMINI_MAIN_MODEL", "GEMINI_LITE_MODEL", "GEMINI_GRAPH_MODEL", "GEMINI_IMAGE_MODEL")
+
+
+@pytest.fixture(autouse=True)
+def defaults_only():
+    """Load the module without the developer's overrides, from the shell or from .env."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in MODEL_VARS:
+            patch.delenv(name, raising=False)
+        patch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
+        importlib.reload(models)
+        yield
+    importlib.reload(models)
 
 
 def test_default_model_ids():
@@ -31,8 +46,4 @@ def test_main_tier_keeps_default_thinking():
 @pytest.mark.parametrize("override, expected", [("gemini-x", "gemini-x"), ("", "gemini-4-helium")])
 def test_graph_model_env_override(monkeypatch, override, expected):
     monkeypatch.setenv("GEMINI_GRAPH_MODEL", override)
-    try:
-        assert importlib.reload(models).GRAPH_MODEL == expected
-    finally:
-        monkeypatch.delenv("GEMINI_GRAPH_MODEL")
-        importlib.reload(models)
+    assert importlib.reload(models).GRAPH_MODEL == expected

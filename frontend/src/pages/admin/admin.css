@@ -51,6 +51,11 @@
   text-align: left;
 }
 
+/* Inset: the series group clips its overflow. */
+.admin-series-header:focus-visible {
+  outline-offset: -3px;
+}
+
 .admin-error,
 .confirm-error {
   color: var(--error);

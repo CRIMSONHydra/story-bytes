@@ -7,8 +7,11 @@ Local-first toolkit for reading novels (EPUB) and comics (CBZ/CBR) with a **spoi
 - **Spoiler-safe RAG chat** — three modes (recall, foreshadowing analysis, theory), grounded answers with citations, a confidence signal, and a fail-closed spoiler guard. Retrieval is bounded server-side by your reading position.
 - **Catch-me-up recap** — a "story so far" up to chapter N, with opt-in, spoiler-safe foreshadowing emphasis (setup + a vetted hint; the payoff is never revealed).
 - **Chapter-versioned knowledge graph** — entities, relationships, events, and plot threads, all gated so an unrevealed entity is a 404, not a leak. Browsable in an interactive graph UI.
+- **Reading position** — the chapter you are on and the furthest you have read are tracked separately and can be edited; the spoiler boundary defaults to the furthest.
 - **Multi-profile** — local reader profiles; reading progress and chat scope follow the selected profile.
+- **Optional accounts** — `AUTH_MODE=accounts` adds login and private libraries.
 - **Async self-serve ingestion** — upload an EPUB/CBZ/CBR/**TXT/MD/PDF**; the pipeline (extract → embed → tag/enrich images) runs in the background with live progress. Manage chapters (rename, reorder, front-matter, paste-append) with a pre-flight cost estimate.
+- **Break-less uploads are confirmed** — a file with no chapter breaks waits until you say whether it is the next chapter of a story or a new volume.
 - **Character cast + AI portraits** — spoiler-safe generated portraits (Nano-Banana) built only from appearance facts revealed up to your chapter; cached, capped, private.
 - **Fan theories** — paste a theory; it's classified so only parts about chapters you've read can ever surface in theory-mode chat (default-deny). Internet fetching is intentionally not shipped (ToS) — paste covers it.
 - **Operable** — structured error envelope + request ids, pino logging, admin auth, rate limits, and read-time LLM cost accounting.
@@ -27,6 +30,9 @@ Or run the pre-built image from Docker Hub (tags `latest` and `sha-<short commit
 docker pull naverdo/story-bytes:latest
 APP_IMAGE=naverdo/story-bytes:latest docker compose up --no-build
 ```
+
+**Caveat:** `latest` on Docker Hub changes only when CI pushes from `master`. Until it has pushed an image
+built from this code, `latest` is an older build that does not match this README, so build locally.
 
 The library starts empty. `scripts/seed_demo.sh` downloads a public-domain book from Project Gutenberg
 and uploads it (needs a real `GEMINI_API_KEY`).
@@ -78,10 +84,13 @@ pnpm install
 ```
 backend/          Express API (TypeScript)
 frontend/         React + Vite client
-ingestion/        Python pipelines (EPUB parsing, comic OCR, embeddings)
+ingestion/        Python pipelines (extraction, loading, embeddings, knowledge graph)
+eval/             Spoiler-leak and helpfulness harness (manual)
 db/               SQL schema & migrations
 docker/           nginx, supervisor, start script
-dataset/          Source EPUBs/comics (git-ignored)
+scripts/          Schema drift check, PostgreSQL volume upgrade, demo seed
+data/             Asset store (DATA_DIR): story images, portraits, pending uploads (git-ignored)
+dataset/          Source EPUBs/comics for command-line ingestion (git-ignored)
 processed/        JSON output from ingestion (git-ignored)
 ```
 
@@ -101,7 +110,7 @@ processed/        JSON output from ingestion (git-ignored)
 | Node.js | 26+ | Backend API & frontend build |
 | [pnpm](https://pnpm.io/) | 12+ | Package management |
 | Python | 3.14+ | Data ingestion pipelines |
-| [uv](https://github.com/astral-sh/uv) | latest | Python package/venv manager |
+| [uv](https://github.com/astral-sh/uv) | 0.14 | Python package/venv manager |
 | PostgreSQL | 18+ | Primary database (local dev only) |
 | pgvector | 0.8+ | Vector similarity search extension |
 
@@ -151,7 +160,8 @@ By default (`AUTH_MODE=local`) there is no login: one library, several reading p
   Put HTTPS in front, or set `COOKIE_SECURE=false` knowing that cookies and passwords then cross the
   network unencrypted. The server warns at boot when nothing in its configuration suggests HTTPS.
 - Signup is limited to 5 an hour per address. Logging in again ends the session the browser presented.
-- There is no login page yet, so this mode is API-only for now.
+- There is no billing or per-account quota beyond the rate limits and portrait cap, so keep signup
+  closed on a server others can reach.
 
 Apply the migrations first (`pnpm build && node backend/dist/scripts/migrate.js`, which reads the root
 `.env`; Docker does this at every start).
@@ -214,6 +224,12 @@ scripts/upgrade_pg_volume.sh                              # PostgreSQL 18 volume
 docker compose up -d --build                              # applies the migrations on start
 ```
 
+**Fan theories from an old install.** If your database is older than chapter-scoped theories (its
+`external_knowledge` table has no `max_chapter_order` column), the first start deletes every stored
+theory: none can be checked for spoilers. The upgrade script's dump in `backups/` still holds them, so
+keep that file if you want the text:
+`docker compose exec -T db pg_restore --data-only -t external_knowledge -f - < backups/<file>.dump > theories.sql`
+
 If your `.env` set `DATA_DIR`, images and pending uploads are in that folder instead (a relative one is
 under `/app`): copy it too, with `docker compose cp app:/app/<DATA_DIR>/. ./data/`, and check that
 `data/` holds what you expect **before** `docker compose down`. The new setup always uses `/app/data`.
@@ -222,9 +238,21 @@ The upgrade script dumps the database to `backups/`, moves the old cluster to `p
 the same volume, restores into a new PostgreSQL 19 cluster and compares row counts. It deletes nothing;
 remove both copies yourself once you are satisfied.
 
-The first start after upgrading runs every migration over your existing database. Stored vectors, fan
-theories and reader edits are kept. Chapters still titled like front matter ("Cover", "Characters", …)
+The first start after upgrading runs every migration over your existing database. Stored vectors and
+reader edits are kept, as are fan theories saved with a chapter scope. Chapters still titled like front matter ("Cover", "Characters", …)
 are flagged as such once; unflag any you want back in chapter management.
+
+**Databases from before 1536-dimension embeddings** (768-dim vectors): the migrations delete every old
+vector, and fan theories saved without a chapter scope, since neither can be converted. Re-embed the text
+afterwards, or search finds nothing:
+
+```bash
+uv run --project ingestion python ingestion/backfill_embeddings.py --all
+# in Docker:  docker compose exec -u app app uv run --project ingestion python ingestion/backfill_embeddings.py --all
+```
+
+Image vectors are filled in when a book is loaded again with image tagging (`load_to_db.py --tag-images`,
+default diff mode; an upload through the Admin page does this). Paste lost theories again.
 
 #### Reaching it from other machines
 
@@ -271,8 +299,10 @@ Schema changes go in `db/migrations/` (safe to replay: guard every statement) an
 
 ### Ingest Content
 
-The simplest path is the **Admin page** (http://localhost → Admin): upload an EPUB/CBZ/CBR and watch
-the async job progress. Or run the pipeline steps directly under the locked project env:
+The simplest path is the **Admin page** (http://localhost → Admin): upload an EPUB/CBZ/CBR/TXT/MD/PDF and
+watch the async job progress. When a file has no chapter breaks, the page asks whether it is the next
+chapter of a story or a new volume; unanswered uploads stay in a pending list for 7 days. If a confirmed
+load fails after writing content, it can only be resumed into the same target. Or run the pipeline steps directly under the locked project env:
 
 ```bash
 uv run --project ingestion python ingestion/epub/extract_epub.py dataset/<book_folder> -o processed -v
@@ -334,6 +364,7 @@ Nor is one known by a title and a single name ("Lord Greyrat"), since that could
 | GET/PUT | `/api/stories/:storyId/progress` | Current position and furthest chapter read (per profile) |
 | GET | `/api/stories/:storyId/series-chapters` · `/api/series` | Cross-volume / series listing |
 | GET/POST/PUT/DELETE | `/api/users`, `/api/users/:id` | Profiles CRUD (M4) |
+| POST/GET | `/api/auth/signup` · `/login` · `/logout` · `/me` · `/config` | Accounts (see above) |
 | POST | `/api/admin/ingest` | **Async** upload → `202 {jobId}` (M5); optional `seriesTitle`, `volumeNumber`, `targetStoryId`, `title` |
 | POST | `/api/admin/jobs/:jobId/confirm` | A file without chapter breaks waits (`awaiting_confirmation`): `{as:'chapter', storyId, title?}` or `{as:'volume', seriesTitle?, volumeNumber?}` |
 | GET | `/api/jobs/:jobId` | Ingest job status + progress events (M5); script stderr only for admins |
@@ -362,8 +393,8 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ### Running Tests
 
 ```bash
-pnpm test                                              # backend (589) + frontend (112) via pnpm -r
-uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests
+pnpm test                                              # backend (609) + frontend (189) via pnpm -r
+uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (597)
 # set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both
@@ -373,15 +404,22 @@ Backend tests use Vitest + Supertest (`backend/src/__tests__/`); frontend uses V
 Library + jsdom (`*.test.tsx` beside the code).
 
 The real-Postgres integration suite (`backend/src/__integration__/`, spoiler canary sweep) creates and drops
-its own `story_bytes_it_*` database on the given server, and skips when `TEST_DATABASE_URL` is unset:
+its own `story_bytes_it_*` database on the given server (220 tests), and skips when `TEST_DATABASE_URL` is unset:
 
 ```bash
 TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:5433/postgres pnpm --filter backend test:integration
 ```
 
+### Evaluating spoiler safety
+
+`eval/run_eval.py` probes a running server with a real Gemini key and grades the answers (not part of CI).
+Exit 0 passes, 1 means a leak or too little help, 2 means the run could not be judged. See
+[`eval/README.md`](eval/README.md).
+
 ### CI/CD
 
-GitHub Actions (actions pinned by commit) runs on every push/PR:
+GitHub Actions (actions pinned by commit) runs on pushes to `master` and `feat/**`, on pull
+requests, and on manual dispatch:
 1. **test** — lint → build → migration replay and schema drift check → unit and integration tests →
    ruff over `ingestion/` and `eval/` → Python tests
 2. **image** — build the image once, start it with `docker compose`, assert it migrated, the job queue

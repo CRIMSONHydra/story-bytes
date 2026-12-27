@@ -1,4 +1,5 @@
 import argparse
+import html.entities
 import logging
 import posixpath
 import re
@@ -7,8 +8,9 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence
 from urllib.parse import unquote, urljoin
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag, UnicodeDammit
 from ebooklib import ITEM_DOCUMENT, ITEM_IMAGE, epub
+from lxml import etree
 
 try:  # dual import: package (pytest / -m) vs standalone CLI
     from ingestion.extractor_common import ImageWriter, run_extraction, volume_hint, write_output
@@ -58,32 +60,94 @@ def flatten_toc(toc: Sequence) -> list:
     return items
 
 
-BLOCK_TAGS = frozenset({"p", "div", "section", "article", "blockquote", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr"})
+# Anything a browser lays out on its own line: words never run together across these.
+BLOCK_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "caption", "center", "dd", "div", "dl", "dt", "figcaption",
+    "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "pre",
+    "section", "table", "td", "th", "tr", "ul",
+})
 SCENE_BREAK_RE = re.compile(r"^\s*(\*{3,}|[—–-]{3,}|#\s*#\s*#)\s*$")
+# A drop cap set in its own block: one capital, perhaps behind an opening quote.
+DROP_CAP_RE = re.compile(r"[\"'“‘]?[A-Z]")
+DROP_CAP_MARK_RE = re.compile(r"drop-?cap|initial|first-letter", re.IGNORECASE)  # in class names
+# In a style only the property that makes a drop cap counts: "initial" there is also a CSS reset value.
+DROP_CAP_STYLE_RE = re.compile(r"(?:^|;)\s*(?:-\w+-)?initial-letter\s*:", re.IGNORECASE)
+DROP_CAP_WRAPPERS = frozenset({"span", "b", "big"})
+
+
+def is_drop_cap_markup(node: NavigableString) -> bool:
+    """True if the text is wrapped inline, or its block or a wrapper is classed or styled as a drop cap."""
+    for tag in node.parents:
+        if (tag.name.lower() in DROP_CAP_WRAPPERS or DROP_CAP_MARK_RE.search(str(tag.get("class", "")))
+                or DROP_CAP_STYLE_RE.search(str(tag.get("style", "")))):
+            return True
+        if tag.name.lower() in BLOCK_TAGS:
+            # A drop-cap container may hold its own paragraph.
+            return bool(tag.parent and DROP_CAP_MARK_RE.search(str(tag.parent.get("class", ""))))
+    return False
+
+
+XML_ENTITIES = frozenset({"amp", "lt", "gt", "quot", "apos"})
+
+
+def document_markup(item: epub.EpubHtml) -> str | bytes:
+    """The document as written. ebooklib's get_content() re-indents it, which puts whitespace between
+    adjacent inline elements (drop caps); it is only the fallback for documents that are not XML."""
+    source = UnicodeDammit(item.content, ["utf-8"]).unicode_markup if item.content else None
+    if not source:
+        return item.get_content()
+    source = re.sub(r"^\s*<\?xml[^>]*\?>", "", source)
+    # HTML's named entities are undefined in XML, where the parser would silently drop them.
+    source = re.sub(
+        r"&([A-Za-z][A-Za-z0-9]*);",
+        lambda m: m[0] if m[1] in XML_ENTITIES else html.entities.html5.get(f"{m[1]};", m[0]),
+        source,
+    )
+    try:
+        etree.fromstring(source.encode("utf-8"), etree.XMLParser(resolve_entities=False, no_network=True))
+    except etree.XMLSyntaxError:
+        return item.get_content()
+    return source
 
 
 def extract_blocks_from_html(
     item: epub.EpubHtml, anchors: frozenset = frozenset(), positions: Optional[Dict[str, int]] = None
 ) -> List[dict]:
     """Blocks of one document. For each id in `anchors`, `positions` gets the block index it starts at."""
-    soup = BeautifulSoup(item.get_content(), "lxml-xml")
+    soup = BeautifulSoup(document_markup(item), "lxml-xml")
     body = soup.body or soup
     blocks: List[dict] = []
     paragraphs: List[str] = []  # accumulates paragraphs within a text block
-    buffer: List[str] = []  # accumulates words within a paragraph
+    buffer: List[str] = []  # the paragraph's text nodes, exactly as written
+    owner = None  # the block element the last buffered text belongs to
+    marked = False  # the buffered paragraph carries drop-cap markup
+    drop_cap = False  # the last paragraph is a lone marked capital, awaiting the rest of its word
+    spaced = False  # a space was written after that capital
 
     def flush_paragraph() -> None:
+        nonlocal marked, drop_cap, spaced
         if buffer:
-            text = normalise_whitespace(" ".join(buffer))
+            raw = "".join(buffer)
+            text = normalise_whitespace(raw)
             if text:
                 # Detect scene breaks like *** or ---
                 if SCENE_BREAK_RE.match(text):
                     buffer.clear()  # or flush_text() re-enters here with the same words forever
                     flush_text()
                     blocks.append({"type": "text", "text": "***"})
+                elif paragraphs and drop_cap and text[0].islower():
+                    # A written space ("I" + " was") is a word break; indentation is not.
+                    gap = " " if spaced or raw.startswith((" ", "\xa0")) else ""
+                    paragraphs[-1] += gap + text
+                    drop_cap = False
                 else:
                     paragraphs.append(text)
+                    drop_cap = marked and DROP_CAP_RE.fullmatch(text) is not None
+                    # Trailing space with a line break in it is indentation, not a word break.
+                    tail = raw[len(raw.rstrip()):]
+                    spaced = bool(tail) and "\n" not in tail
             buffer.clear()
+            marked = False
 
     def flush_text() -> None:
         flush_paragraph()
@@ -93,11 +157,22 @@ def extract_blocks_from_html(
 
     for node in body.descendants:
         if isinstance(node, NavigableString):
+            if isinstance(node, Comment):
+                continue
             if node.parent and node.parent.name and node.parent.name.lower() in {"script", "style"}:
                 continue
-            text = normalise_whitespace(str(node))
-            if text:
-                buffer.append(text)
+            # Inline elements (drop caps, italics) do not separate words; blocks do.
+            text = str(node)
+            if text.strip():
+                block = node.find_parent(list(BLOCK_TAGS))
+                if buffer and block is not owner:
+                    # Before the block's own leading space, so the drop-cap check still sees it.
+                    buffer.append(" ")
+                owner = block
+                marked = marked or is_drop_cap_markup(node)
+            elif not buffer:
+                continue  # indentation between blocks: a paragraph starts at its first text
+            buffer.append(text)
         elif isinstance(node, Tag) and node.name:
             tag = node.name.lower()
             anchor = node.get("id") or (node.get("name") if tag == "a" else None)

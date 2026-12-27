@@ -11,6 +11,14 @@ on:
 permissions:
   contents: read
 
+# One run per ref at a time. A superseded pull-request run is cancelled; on branches the running one
+# finishes first and only the newest waits, so an older master run can never push `latest` after a
+# newer one. A manual run publishes nothing, so it takes a group of its own: in the ref's group it would
+# replace a waiting push, which then never publishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -91,7 +99,7 @@ jobs:
         run: uv sync --locked --project ingestion
 
       - name: Python lint
-        run: uvx ruff@0.17.8 check ingestion eval db
+        run: uvx ruff@0.17.8 check ingestion eval
 
       # Real-Postgres suite: creates and drops its own database on the service above.
       - name: Integration tests (backend)
