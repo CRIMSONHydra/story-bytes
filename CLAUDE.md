@@ -84,7 +84,7 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 643 unit, 242 integration) · Vitest + React Testing Library +
+- **Testing:** Vitest 5 + Supertest (backend: 645 unit, 244 integration) · Vitest + React Testing Library +
   jsdom (frontend: 189) · pytest (ingestion and eval: 727)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
@@ -113,9 +113,9 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 643, frontend 205
+pnpm test                  # Unit suites (pnpm -r): backend 645, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 242 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 244 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
   uv run --project ingestion python -m pytest ingestion/tests -q   # 727 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
@@ -247,9 +247,10 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   chapter, else furthest chapter read (never the current position), else `-1` (nothing visible), clamped to the story's last chapter.
 - Summaries (`services/summaryService.ts`) use the "story so far" prompt in `promptBuilder.ts`. Bump
   `SUMMARY_PROMPT_VERSION` when it changes; it is part of the cache key.
-- Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical),
-  which checks proper names (containing an uppercase letter) only;
-  a name that already occurs in the text read so far (`services/readText.ts`) is never a leak.
+- Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical).
+  A name with an uppercase letter matches case-sensitively (4+ characters), an all-lowercase one
+  case-insensitively (5+ characters); a name that already occurs, by the same case rule, in the text read
+  so far (`services/readText.ts`) is never a leak.
   Foreshadowing answers also pass `checkPayoffLeak`. Both fail closed.
 - Readers only see foreshadow links with `guard_status = 'clean'` and `prompt_version >= 2`.
 - `services/llm.ts` callers state `tier: 'main' | 'lite'`; lite uses minimal thinking.

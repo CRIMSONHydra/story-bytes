@@ -128,10 +128,21 @@ describe('answerGuard.checkFutureEntityMentions', () => {
     expect(await check('Then Hope arrived.')).toBe(true);
   });
 
-  it('never flags an all-lowercase name or alias, and does not search for it', async () => {
-    world([row('e1', 'watcher', 9), row('e2', 'Masked Man', 1, 'demon race', 9)]);
-    expect(await check('The Watcher stirs, and the watcher of the demon race.')).toBe(false);
-    expect(callFor('chapter_blocks')).toBeUndefined();
+  it('matches all-lowercase names in any case, from 5 characters', async () => {
+    world([row('e1', 'watcher', 9), row('e2', 'seer', 9)]);
+    expect(await check('The Watcher stirs.')).toBe(true);
+    expect(await check('the watcher stirs.')).toBe(true);
+    expect(await check('A seer spoke.')).toBe(false);
+  });
+
+  it('flags a future lowercase alias that the read text does not hold', async () => {
+    world([row('e1', 'Masked Man', 1, 'midwife', 9)]);
+    expect(await check('The Midwife left.')).toBe(true);
+  });
+
+  it('passes a lowercase alias the read-text search finds', async () => {
+    world([row('e1', 'Masked Man', 1, 'midwife', 9)], ['story-1'], [], [], ['midwife']);
+    expect(await check('The midwife left.')).toBe(false);
   });
 
   it('logs the blocked name', async () => {
@@ -222,21 +233,22 @@ describe('answerGuard.checkFutureEntityMentions', () => {
   });
 
   it('searches every candidate in one query and flags any not found', async () => {
-    const rows = [row('e1', 'Earth', 9), row('e2', 'Midwife', 9), row('e3', 'Earth', 9)];
+    const rows = [row('e1', 'Earth', 9), row('e2', 'midwife', 9), row('e3', 'Earth', 9)];
     world(rows, ['story-1'], [], [], ['Earth']);
-    expect(await check('A Midwife from Earth.')).toBe(true);
+    expect(await check('A midwife from Earth.')).toBe(true);
     const calls = query.mock.calls.filter(([sql]) => sql.includes('chapter_blocks'));
     expect(calls).toHaveLength(1);
     expect(calls[0][1]).toEqual([
-      ['Earth', 'Midwife'],
-      ['(?<![[:alnum:]_])Earth(?![[:alnum:]_])', '(?<![[:alnum:]_])Midwife(?![[:alnum:]_])'],
+      ['Earth', 'midwife'],
+      ['(?<![[:alnum:]_])Earth(?![[:alnum:]_])', '(?<![[:alnum:]_])midwife(?![[:alnum:]_])'],
+      [true, false],
       ['story-1'],
       'story-2',
       3,
     ]);
 
-    world(rows, ['story-1'], [], [], ['Earth', 'Midwife']);
-    expect(await check('A Midwife from Earth.')).toBe(false);
+    world(rows, ['story-1'], [], [], ['Earth', 'midwife']);
+    expect(await check('A midwife from Earth.')).toBe(false);
   });
 
   it('fails CLOSED when the read-text search throws', async () => {
