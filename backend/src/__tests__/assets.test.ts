@@ -59,7 +59,7 @@ const expectImageHeaders = (headers: Record<string, string>, mime: string) => {
   expect(headers['content-type']).toContain(mime);
   expect(headers['x-content-type-options']).toBe('nosniff');
   expect(headers['content-security-policy']).toBe("default-src 'none'");
-  expect(headers['cache-control']).toContain('public');
+  expect(headers['cache-control']).toContain('private'); // never a shared cache: the library may be claimed by an account
 };
 
 const storyImage = (path: string) =>
