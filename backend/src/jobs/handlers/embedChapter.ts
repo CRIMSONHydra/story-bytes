@@ -10,6 +10,8 @@ export const runEmbedChapter = async (
   jobId: string,
   data: EmbedChapterJobData,
   signal?: AbortSignal,
+  /** pg-boss will run the job again if this attempt fails. */
+  retriesLeft = false,
 ): Promise<void> => {
   const ev = (event: string, message?: string) =>
     recordJobEvent(jobId, { queue: QUEUE_EMBED_CHAPTER, event, stage: 'embed', message });
@@ -23,8 +25,10 @@ export const runEmbedChapter = async (
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error({ err: error, jobId, chapterId: data.chapterId }, 'Chapter embedding failed');
-    const failed = await setIngestStatus(jobId, 'failed', { error: message });
-    await ev(failed ? 'failed' : 'cancelled', message);
+    // Not terminal while a retry is due: pollers stop at 'failed'. An aborted attempt has no retry to wait for.
+    const retrying = retriesLeft && !signal?.aborted;
+    const recorded = await setIngestStatus(jobId, retrying ? 'queued' : 'failed', { error: message });
+    await ev(recorded ? (retrying ? 'retry' : 'failed') : 'cancelled', message);
     throw error;
   }
 };

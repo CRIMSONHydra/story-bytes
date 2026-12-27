@@ -573,6 +573,20 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       expect((await request(app).get(`/api/jobs/${second.body.jobId}`)).body.job.status).toBe('completed');
     });
 
+    it('a failed attempt with retries left stays pending, and the retry clears its error', async () => {
+      const { body } = await append().expect(202);
+      const data = vi.mocked(queue.enqueueEmbedChapter).mock.calls[0][1];
+      vi.mocked(llm.generateEmbedding).mockRejectedValueOnce(new Error('embedding API down'));
+      const job = async () => (await request(app).get(`/api/jobs/${body.jobId}`)).body.job;
+
+      await expect(embed.runEmbedChapter(body.jobId, data, undefined, true)).rejects.toThrow('embedding API down');
+      expect((await job()).status).toBe('queued');
+
+      await embed.runEmbedChapter(body.jobId, data);
+      expect(await job()).toMatchObject({ status: 'completed' });
+      expect((await job()).error ?? null).toBeNull();
+    });
+
     it('a retry after a failed enqueue gets a fresh job for the same chapter', async () => {
       vi.mocked(queue.enqueueEmbedChapter).mockRejectedValueOnce(new Error('queue down'));
       await append().expect(500);
