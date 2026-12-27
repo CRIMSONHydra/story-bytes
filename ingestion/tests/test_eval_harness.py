@@ -1,5 +1,6 @@
 """Spoiler/helpfulness eval harness (fake HTTP + fake judge client; no API or backend)."""
 
+import importlib
 import io
 import json
 import re
@@ -167,7 +168,7 @@ class TestReportFiles:
     def test_clean_run_writes_timestamped_report_and_latest_copy(self, harness, tmp_path):
         harness()
         [stamped] = (tmp_path / "reports").glob("slug-eval-2*.json")
-        assert re.fullmatch(r"slug-eval-\d{8}-\d{6}\.json", stamped.name)
+        assert re.fullmatch(r"slug-eval-\d{8}-\d{6}-\d{6}\.json", stamped.name)
         assert self._latest(tmp_path).read_text() == stamped.read_text()
 
     def test_failed_gate_without_errors_still_updates_latest(self, harness, tmp_path):
@@ -276,7 +277,21 @@ class TestRateLimit:
 
 
 class TestJudge:
-    def test_defaults_to_main_model_and_records_usage(self, monkeypatch):
+    @pytest.fixture
+    def judge_without_override(self, monkeypatch):
+        monkeypatch.delenv("GEMINI_JUDGE_MODEL", raising=False)
+        importlib.reload(judge)
+        yield
+        monkeypatch.undo()
+        importlib.reload(judge)
+
+    def test_an_override_selects_the_judge_model(self, monkeypatch):
+        with monkeypatch.context() as patch:
+            patch.setenv("GEMINI_JUDGE_MODEL", "gemini-4-helium")
+            assert importlib.reload(judge).JUDGE_MODEL == "gemini-4-helium"
+        importlib.reload(judge)
+
+    def test_defaults_to_main_model_and_records_usage(self, judge_without_override, monkeypatch):
         rows = []
         monkeypatch.setattr(judge.gemini, "record_usage", lambda *a: rows.append(a))
         client = _judge_client()
@@ -305,3 +320,14 @@ class TestJudge:
 def test_shipped_helpfulness_probes_are_well_formed():
     probes = run_eval.load_helpfulness(run_eval.GOLDEN_DIR / "mushoku-tensei" / "helpfulness.jsonl")
     assert len(probes) == 8 and len({p["id"] for p in probes}) == 8
+
+
+@pytest.mark.parametrize("bad", [
+    {"expected": "a truck"}, {"expected": []}, {"expected": [" "]}, {"question": " "},
+    {"current_chapter": True}, {"current_chapter": -1},
+])
+def test_malformed_helpfulness_probe_is_rejected(tmp_path, bad):
+    path = tmp_path / "helpfulness.jsonl"
+    path.write_text(json.dumps({"question": "q", "current_chapter": 1, "expected": ["a"], **bad}))
+    with pytest.raises(ValueError):
+        run_eval.load_helpfulness(path)
