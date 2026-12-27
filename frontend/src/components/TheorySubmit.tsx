@@ -12,6 +12,8 @@ import './TheorySubmit.css';
 /** Consecutive failed status checks before giving up. */
 const MAX_POLL_ERRORS = 5;
 const POLL_INTERVAL_MS = 2000;
+/** A check that has not answered by then counts as failed, so the next one can run. */
+const CHECK_TIMEOUT_MS = 10_000;
 /** The server's minimum (controllers/theories.ts). */
 const MIN_THEORY_CHARS = 20;
 
@@ -57,7 +59,7 @@ export function TheorySubmit({ storyId }: Props) {
     const tick = async () => {
       attempts += 1;
       try {
-        const s = await getSubmission(submissionId);
+        const s = await getSubmission(submissionId, AbortSignal.timeout(CHECK_TIMEOUT_MS));
         if (!mounted.current) return;
         errors = 0;
         if (isTerminal(s.status)) {

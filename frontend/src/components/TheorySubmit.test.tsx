@@ -56,6 +56,13 @@ describe('TheorySubmit polling', () => {
     expect(submitTheory).not.toHaveBeenCalled();
   });
 
+  it('bounds each check, so a stalled one cannot stop the polling', async () => {
+    vi.mocked(getSubmission).mockReturnValue(new Promise(() => {}));
+    render(<TheorySubmit storyId="s1" />);
+    await submit();
+    expect(getSubmission).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal));
+  });
+
   it('does not check again while a check is still unanswered', async () => {
     vi.mocked(getSubmission).mockReturnValue(new Promise(() => {}));
     render(<TheorySubmit storyId="s1" />);
