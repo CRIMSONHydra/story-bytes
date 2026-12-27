@@ -155,6 +155,13 @@ class TestRelinkSeries:
         _relink(pg, v2)
         assert _root(pg, other) is None and _links(pg) == set()
 
+    def test_a_short_alias_the_identity_also_goes_by_is_not_a_full_name(self, pg):
+        v1, v2 = _volume(pg, 1), _volume(pg, 2)
+        _entity(pg, v1, "Paul Greyrat", aliases=[("Paul", 1)])
+        other = _entity(pg, v2, "Paul Smith", aliases=[("Paul", 1)])
+        _relink(pg, v2)
+        assert _root(pg, other) is None and _links(pg) == set()
+
     @pytest.mark.parametrize("canonical, aliases", [
         ("Aisha Greyrat", [("Miss Greyrat", 1)]),
         ("Miss Greyrat", []),

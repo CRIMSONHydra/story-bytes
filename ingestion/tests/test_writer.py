@@ -342,3 +342,17 @@ def test_replacing_a_chapter_nothing_later_depends_on_reopens_nothing(pg):
         writer.delete_chapter_rows(cur, story_id, 1)
     status = dict(_rows(pg, "SELECT chapter_order, status FROM kg_extraction_runs WHERE story_id = %s", story_id))
     assert status == {1: "succeeded", 2: "succeeded"}
+
+
+@pytest.mark.parametrize("own_text, expected", [("Nobody here.", "pending"), ("Aria, the Silver Fox.", "succeeded")])
+def test_a_dropped_alias_reopens_the_next_chapter_that_writes_it(pg, own_text, expected):
+    story_id = _story(pg, own_text, "The silver fox ran.")
+    with pg, pg.cursor() as cur:
+        aria = writer.upsert_entity(cur, story_id, "Aria", "character", None, 1)
+        writer.add_aliases(cur, aria, ["Silver Fox"], 1)
+        writer.add_evidence(cur, story_id, "entity", aria, 2, None, "The silver fox ran.")
+        for order in (1, 2):
+            writer.mark_run(cur, story_id, order, "graph", "m", 1, "succeeded", content_hash="h")
+        writer.delete_chapter_rows(cur, story_id, 1)
+    status = dict(_rows(pg, "SELECT chapter_order, status FROM kg_extraction_runs WHERE story_id = %s", story_id))
+    assert status == {1: "succeeded", 2: expected}
