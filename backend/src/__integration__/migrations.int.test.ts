@@ -146,4 +146,19 @@ describe.skipIf(!hasDb)('migration replay (real Postgres)', () => {
     await pool.query(readFileSync(file, 'utf8').split('-- Down Migration')[0]);
     expect(await state()).toEqual(expected);
   });
+
+  it('022 creates the per-account portrait count for a database that ran the earlier 018', async () => {
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
+    await migrate('up', 22); // everything before 022
+    await pool.query('DROP TABLE image_generation_account_days'); // as the earlier 018 left it
+
+    expect((await migrate('up')).map((m) => m.name)).toEqual(['1700000000022_account_image_days']);
+
+    const insert = `INSERT INTO image_generation_account_days (account_id, day, used)
+      VALUES ('00000000-0000-0000-0000-0000000000a1', CURRENT_DATE, 1)`;
+    await expect(pool.query(insert)).resolves.toBeDefined();
+    const file = resolve(__dirname, '../../../db/migrations/1700000000022_account_image_days.sql');
+    await pool.query(readFileSync(file, 'utf8').split('-- Down Migration')[0]);
+    expect(await value('SELECT used FROM image_generation_account_days')).toBe(1);
+  });
 });

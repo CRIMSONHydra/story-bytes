@@ -149,7 +149,8 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   `job_events` (async ingestion; pg-boss owns its own `pgboss.*` schema), `llm_usage` (token accounting).
   Accounts: `accounts`, `sessions`, `image_generation_account_days`. Also `knowledge_documents`,
   `theory_submissions`, `rag_traces`, `entity_appearance_facts`, `generated_images`, `image_generation_days`.
-- Migrations run `1700000000000` to `1700000000021` (`db/migrations/`): `..._legacy_front_matter` (012) is a
+- Migrations run `1700000000000` to `1700000000022` (`db/migrations/`; 022 re-creates the per-account
+  portrait count for databases that ran an earlier 018): `..._legacy_front_matter` (012) is a
   data-only backfill of `is_front_matter`; 013 series graph, 014 missing portraits, 015 job queue, 016 upload
   confirmation, 017 reading position, 018 accounts, 019 foreign-key indexes, 020
   clears image enrichment so it is redone with the name filter (a backfill restores it), 021 un-flags
