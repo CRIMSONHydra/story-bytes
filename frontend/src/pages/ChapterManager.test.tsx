@@ -93,3 +93,49 @@ describe('ChapterManager append', () => {
     await vi.waitFor(() => expect(calls.find((c) => c.method === 'PATCH')?.body).toEqual({ title: 'New' }));
   });
 });
+
+describe('ChapterManager retry', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('follows the job anew when a retry is answered with the same one', async () => {
+    let asked = 0;
+    mockApi([
+      [/chapters\/manage/, () => ({ chapters: [] })],
+      [/POST .*\/chapters$/, accepted],
+      [/jobs\/j1$/, () => {
+        asked += 1;
+        return { job: { jobId: 'j1', status: asked === 1 ? 'failed' : 'completed', error: null }, events: [] };
+      }],
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/story/s1/manage']}>
+        <Routes><Route path="/story/:storyId/manage" element={<ChapterManager />} /></Routes>
+      </MemoryRouter>,
+    );
+    await submit();
+    await userEvent.click(await screen.findByRole('button', { name: /retry embedding/i }));
+    expect(await screen.findByText('Chapter 4 embedded and searchable.')).toBeInTheDocument();
+  });
+
+  it('drops the retry once its chapter is deleted', async () => {
+    vi.stubGlobal('confirm', () => true);
+    mockApi([
+      [/chapters\/manage/, () => ({
+        chapters: [{ chapterId: 'c', order: 4, title: 'T', isFrontMatter: false, blockCount: 1 }],
+      })],
+      [/POST .*\/chapters$/, accepted],
+      [/jobs\/j1$/, () => ({ job: { jobId: 'j1', status: 'failed', error: null }, events: [] })],
+      [/DELETE/, () => ({ deleted: true, annotationCount: 0 })],
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/story/s1/manage']}>
+        <Routes><Route path="/story/:storyId/manage" element={<ChapterManager />} /></Routes>
+      </MemoryRouter>,
+    );
+    await submit();
+    await screen.findByRole('button', { name: /retry embedding/i });
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await vi.waitFor(() =>
+      expect(screen.queryByRole('button', { name: /retry embedding/i })).not.toBeInTheDocument());
+  });
+});
