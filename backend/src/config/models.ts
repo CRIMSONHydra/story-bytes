@@ -21,11 +21,19 @@ export type ModelTier = 'main' | 'lite';
 export const modelFor = (tier: ModelTier): string => (tier === 'lite' ? LITE_MODEL : MAIN_MODEL);
 
 /**
- * Thinking config for a call: minimal for the lite tier (short classification-style JSON), the
- * model's own default (undefined) for the main tier.
+ * Models known to accept MINIMAL thinking (docs/model-trial-2026-12.md). Others, e.g. gemini-3.8-flash,
+ * reject the request, so they keep their default.
+ */
+const MINIMAL_THINKING_MODELS = new Set(['gemini-3.5-flash-lite', 'gemini-4-helium']);
+
+/**
+ * Thinking config for a call: minimal for the lite tier (short classification-style JSON) where its
+ * model accepts that, else the model's own default (undefined).
  */
 export const thinkingConfigFor = (tier: ModelTier): ThinkingConfig | undefined =>
-  tier === 'lite' ? { thinkingLevel: ThinkingLevel.MINIMAL } : undefined;
+  tier === 'lite' && MINIMAL_THINKING_MODELS.has(modelFor(tier))
+    ? { thinkingLevel: ThinkingLevel.MINIMAL }
+    : undefined;
 
 /**
  * Embedding model. Migrated to gemini-embedding-2 (MRL, multimodal, 8192-token input, better MTEB):
