@@ -230,6 +230,17 @@ class TestInlineText:
     def test_a_written_space_after_an_own_block_letter_is_kept(self, tmp_path):
         assert _paragraphs(tmp_path, "<div><span>I</span></div><p> was there.</p>") == ["I was there."]
 
+    def test_a_space_written_after_the_letter_is_kept(self, tmp_path):
+        assert _paragraphs(tmp_path, '<p class="dropcap">I </p><p>was there.</p>') == ["I was there."]
+        assert _paragraphs(tmp_path, '<p class="dropcap">W\n  </p><p>hen?</p>') == ["When?"]
+
+    def test_a_css_reset_is_not_a_drop_cap(self, tmp_path):
+        body = '<p style="font-weight: initial">I</p><p>had never seen it.</p>'
+        assert _paragraphs(tmp_path, body) == ["I", "had never seen it."]
+
+    def test_the_initial_letter_property_is_a_drop_cap(self, tmp_path):
+        assert _paragraphs(tmp_path, '<p style="-webkit-initial-letter: 3">W</p><p>hen?</p>') == ["When?"]
+
     def test_an_unmarked_lone_letter_is_its_own_paragraph(self, tmp_path):
         assert _paragraphs(tmp_path, "<p>I</p><p>had never seen it.</p>") == ["I", "had never seen it."]
 

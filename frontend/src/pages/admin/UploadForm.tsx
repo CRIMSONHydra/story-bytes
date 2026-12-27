@@ -24,10 +24,11 @@ interface AnsweredJobProps {
 
 /**
  * Follows an answered upload while the form follows another, so its result is not missed. Giving up
- * polling settles nothing: it is shown as still running until the jobs list says how it ended.
+ * polling settles nothing: it is shown as still running until the jobs list, or another check, says how
+ * it ended.
  */
 function AnsweredJob({ jobId, listed, onSettled }: AnsweredJobProps) {
-  const { detail, timedOut } = useJobPoll(jobId, ({ detail, missing }) => {
+  const { detail, timedOut, restart } = useJobPoll(jobId, ({ detail, missing }) => {
     const status = detail?.job.status;
     if (missing || (status !== undefined && hasStopped(status))) onSettled(jobId, status === 'completed');
   });
@@ -39,7 +40,11 @@ function AnsweredJob({ jobId, listed, onSettled }: AnsweredJobProps) {
 
   if (!timedOut) return null;
   const name = detail?.job.filename ?? listed?.filename ?? 'An answered upload';
-  return <p className="upload-status">{name} is still running; reload later to see the result.</p>;
+  return (
+    <p className="upload-status">
+      {name} is still running. <button type="button" className="manage-link" onClick={restart}>Check again</button>
+    </p>
+  );
 }
 
 /** Finished, or back to waiting for the uploader. */

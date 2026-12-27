@@ -13,9 +13,10 @@ permissions:
 
 # One run per ref at a time. A superseded pull-request run is cancelled; on branches the running one
 # finishes first and only the newest waits, so an older master run can never push `latest` after a
-# newer one.
+# newer one. A manual run publishes nothing, so it takes a group of its own: in the ref's group it would
+# replace a waiting push, which then never publishes.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'auto' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
