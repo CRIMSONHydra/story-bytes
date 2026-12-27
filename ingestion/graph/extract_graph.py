@@ -91,7 +91,13 @@ def extract_chapter(client: genai.Client, title: str, order: int, digest: str, t
         if not isinstance(data, dict):
             return None
         for key in _LIST_KEYS:
-            merged[key].extend(item for item in data.get(key) or [] if isinstance(item, dict))
+            items = [] if data.get(key) is None else data[key]
+            usable = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+            # A list that is not one, or holds nothing usable, must not replace the stored rows with
+            # nothing. A stray bad entry among good ones is skipped.
+            if not isinstance(items, list) or (items and not usable):
+                return None
+            merged[key].extend(usable)
     return merged
 
 
