@@ -3,6 +3,11 @@
 import re
 from typing import Optional
 
+try:  # dual import: package (pytest / -m) vs standalone (ingestion/ on sys.path)
+    from ingestion.extractor_common import NUMBER
+except ImportError:  # pragma: no cover - standalone CLI
+    from extractor_common import NUMBER
+
 _TITLES = frozenset({
     "table of contents", "contents", "copyright", "copyrights", "credits", "cover",
     "title", "about the author", "about the authors", "newsletter", "dedication",
@@ -19,8 +24,9 @@ _TITLES = frozenset({
 })
 # "Title" alone is a legitimate chapter name, so it only counts as "Title Page".
 _NEEDS_PAGE_SUFFIX = frozenset({"title"})
+# "Chapter" and "Part" need a number: prose starts lines with "Part of me" too.
 _CHAPTER_LINE = re.compile(
-    r"^(?:(?:chapter|part|prologue|epilogue|interlude|side story|extra chapter|afterword)\b|ch\.)",
+    rf"^(?:(?:chapter|part)\s+{NUMBER}|(?:prologue|epilogue|interlude|side story|extra chapter|afterword)\b|ch\.)",
     re.IGNORECASE,
 )
 _SHORT_TEXT_CHARS = 400

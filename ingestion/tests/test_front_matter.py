@@ -83,3 +83,12 @@ def test_story_titles_about_characters_are_not_front_matter(title):
 ])
 def test_illustration_insert_titles_are_front_matter(title):
     assert is_front_matter(title, LONG_PROSE) is True
+
+
+def test_prose_starting_lines_with_part_or_chapter_is_not_a_listing():
+    prose = "Part of me wanted to stay.\n\nPart of me wanted to run.\n\nChapter of my life, closed."
+    assert is_front_matter("Interlude", prose) is False
+
+
+def test_listing_with_spelled_and_roman_numbers_is_front_matter():
+    assert is_front_matter(None, "Part One\nPart II\nCHAPTER 3\nchapter twenty-one") is True
