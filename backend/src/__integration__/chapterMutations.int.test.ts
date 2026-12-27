@@ -219,6 +219,32 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
   });
 
   describe('reorder', () => {
+    it('introduces an entity at an earlier moved chapter only if that chapter writes its name', async () => {
+      const add = async (name: string) => {
+        const id = await insertRow(pool, 'kg_entities', 'entity_id', {
+          story_id: storyId, entity_type: 'character', canonical_name: name, first_chapter_order: 2,
+        });
+        for (const order of [2, 5]) {
+          await insertRow(pool, 'kg_evidence', 'evidence_id', {
+            story_id: storyId, subject_type: 'entity', subject_id: id, chapter_order: order,
+          });
+        }
+        return id;
+      };
+      const named = await add('Cato');
+      const unnamed = await add('Dara');
+      await pool.query(
+        `UPDATE chapters SET aggregated_text = 'Cato and the masked girl' WHERE story_id = $1 AND chapter_order = 5`,
+        [storyId],
+      );
+
+      await reorder(MOVE_5_TO_2).expect(200);
+
+      const first = 'SELECT first_chapter_order AS n FROM kg_entities WHERE entity_id = $1';
+      expect(await numbers(first, [named])).toEqual([2]);
+      expect(await numbers(first, [unnamed])).toEqual([3]);
+    });
+
     it('moves every chapter-numbered column with its chapter and drops cached derivations', async () => {
       await seedDerived();
 
@@ -398,6 +424,30 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       expect(await rowsOf(
         'SELECT chapter_order AS n, status FROM kg_extraction_runs WHERE story_id = $1 ORDER BY 1',
       )).toEqual([{ n: 2, status: 'succeeded' }, { n: 6, status: 'pending' }]);
+    });
+
+    it('reopens the next chapter that writes an alias first seen in the deleted one', async () => {
+      const kept = await insertRow(pool, 'kg_entities', 'entity_id', {
+        story_id: storyId, entity_type: 'character', canonical_name: 'Nell', first_chapter_order: 5,
+      });
+      await insertRow(pool, 'kg_entity_aliases', 'alias_id', {
+        entity_id: kept, alias: 'Silver Fox', first_chapter_order: 5,
+      });
+      await insertRow(pool, 'kg_evidence', 'evidence_id', {
+        story_id: storyId, subject_type: 'entity', subject_id: kept, chapter_order: 6,
+      });
+      await pool.query(
+        `UPDATE chapters SET aggregated_text = 'The silver fox ran.' WHERE story_id = $1 AND chapter_order = 6`,
+        [storyId],
+      );
+      await insertRow(pool, 'kg_extraction_runs', 'run_id', {
+        story_id: storyId, chapter_order: 6, model: 'm', status: 'succeeded',
+      });
+
+      await request(app).delete(`/api/chapters/${chapters[5]}`).expect(200);
+
+      expect(await rowsOf('SELECT status FROM kg_extraction_runs WHERE story_id = $1'))
+        .toEqual([{ status: 'pending' }]);
     });
 
     it('does not leave the last chapter number unlocked for whatever is appended next', async () => {
