@@ -23,14 +23,13 @@ const app = createApp();
 
 // Start the HTTP server, once it is known whether local mode shares the database with accounts.
 let server: ReturnType<typeof app.listen> | undefined;
-void detectForeignAccounts().then(() => {
+// Portraits generated before DATA_DIR held them move first: a request served mid-move would find the
+// old file gone and mark the portrait missing. Best effort; it logs its own failures.
+void detectForeignAccounts().then(moveLegacyGeneratedImages).then(() => {
   server = app.listen(env.port, env.host, () => {
     logger.info(`Server running at http://${env.host}:${env.port}`);
   });
 });
-
-// Portraits generated before DATA_DIR held them (best effort; logs its own failures).
-void moveLegacyGeneratedImages();
 
 // Start the background job queue. Without it nothing uploaded would ever run, so giving up is fatal
 // (the supervisor, or the developer, restarts the process).

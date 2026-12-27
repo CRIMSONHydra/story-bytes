@@ -227,6 +227,32 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
   });
 
   describe('reorder', () => {
+    it('introduces an entity at an earlier moved chapter only if that chapter writes its name', async () => {
+      const add = async (name: string) => {
+        const id = await insertRow(pool, 'kg_entities', 'entity_id', {
+          story_id: storyId, entity_type: 'character', canonical_name: name, first_chapter_order: 2,
+        });
+        for (const order of [2, 5]) {
+          await insertRow(pool, 'kg_evidence', 'evidence_id', {
+            story_id: storyId, subject_type: 'entity', subject_id: id, chapter_order: order,
+          });
+        }
+        return id;
+      };
+      const named = await add('Cato');
+      const unnamed = await add('Dara');
+      await pool.query(
+        `UPDATE chapters SET aggregated_text = 'Cato and the masked girl' WHERE story_id = $1 AND chapter_order = 5`,
+        [storyId],
+      );
+
+      await reorder(MOVE_5_TO_2).expect(200);
+
+      const first = 'SELECT first_chapter_order AS n FROM kg_entities WHERE entity_id = $1';
+      expect(await numbers(first, [named])).toEqual([2]);
+      expect(await numbers(first, [unnamed])).toEqual([3]);
+    });
+
     it('moves every chapter-numbered column with its chapter and drops cached derivations', async () => {
       await seedDerived();
 
@@ -420,6 +446,30 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       )).toEqual([{ n: 2, status: 'succeeded' }, { n: 6, status: 'pending' }]);
     });
 
+    it('reopens the next chapter that writes an alias first seen in the deleted one', async () => {
+      const kept = await insertRow(pool, 'kg_entities', 'entity_id', {
+        story_id: storyId, entity_type: 'character', canonical_name: 'Nell', first_chapter_order: 5,
+      });
+      await insertRow(pool, 'kg_entity_aliases', 'alias_id', {
+        entity_id: kept, alias: 'Silver Fox', first_chapter_order: 5,
+      });
+      await insertRow(pool, 'kg_evidence', 'evidence_id', {
+        story_id: storyId, subject_type: 'entity', subject_id: kept, chapter_order: 6,
+      });
+      await pool.query(
+        `UPDATE chapters SET aggregated_text = 'The silver fox ran.' WHERE story_id = $1 AND chapter_order = 6`,
+        [storyId],
+      );
+      await insertRow(pool, 'kg_extraction_runs', 'run_id', {
+        story_id: storyId, chapter_order: 6, model: 'm', status: 'succeeded',
+      });
+
+      await request(app).delete(`/api/chapters/${chapters[5]}`).expect(200);
+
+      expect(await rowsOf('SELECT status FROM kg_extraction_runs WHERE story_id = $1'))
+        .toEqual([{ status: 'pending' }]);
+    });
+
     it('does not leave the last chapter number unlocked for whatever is appended next', async () => {
       await setProgress(6);
       await addKnowledge('needs-6', 6);
@@ -521,6 +571,20 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       await embed.runEmbedChapter(second.body.jobId, data);
       expect(await vectors()).toEqual([1]);
       expect((await request(app).get(`/api/jobs/${second.body.jobId}`)).body.job.status).toBe('completed');
+    });
+
+    it('a failed attempt with retries left stays pending, and the retry clears its error', async () => {
+      const { body } = await append().expect(202);
+      const data = vi.mocked(queue.enqueueEmbedChapter).mock.calls[0][1];
+      vi.mocked(llm.generateEmbedding).mockRejectedValueOnce(new Error('embedding API down'));
+      const job = async () => (await request(app).get(`/api/jobs/${body.jobId}`)).body.job;
+
+      await expect(embed.runEmbedChapter(body.jobId, data, undefined, true)).rejects.toThrow('embedding API down');
+      expect((await job()).status).toBe('queued');
+
+      await embed.runEmbedChapter(body.jobId, data);
+      expect(await job()).toMatchObject({ status: 'completed' });
+      expect((await job()).error ?? null).toBeNull();
     });
 
     it('a retry after a failed enqueue gets a fresh job for the same chapter', async () => {
