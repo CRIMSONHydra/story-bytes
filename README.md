@@ -381,7 +381,7 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 
 ```bash
 pnpm test                                              # backend (643) + frontend (189) via pnpm -r
-uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (597)
+uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests (727)
 # set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)
 pnpm build                                             # Type-check + build both

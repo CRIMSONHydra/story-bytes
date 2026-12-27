@@ -85,7 +85,7 @@ story-bytes/
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
 - **Testing:** Vitest 5 + Supertest (backend: 643 unit, 242 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 189) · pytest (ingestion and eval: 597)
+  jsdom (frontend: 189) · pytest (ingestion and eval: 727)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -117,7 +117,7 @@ pnpm test                  # Unit suites (pnpm -r): backend 643, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
   pnpm --filter backend test:integration        # 242 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 720 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 727 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands

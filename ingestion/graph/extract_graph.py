@@ -253,7 +253,7 @@ def _extract_and_store(conn, client: genai.Client, story_id: str, chapter_id: st
         conn.commit()  # no transaction held open across model calls
         data = extract_chapter(client, title, order, digest, text, story_id)
         if data is None:
-            raise ValueError("unparseable extraction output")
+            raise ValueError("empty or unparseable extraction output")
         with conn.cursor() as cur:
             if not _still_at(cur, chapter_id, order):
                 conn.rollback()
