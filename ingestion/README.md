@@ -41,7 +41,7 @@ The backend runs these scripts itself for uploads; the commands below are for ru
 
 Chapter boundaries: EPUB follows the TOC (split at anchors; spine content ahead of the first entry joins the
 first chapter; no TOC means one chapter per spine document). Comics get one chapter per folder, unless
-`--chapter-breaks` is given. TXT/MD split on Markdown headings, and on chapter-heading lines (`Chapter N`,
+`--chapter-breaks` is given. TXT/MD split on Markdown headings `#` to `###` (`####` and deeper do not split), and on chapter-heading lines (`Chapter N`,
 `Prologue`, …) that follow a blank line. PDF splits on `Chapter N` /
 `Part N` / `Prologue` / `Epilogue` / `Interlude` lines anywhere on a page, ignoring running page headers.
 
