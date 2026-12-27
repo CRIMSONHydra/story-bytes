@@ -380,6 +380,26 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       expect(await numbers('SELECT COUNT(*)::int AS n FROM generated_images')).toEqual([0]);
     });
 
+    it('reopens the extraction of later chapters whose facts go with the deleted one', async () => {
+      const gone = await insertRow(pool, 'kg_entities', 'entity_id', {
+        story_id: storyId, entity_type: 'character', canonical_name: 'Cato', first_chapter_order: 5,
+      });
+      await insertRow(pool, 'kg_entity_states', 'state_id', {
+        entity_id: gone, chapter_order: 6, description: 'later',
+      });
+      for (const order of [2, 6]) {
+        await insertRow(pool, 'kg_extraction_runs', 'run_id', {
+          story_id: storyId, chapter_order: order, model: 'm', status: 'succeeded',
+        });
+      }
+
+      await request(app).delete(`/api/chapters/${chapters[5]}`).expect(200);
+
+      expect(await rowsOf(
+        'SELECT chapter_order AS n, status FROM kg_extraction_runs WHERE story_id = $1 ORDER BY 1',
+      )).toEqual([{ n: 2, status: 'succeeded' }, { n: 6, status: 'pending' }]);
+    });
+
     it('does not leave the last chapter number unlocked for whatever is appended next', async () => {
       await setProgress(6);
       await addKnowledge('needs-6', 6);
