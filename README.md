@@ -130,7 +130,8 @@ By default (`AUTH_MODE=local`) there is no login: one library, several reading p
 - Everything under `/api` except `/api/auth/*` needs a session (`/health` stays open).
   `POST /api/auth/signup` (only with `SIGNUP_ENABLED=true`; passwords of 12+ characters),
   `POST /api/auth/login` (10 tries per 15 minutes per address and email), `POST /api/auth/logout`,
-  `GET /api/auth/me`. Passwords are stored as argon2id hashes; the session cookie is httpOnly,
+  `GET /api/auth/me`, and `GET /api/auth/config` (`{authMode, signupEnabled}`, for the login page).
+  The web app shows a login page (with a signup link only when signup is enabled). Passwords are stored as argon2id hashes; the session cookie is httpOnly,
   SameSite=Lax, `Secure` in production, and lasts 30 days from last use.
 - Each account's library is private: stories, series, progress, profiles, jobs, images and traces.
   Another account's id answers 404, and uploading the same file makes your own copy.
@@ -361,7 +362,7 @@ single envelope: `{ error: { code, message, details?, requestId } }`.
 ### Running Tests
 
 ```bash
-pnpm test                                              # backend (152) + frontend (46) via pnpm -r
+pnpm test                                              # backend (589) + frontend (112) via pnpm -r
 uv run --project ingestion python -m pytest ingestion/tests/ -v   # Python tests
 # set TEST_DATABASE_URL to include the real-Postgres loader tests (throwaway story_bytes_py_* database)
 pnpm lint                                              # Lint both packages (zero-warning policy)

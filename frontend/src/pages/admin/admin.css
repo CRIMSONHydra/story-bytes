@@ -1,0 +1,146 @@
+.admin-token,
+.admin-series-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.admin-token {
+  margin-bottom: 1rem;
+}
+
+.admin-token input,
+.admin-series-edit input,
+.upload-fields input,
+.confirm-panel input,
+.confirm-panel select {
+  padding: 0.4em 0.6em;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font: inherit;
+}
+
+.admin-token input {
+  min-width: 16rem;
+}
+
+.admin-series-edit input[type="number"] {
+  width: 5em;
+}
+
+.upload-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 0.6rem 1rem;
+}
+
+.upload-fields button {
+  grid-column: 2;
+  justify-self: start;
+}
+
+.admin-series-header {
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.admin-error,
+.confirm-error {
+  color: var(--error);
+}
+
+.confirm-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 32rem;
+  margin-top: 0.5rem;
+  padding: 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+}
+
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.confirm-last-error {
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+
+.pending-uploads ul {
+  list-style: none;
+  padding: 0;
+}
+
+.pending-uploads li {
+  margin-bottom: 0.5rem;
+}
+
+.pending-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  width: 100%;
+  text-align: left;
+  font-size: 0.9em;
+}
+
+.pending-badge {
+  color: var(--warning);
+}
+
+.admin-token-hint {
+  flex-basis: 100%;
+  color: var(--warning);
+}
+
+@media (max-width: 768px) {
+  .admin-upload {
+    padding: 1rem;
+  }
+
+  .admin-token input {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .upload-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.3rem;
+  }
+
+  .upload-fields button {
+    grid-column: 1;
+  }
+
+  .admin-series-header,
+  .admin-series-counts,
+  .admin-volume-row {
+    flex-wrap: wrap;
+  }
+
+  .admin-volume-row {
+    padding-left: 1rem;
+  }
+
+  .admin-vol-title {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+
+  .admin-vol-stat {
+    min-width: 0;
+  }
+}

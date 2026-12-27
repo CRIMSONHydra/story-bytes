@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import { API_BASE } from '../config';
+import { ApiError } from '../api/client';
+import { useApi } from '../hooks/useApi';
 import { chapterLabel } from './chapterLabel';
 import { entityColor } from './entityGraph';
 
@@ -38,58 +38,21 @@ interface EntityPanelProps {
   onClose: () => void;
 }
 
-interface ErrorState {
-  key: string;
-  message: string;
-  notFound: boolean;
-}
-
 /**
  * Side panel for a selected entity. Fetches EntityDetail scoped to the current
- * spoiler chapter. Loading/error/detail are derived during render from whether
- * the tagged response matches the current request key — mirroring RecapPage so
- * no setState runs synchronously inside the fetch effect.
+ * spoiler chapter.
  */
 export default function EntityPanel({ storyId, entityId, upToChapter, onClose }: EntityPanelProps) {
-  const [result, setResult] = useState<{ key: string; detail: EntityDetail } | null>(null);
-  const [errState, setErrState] = useState<ErrorState | null>(null);
-
-  const requestKey = `${storyId}|${entityId}|${upToChapter}`;
-
-  const loadDetail = useCallback(() => {
-    const controller = new AbortController();
-    const key = `${storyId}|${entityId}|${upToChapter}`;
-    const url = `${API_BASE}/api/entities/${entityId}?upToChapter=${upToChapter}&storyId=${storyId}`;
-
-    fetch(url, { signal: controller.signal })
-      .then(res => {
-        if (res.status === 404) {
-          const notFound = new Error('not-revealed');
-          notFound.name = 'NotRevealedError';
-          throw notFound;
-        }
-        if (!res.ok) throw new Error(`Entity fetch failed: ${res.status}`);
-        return res.json();
-      })
-      .then((data: EntityDetail) => setResult({ key, detail: data }))
-      .catch(err => {
-        if (err.name === 'AbortError') return;
-        if (err.name === 'NotRevealedError') {
-          setErrState({ key, message: 'This entity has not been revealed yet at your current chapter.', notFound: true });
-          return;
-        }
-        console.error('Failed to load entity:', err);
-        setErrState({ key, message: 'Could not load this entity. Please try again.', notFound: false });
-      });
-
-    return () => controller.abort();
-  }, [storyId, entityId, upToChapter]);
-
-  useEffect(loadDetail, [loadDetail]);
-
-  const detail = result?.key === requestKey ? result.detail : null;
-  const error = errState?.key === requestKey ? errState : null;
-  const loading = !detail && !error;
+  const { data: detail, error: failure, loading } = useApi<EntityDetail>(
+    `/api/entities/${entityId}?upToChapter=${upToChapter}&storyId=${storyId}`,
+  );
+  const notFound = failure instanceof ApiError && failure.status === 404;
+  const error = failure === null ? null : {
+    notFound,
+    message: notFound
+      ? 'This entity has not been revealed yet at your current chapter.'
+      : 'Could not load this entity. Please try again.',
+  };
 
   return (
     <aside className="entity-panel">
@@ -99,7 +62,7 @@ export default function EntityPanel({ storyId, entityId, upToChapter, onClose }:
 
       {loading && <p className="graph-status">Loading entity...</p>}
 
-      {error && <p className={`graph-status ${error.notFound ? '' : 'graph-error'}`}>{error.message}</p>}
+      {error && <p role="alert" className={`graph-status ${error.notFound ? '' : 'graph-error'}`}>{error.message}</p>}
 
       {detail && (
         <div className="entity-panel-body">

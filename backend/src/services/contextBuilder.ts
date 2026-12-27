@@ -15,9 +15,9 @@ export interface ContextBlock {
   similarity: number;
 }
 
-export interface BuiltContext {
+export interface BuiltContext<T extends ContextBlock = ContextBlock> {
   context: string;
-  used: ContextBlock[];
+  used: T[];
 }
 
 const DEFAULT_BUDGET = 8000;
@@ -31,12 +31,12 @@ const label = (block: ContextBlock, i: number): string => {
  * Assemble labeled context within `maxChars`. Always includes at least the top block (even if it
  * alone exceeds the budget) so a single long, highly-relevant block is never silently dropped.
  */
-export const buildStoryContext = (
-  blocks: ContextBlock[],
+export const buildStoryContext = <T extends ContextBlock>(
+  blocks: T[],
   options: { maxChars?: number } = {},
-): BuiltContext => {
+): BuiltContext<T> => {
   const maxChars = options.maxChars ?? DEFAULT_BUDGET;
-  const used: ContextBlock[] = [];
+  const used: T[] = [];
   let total = 0;
 
   for (const block of blocks) {

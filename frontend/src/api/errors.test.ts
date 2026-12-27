@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+
+import { ApiError } from './client';
+import { errorMessage } from './errors';
+
+describe('errorMessage', () => {
+  it.each([
+    ['CHAT_RATE_LIMITED', "You're sending messages quickly — wait a minute and try again."],
+    ['LLM_RATE_LIMITED', "You've hit the hourly limit for AI features — try again later."],
+    ['INGEST_RATE_LIMITED', 'Upload limit reached — try again later.'],
+    ['RATE_LIMITED', 'Too many requests — slow down and try again.'],
+    ['HTTP_ERROR', 'Too many requests — slow down and try again.'],
+  ])('words a 429 %s by its limiter', (code, message) => {
+    expect(errorMessage(new ApiError(429, code, code), 'fallback')).toBe(message);
+  });
+
+  it.each([
+    ['STORY_BUSY', 'This story is busy with a background job — try again when it finishes.'],
+    ['CONFIRM_TARGET_PINNED', 'This upload already started loading into another story — resume it there or cancel it.'],
+  ])('words %s', (code, message) => {
+    expect(errorMessage(new ApiError(409, code, code), 'fallback')).toBe(message);
+  });
+
+  it('falls back for anything it does not know', () => {
+    expect(errorMessage(new ApiError(500, 'INTERNAL', 'x'), 'fallback')).toBe('fallback');
+    expect(errorMessage(new TypeError('offline'), 'fallback')).toBe('fallback');
+  });
+});

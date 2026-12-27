@@ -55,6 +55,7 @@ export const getSeriesChapters = async (storyId: string) => {
     result.push({
       story_id: volume.storyId,
       story_title: volume.title,
+      volume_number: volume.volumeNumber,
       chapters: chapters.map((c: { chapter_order: number; title: string }) => ({
         chapter_order: c.chapter_order,
         title: c.title,

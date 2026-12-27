@@ -55,6 +55,7 @@ describe('RAG answerQuery', () => {
         similarity: 0.85,
         chapter_order: 1,
         title: 'Prologue',
+        story_id: 'story-0',
       },
     ]);
     mockDefaults();
@@ -71,6 +72,8 @@ describe('RAG answerQuery', () => {
     expect(result.answer).toBe('Rudeus is the main character.');
     expect(result.sources).toHaveLength(1);
     expect(result.sources[0].blockId).toBe('b1');
+    // The volume the block is in, which for a prior volume is not the one asked about.
+    expect(result.sources[0].storyId).toBe('story-0');
     expect(result.images).toHaveLength(0);
   });
 
@@ -165,6 +168,7 @@ describe('RAG answerQuery', () => {
         similarity: 0.8,
         chapter_order: 3,
         title: 'Chapter 3',
+        story_id: 'story-1',
       },
     ]);
     mockDefaults();

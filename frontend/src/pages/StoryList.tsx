@@ -1,16 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import { API_BASE } from '../config';
 import { apiGet } from '../api/client';
-
-interface Story {
-  story_id: string;
-  title: string;
-  authors: string[];
-  language: string;
-  content_type: 'novel' | 'comic' | 'manga';
-}
+import type { ReadingPosition, Story } from '../api/types';
+import { byVolume } from '../api/volumes';
 
 interface SeriesGroup {
   seriesTitle: string;
@@ -20,14 +13,18 @@ interface SeriesGroup {
   language: string;
 }
 
-interface ProgressInfo {
-  chapterOrder: number;
-  chapterTitle: string;
+interface Progress {
+  [storyId: string]: { chapterOrder: number; chapterTitle: string };
 }
 
-interface Progress {
-  [storyId: string]: ProgressInfo;
-}
+/** Where to continue: the current chapter, else the furthest. Chapter 0 is a real chapter. */
+const continueAt = (p: ReadingPosition): Progress[string] | null => {
+  const atCurrent = p.currentChapterOrder !== null;
+  const order = atCurrent ? p.currentChapterOrder : p.furthestChapterOrder;
+  if (order === null || order < 0) return null;
+  const title = atCurrent ? p.currentChapterTitle : p.lastChapterTitle;
+  return { chapterOrder: order, chapterTitle: title || `Ch. ${order}` };
+};
 
 /**
  * Extract a series title by stripping volume/number suffixes.
@@ -54,7 +51,7 @@ function groupBySeries(stories: Story[]): SeriesGroup[] {
 
   return Array.from(groups.entries()).map(([seriesTitle, stories]) => ({
     seriesTitle,
-    stories: stories.sort((a, b) => a.title.localeCompare(b.title)),
+    stories: stories.sort(byVolume<Story>((s) => s.title)),
     contentType: stories[0].content_type,
     authors: stories[0].authors,
     language: stories[0].language,
@@ -65,49 +62,36 @@ export default function StoryList() {
   const [stories, setStories] = useState<Story[]>([]);
   const [progress, setProgress] = useState<Progress>({});
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [expandedSeries, setExpandedSeries] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/stories`)
-      .then(res => {
-        if (!res.ok) throw new Error(`Server error: ${res.status}`);
-        return res.json();
-      })
-      .then(async (data: unknown) => {
-        if (!Array.isArray(data)) {
-          console.error('Expected array from /api/stories, got:', data);
-          setLoading(false);
-          return;
-        }
-        setStories(data as Story[]);
-
-        const progressMap: Progress = {};
-        await Promise.all(
-          (data as Story[]).map(async (story) => {
-            try {
-              // Active-profile progress (client injects x-user-id).
-              const prog = await apiGet<{ lastChapterOrder: number; lastChapterTitle?: string }>(
-                `/api/stories/${story.story_id}/progress`,
-              );
-              if (prog.lastChapterOrder > 0) {
-                progressMap[story.story_id] = {
-                  chapterOrder: prog.lastChapterOrder,
-                  chapterTitle: prog.lastChapterTitle || `Ch. ${prog.lastChapterOrder}`,
-                };
-              }
-            } catch { /* ignore */ }
-          })
-        );
-        setProgress(progressMap);
-        setLoading(false);
-      })
-      .catch(err => {
-        console.error('Failed to fetch stories:', err);
-        setLoading(false);
-      });
+    const controller = new AbortController();
+    const load = async () => {
+      const data = await apiGet<Story[]>('/api/stories', controller.signal);
+      const entries = await Promise.all(data.map(async (story) => {
+        // A card without progress is still a card.
+        const position = await apiGet<ReadingPosition>(`/api/stories/${story.story_id}/progress`, controller.signal)
+          .catch(() => null);
+        const at = position && continueAt(position);
+        return at ? [[story.story_id, at] as const] : [];
+      }));
+      if (controller.signal.aborted) return;
+      setStories(data);
+      setProgress(Object.fromEntries(entries.flat()));
+      setLoading(false);
+    };
+    load().catch(() => {
+      if (controller.signal.aborted) return;
+      setFailed(true);
+      setLoading(false);
+    });
+    return () => controller.abort();
   }, []);
 
   if (loading) return <div className="loading">Loading stories...</div>;
+
+  if (failed) return <div className="error" role="alert">Could not load your stories.</div>;
 
   const series = groupBySeries(stories);
 
@@ -126,7 +110,7 @@ export default function StoryList() {
             return (
               <div key={story.story_id} className="card story-card">
                 <Link
-                  to={`/story/${story.story_id}/chapter/${prog?.chapterOrder || 0}`}
+                  to={`/story/${story.story_id}/chapter/${prog?.chapterOrder ?? 0}`}
                   className="story-card-main"
                 >
                   <div className="card-header">
@@ -157,12 +141,19 @@ export default function StoryList() {
           // For multi-volume series
           return (
             <div key={group.seriesTitle} className="card series-card">
-              <div
-                className="series-header"
-                onClick={() => setExpandedSeries(isExpanded ? null : group.seriesTitle)}
-              >
+              {/* The heading holds the button, so it stays a heading and the whole card header is its target. */}
+              <div className="series-header">
                 <div className="card-header">
-                  <h3>{group.seriesTitle}</h3>
+                  <h3>
+                    <button
+                      type="button"
+                      className="series-toggle"
+                      aria-expanded={isExpanded}
+                      onClick={() => setExpandedSeries(isExpanded ? null : group.seriesTitle)}
+                    >
+                      {group.seriesTitle}
+                    </button>
+                  </h3>
                   <span className={`type-tag type-${group.contentType}`}>
                     {group.contentType}
                   </span>
@@ -181,10 +172,10 @@ export default function StoryList() {
                     return (
                       <div key={story.story_id} className="volume-item">
                         <Link
-                          to={`/story/${story.story_id}/chapter/${prog?.chapterOrder || 0}`}
+                          to={`/story/${story.story_id}/chapter/${prog?.chapterOrder ?? 0}`}
                           className="volume-item-main"
                         >
-                          <span className="volume-number">Vol. {i + 1}</span>
+                          <span className="volume-number">Vol. {story.volume_number ?? i + 1}</span>
                           <span className="volume-title">{story.title}</span>
                           {prog && <span className="progress-tag">{prog.chapterTitle}</span>}
                         </Link>

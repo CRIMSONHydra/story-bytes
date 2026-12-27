@@ -11,7 +11,7 @@
   align-items: flex-end;
   gap: 1rem;
   flex-wrap: wrap;
-  border-bottom: 1px solid #444;
+  border-bottom: 1px solid var(--border);
   padding-bottom: 1rem;
   margin-bottom: 1rem;
 }
@@ -27,23 +27,23 @@
 }
 
 .graph-subtitle {
-  color: #aaa;
+  color: var(--text-muted);
   font-size: 0.9rem;
 }
 
 .graph-back-link {
-  color: #a5a9ff;
+  color: var(--accent-text);
   text-decoration: none;
   font-size: 0.9rem;
   padding: 0.35em 0.8em;
   border-radius: 6px;
-  background: #646cff22;
+  background: var(--accent-tint);
   transition: background 0.15s;
   white-space: nowrap;
 }
 
 .graph-back-link:hover {
-  background: #646cff44;
+  background: var(--accent-tint-hover);
 }
 
 /* Controls */
@@ -65,16 +65,16 @@
 
 .graph-slider-block label {
   font-size: 0.85rem;
-  color: #ccc;
+  color: var(--text-soft);
 }
 
 .graph-slider-block strong {
-  color: #a5a9ff;
+  color: var(--accent-text);
 }
 
 .graph-slider-block input[type='range'] {
   width: 100%;
-  accent-color: #646cff;
+  accent-color: var(--accent);
   cursor: pointer;
 }
 
@@ -92,9 +92,9 @@
   width: 100%;
   padding: 0.5em 0.8em;
   border-radius: 8px;
-  background: #333;
-  color: white;
-  border: 1px solid #444;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
   font-size: 0.9em;
 }
 
@@ -111,8 +111,8 @@
   list-style: none;
   margin: 0;
   padding: 0.3rem;
-  background: #2a2a2a;
-  border: 1px solid #444;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
   max-height: 260px;
@@ -131,7 +131,7 @@
   text-align: left;
   background: transparent;
   border: none;
-  color: #e6e6e6;
+  color: var(--text);
   padding: 0.45em 0.6em;
   border-radius: 6px;
   cursor: pointer;
@@ -139,7 +139,7 @@
 }
 
 .graph-search-results button:hover {
-  background: #3a3a3a;
+  background: var(--surface-hover);
 }
 
 .graph-search-name {
@@ -150,7 +150,7 @@
 }
 
 .graph-search-type {
-  color: #999;
+  color: var(--text-muted);
   font-size: 0.75em;
   text-transform: uppercase;
   letter-spacing: 0.02em;
@@ -160,17 +160,17 @@
   padding: 0.5em 0.9em;
   font-size: 0.85em;
   border-radius: 8px;
-  background: #333;
-  color: #ccc;
-  border: 1px solid #444;
+  background: var(--surface-2);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
   cursor: pointer;
   white-space: nowrap;
 }
 
 .graph-threads-toggle.active {
-  background: #646cff;
-  color: white;
-  border-color: #646cff;
+  background: var(--accent-solid);
+  color: var(--text);
+  border-color: var(--accent);
 }
 
 /* Legend */
@@ -179,12 +179,12 @@
   flex-wrap: wrap;
   gap: 1rem;
   padding: 0.6rem 0.9rem;
-  background: #252525;
-  border: 1px solid #444;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   margin-bottom: 0.8rem;
   font-size: 0.82rem;
-  color: #ccc;
+  color: var(--text-soft);
 }
 
 .graph-legend-item {
@@ -210,8 +210,8 @@
 
 .entity-chapter-tag {
   display: inline-block;
-  background: #646cff33;
-  color: #a5a9ff;
+  background: var(--accent-tint-strong);
+  color: var(--accent-text);
   padding: 0.1em 0.5em;
   border-radius: 4px;
   font-size: 0.72em;
@@ -230,8 +230,8 @@
   flex: 1;
   min-width: 0;
   height: 65vh;
-  background: #1e1e1e;
-  border: 1px solid #444;
+  background: var(--sunken);
+  border: 1px solid var(--border);
   border-radius: 12px;
   position: relative;
   display: flex;
@@ -245,14 +245,37 @@
   height: 100%;
 }
 
+/* The peer build ships no styles; its stylesheet is mostly button images, and only tooltips are used.
+   vis-network switches `visibility` itself. */
+div.vis-tooltip {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 5;
+  max-width: 20rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.graph-status-overlay {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  pointer-events: none;
+}
+
 .graph-status {
-  color: #aaa;
+  color: var(--text-muted);
   padding: 1.5rem;
   text-align: center;
 }
 
 .graph-error {
-  color: #e8a09a;
+  color: var(--error);
 }
 
 /* Entity panel */
@@ -262,8 +285,8 @@
   flex-shrink: 0;
   height: 65vh;
   overflow-y: auto;
-  background: #2a2a2a;
-  border: 1px solid #444;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 12px;
   padding: 1.2rem;
 }
@@ -274,7 +297,7 @@
   right: 0.6rem;
   background: transparent;
   border: none;
-  color: #999;
+  color: var(--text-muted);
   font-size: 1.4rem;
   line-height: 1;
   cursor: pointer;
@@ -282,7 +305,7 @@
 }
 
 .entity-panel-close:hover {
-  color: #fff;
+  color: var(--text);
 }
 
 .entity-panel-head {
@@ -301,13 +324,13 @@
 
 .entity-panel-head h3 {
   margin: 0 0 0.2rem;
-  color: #eee;
+  color: var(--text);
 }
 
 .entity-panel-type {
   display: inline-block;
-  background: #444;
-  color: #bbb;
+  background: var(--border);
+  color: var(--text-muted);
   padding: 0.1em 0.5em;
   border-radius: 4px;
   font-size: 0.7em;
@@ -317,7 +340,7 @@
 }
 
 .entity-panel-first {
-  color: #888;
+  color: var(--text-muted);
   font-size: 0.75rem;
 }
 
@@ -329,8 +352,8 @@
 }
 
 .entity-alias-chip {
-  background: #333;
-  color: #ccc;
+  background: var(--surface-2);
+  color: var(--text-soft);
   padding: 0.15em 0.5em;
   border-radius: 10px;
   font-size: 0.75rem;
@@ -338,7 +361,7 @@
 
 .entity-description {
   margin: 0 0 1rem;
-  color: #d0d0d0;
+  color: var(--text-soft);
   line-height: 1.6;
   font-size: 0.92rem;
 }
@@ -350,7 +373,7 @@
 .entity-section h4 {
   margin: 0 0 0.5rem;
   font-size: 0.85rem;
-  color: #aaa;
+  color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
@@ -383,7 +406,7 @@
 
 .entity-timeline-body p {
   margin: 0;
-  color: #cfcfcf;
+  color: var(--text-soft);
   font-size: 0.88rem;
   line-height: 1.5;
 }
@@ -399,8 +422,8 @@
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
-  background: #242424;
-  border-left: 3px solid #646cff66;
+  background: var(--bg);
+  border-left: 3px solid var(--accent-tint-line);
   border-radius: 0 6px 6px 0;
   padding: 0.5rem 0.7rem;
 }
@@ -413,28 +436,28 @@
 
 .entity-rel-type {
   font-weight: 600;
-  color: #ddd;
+  color: var(--text);
   font-size: 0.9rem;
 }
 
 .entity-rel-desc {
-  color: #bbb;
+  color: var(--text-muted);
   font-size: 0.85rem;
   line-height: 1.5;
 }
 
 .entity-rel-meta {
-  color: #888;
+  color: var(--text-muted);
   font-size: 0.75rem;
 }
 
 .entity-event-title {
-  color: #ddd;
+  color: var(--text);
   font-size: 0.9rem;
 }
 
 .entity-event-meta {
-  color: #888;
+  color: var(--text-muted);
   font-size: 0.75rem;
   text-transform: capitalize;
 }
@@ -442,17 +465,17 @@
 .entity-evidence-item blockquote {
   margin: 0 0 0.3rem;
   padding: 0.5rem 0.8rem;
-  border-left: 3px solid #555;
-  background: #242424;
+  border-left: 3px solid var(--border-strong);
+  background: var(--bg);
   border-radius: 0 6px 6px 0;
-  color: #cfcfcf;
+  color: var(--text-soft);
   font-size: 0.88rem;
   line-height: 1.5;
   font-style: italic;
 }
 
 .entity-jump-link {
-  color: #a5a9ff;
+  color: var(--accent-text);
   text-decoration: none;
   font-size: 0.8rem;
 }
@@ -464,8 +487,8 @@
 /* Threads */
 .graph-threads {
   margin-top: 1.2rem;
-  background: #252525;
-  border: 1px solid #444;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 12px;
   padding: 1rem 1.2rem;
 }
@@ -473,7 +496,7 @@
 .graph-threads h3 {
   margin: 0 0 0.8rem;
   font-size: 1.05rem;
-  color: #e6e6e6;
+  color: var(--text);
 }
 
 .graph-thread-list {
@@ -486,8 +509,8 @@
 }
 
 .graph-thread {
-  background: #2a2a2a;
-  border: 1px solid #444;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.7rem 0.9rem;
 }
@@ -506,7 +529,7 @@
 
 .graph-thread-name {
   font-weight: 600;
-  color: #ddd;
+  color: var(--text);
   font-size: 0.92rem;
 }
 
@@ -525,12 +548,12 @@
 
 .graph-thread-status.resolved {
   background: #44444488;
-  color: #aaa;
+  color: var(--text-muted);
 }
 
 .graph-thread-beat {
   margin: 0;
-  color: #c2c2c2;
+  color: var(--text-soft);
   font-size: 0.85rem;
   line-height: 1.5;
 }

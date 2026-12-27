@@ -27,9 +27,9 @@ describe('jobs API', () => {
   });
 
   it('submitIngest posts multipart FormData and returns the accepted job', async () => {
-    const fn = vi.fn().mockResolvedValue({ ok: true, status: 202, json: async () => ({ jobId: 'j2', status: 'queued' }) });
+    const fn = vi.fn().mockResolvedValue({ ok: true, status: 202, text: async () => JSON.stringify({ jobId: 'j2', status: 'queued' }) });
     vi.stubGlobal('fetch', fn);
-    const res = await submitIngest(new File(['x'], 'book.epub'), 'My Series');
+    const res = await submitIngest(new File(['x'], 'book.epub'), { seriesTitle: 'My Series' });
     expect(res).toMatchObject({ jobId: 'j2', status: 'queued' });
     expect(fn.mock.calls[0][1].method).toBe('POST');
     expect(fn.mock.calls[0][1].body).toBeInstanceOf(FormData);
@@ -37,7 +37,7 @@ describe('jobs API', () => {
 
   it('submitIngest throws ApiError on a rejected upload', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: false, status: 400, json: async () => ({ error: { code: 'VALIDATION_ERROR', message: 'bad file' } }),
+      ok: false, status: 400, text: async () => JSON.stringify({ error: { code: 'VALIDATION_ERROR', message: 'bad file' } }),
     }));
     await expect(submitIngest(new File(['x'], 'bad.txt'))).rejects.toBeInstanceOf(ApiError);
   });

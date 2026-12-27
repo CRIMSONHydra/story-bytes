@@ -2,8 +2,7 @@
  * Ingest job API (M5): submit an upload (async, 202 + jobId) and poll its status/events.
  */
 
-import { API_BASE } from '../config';
-import { apiGet, ApiError } from './client';
+import { apiGet, apiPost } from './client';
 
 export interface JobEvent {
   event: string;
@@ -15,9 +14,35 @@ export interface JobEvent {
 export interface IngestJob {
   jobId: string;
   filename: string | null;
+  createdAt: string;
   status: 'queued' | 'active' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled';
   storyId: string | null;
   error: string | null;
+  /** What to confirm for a waiting upload; null unless the server may tell this caller. */
+  suggestion: UploadSuggestion | null;
+}
+
+export interface UploadCandidate {
+  storyId: string;
+  title: string;
+  seriesTitle: string | null;
+  volumeNumber: number | null;
+  lastChapterOrder: number | null;
+}
+
+export type ConfirmTarget =
+  | { as: 'chapter'; storyId: string; title?: string }
+  | { as: 'volume'; seriesTitle?: string; volumeNumber?: number };
+
+export interface UploadSuggestion {
+  as: 'chapter';
+  targetStoryId: string | null;
+  nextChapterOrder: number | null;
+  title: string;
+  candidates: UploadCandidate[];
+  target?: ConfirmTarget;
+  /** Part of the load is saved: only `target` can be confirmed, to finish it. */
+  resumeOnly?: boolean;
 }
 
 export interface JobDetail {
@@ -31,20 +56,32 @@ export interface IngestAccepted {
   deduplicated?: boolean;
 }
 
-/** Submit an ingest. Multipart, so it uses fetch directly (the JSON client can't encode FormData). */
-export const submitIngest = async (file: File, seriesTitle?: string): Promise<IngestAccepted> => {
+export interface IngestFields {
+  seriesTitle?: string;
+  volumeNumber?: string;
+  /** Append the file to this story as a chapter. */
+  targetStoryId?: string;
+  title?: string;
+}
+
+/** Submit an ingest (multipart). Empty fields are left out. */
+export const submitIngest = (file: File, fields: IngestFields = {}): Promise<IngestAccepted> => {
   const form = new FormData();
   form.append('file', file);
-  if (seriesTitle) form.append('seriesTitle', seriesTitle);
-
-  const res = await fetch(`${API_BASE}/api/admin/ingest`, { method: 'POST', body: form });
-  const body = await res.json().catch(() => undefined); // ingest always returns a JSON body (202/4xx)
-  if (!res.ok) {
-    const message = body?.error?.message ?? `Upload failed (${res.status})`;
-    throw new ApiError(res.status, body?.error?.code ?? 'HTTP_ERROR', message);
+  for (const [name, value] of Object.entries(fields)) {
+    if (value?.trim()) form.append(name, value.trim());
   }
-  return body as IngestAccepted;
+  return apiPost<IngestAccepted>('/api/admin/ingest', form);
 };
+
+export const confirmJob = (jobId: string, target: ConfirmTarget): Promise<IngestAccepted> =>
+  apiPost<IngestAccepted>(`/api/admin/jobs/${jobId}/confirm`, target);
+
+/** The caller's recent jobs, newest first. */
+export const JOBS_PATH = '/api/admin/jobs';
+export const WAITING_JOBS_PATH = `${JOBS_PATH}?status=awaiting_confirmation`;
+
+export const cancelJob = (jobId: string): Promise<unknown> => apiPost(`/api/admin/jobs/${jobId}/cancel`);
 
 export const getJob = (jobId: string, signal?: AbortSignal): Promise<JobDetail> =>
   apiGet<JobDetail>(`/api/jobs/${jobId}`, signal);

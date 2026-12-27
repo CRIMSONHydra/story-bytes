@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 
-import { API_BASE } from '../config';
+import { apiGet } from '../api/client';
+import { useApi } from '../hooks/useApi';
+import { useChapters } from '../hooks/useChapters';
+import { useProgress } from '../hooks/useProgress';
 import StoryGraph from '../components/StoryGraph';
 import { chapterLabel } from '../components/chapterLabel';
 import { ENTITY_TYPE_COLORS, entityColor } from '../components/entityGraph';
@@ -50,24 +53,27 @@ export default function GraphPage() {
   const { storyId } = useParams();
   const [searchParams] = useSearchParams();
   const upToParam = searchParams.get('upTo');
-  const initialUpTo = upToParam !== null && Number.isFinite(Number(upToParam)) ? Number(upToParam) : null;
+  // Digits only, and not so many that they make Infinity.
+  const initialUpTo = upToParam !== null && /^\d+$/.test(upToParam) && Number.isFinite(Number(upToParam))
+    ? Number(upToParam) : null;
 
-  const [story, setStory] = useState<StoryMeta | null>(null);
-  const [maxChapter, setMaxChapter] = useState<number | null>(null);
+  const { data: story } = useApi<StoryMeta>(storyId ? `/api/stories/${storyId}` : null);
+  const { chapters } = useChapters(storyId);
+  const { current, furthest, loading: progressLoading, error: progressError } = useProgress(storyId);
 
-  // sliderValue drives the range input immediately for a smooth drag; the graph
-  // is (re)fetched off debouncedUpTo. Both are null until we know a default
-  // (from ?upTo or reading progress) — set asynchronously so nothing calls
-  // setState synchronously inside an effect.
-  const [sliderValue, setSliderValue] = useState<number | null>(initialUpTo);
-  const [debouncedUpTo, setDebouncedUpTo] = useState<number | null>(initialUpTo);
+  // The boundary: the slider, else ?upTo, else the furthest chapter read. null means none, and then
+  // nothing is asked for. sliderValue follows the drag; the graph is fetched off debouncedUpTo.
+  const defaultUpTo = initialUpTo ?? (furthest !== null && furthest >= 0 ? furthest : null);
+  const [picked, setPicked] = useState<{ storyId?: string; slider: number; debounced: number | null } | null>(null);
+  const choice = picked && picked.storyId === storyId ? picked : null;
+  const sliderValue = choice?.slider ?? defaultUpTo;
+  const debouncedUpTo = choice?.debounced ?? defaultUpTo;
   const sliderTimeoutRef = useRef<number | null>(null);
 
-  const [result, setResult] = useState<{ key: string; graph: GraphResponse } | null>(null);
-  const [errState, setErrState] = useState<{ key: string; message: string } | null>(null);
-
-  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
-  const [focusEntityId, setFocusEntityId] = useState<string | null>(null);
+  // ?entity opens that entity's panel (the recap's cast cards link here).
+  const linkedEntity = searchParams.get('entity');
+  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(linkedEntity);
+  const [focusEntityId, setFocusEntityId] = useState<string | null>(linkedEntity);
 
   const [searchInput, setSearchInput] = useState('');
   const [searchResults, setSearchResults] = useState<EntityListItem[]>([]);
@@ -75,95 +81,39 @@ export default function GraphPage() {
   const searchAbortRef = useRef<AbortController | null>(null);
 
   const [showThreads, setShowThreads] = useState(false);
-  const [threadsResult, setThreadsResult] = useState<{ key: string; threads: Thread[] } | null>(null);
 
-  const requestKey = `${storyId ?? ''}|${debouncedUpTo ?? ''}`;
-
-  // Story metadata for the header title.
-  useEffect(() => {
-    if (!storyId) return;
-    const controller = new AbortController();
-    fetch(`${API_BASE}/api/stories/${storyId}`, { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error(`Story fetch failed: ${res.status}`); return res.json(); })
-      .then((data: StoryMeta) => setStory(data))
-      .catch(err => { if (err.name !== 'AbortError') console.error('Failed to load story:', err); });
-    return () => controller.abort();
-  }, [storyId]);
-
-  // Chapter list gives us the slider max; reading progress seeds the default
-  // slider position when no ?upTo was supplied. Both land in async
-  // continuations, tagged where needed, so the effect body stays side-effect
-  // free for the set-state-in-effect rule.
-  useEffect(() => {
-    if (!storyId) return;
-    const controller = new AbortController();
-
-    fetch(`${API_BASE}/api/stories/${storyId}/chapters`, { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error(`Chapters fetch failed: ${res.status}`); return res.json(); })
-      .then((chapters: { chapter_order: number }[]) => {
-        const max = chapters.reduce((acc, c) => Math.max(acc, c.chapter_order), 0);
-        setMaxChapter(max);
-      })
-      .catch(err => { if (err.name !== 'AbortError') console.error('Failed to load chapters:', err); });
-
-    if (initialUpTo === null) {
-      fetch(`${API_BASE}/api/stories/${storyId}/progress`, { signal: controller.signal })
-        .then(res => (res.ok ? res.json() : null))
-        .then((prog: { lastChapterOrder?: number } | null) => {
-          const start = prog?.lastChapterOrder && prog.lastChapterOrder > 0 ? prog.lastChapterOrder : 0;
-          setSliderValue(prev => (prev === null ? start : prev));
-          setDebouncedUpTo(prev => (prev === null ? start : prev));
-        })
-        .catch(err => {
-          if (err.name === 'AbortError') return;
-          setSliderValue(prev => (prev === null ? 0 : prev));
-          setDebouncedUpTo(prev => (prev === null ? 0 : prev));
-        });
-    }
-
-    return () => controller.abort();
-  }, [storyId, initialUpTo]);
-
-  // Fetch the graph for the current spoiler chapter.
-  const loadGraph = useCallback(() => {
-    if (!storyId || debouncedUpTo === null) return;
-    const controller = new AbortController();
-    const key = `${storyId}|${debouncedUpTo}`;
-    const url = `${API_BASE}/api/stories/${storyId}/graph?upToChapter=${debouncedUpTo}`;
-
-    fetch(url, { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error(`Graph fetch failed: ${res.status}`); return res.json(); })
-      .then((data: GraphResponse) => setResult({ key, graph: data }))
-      .catch(err => {
-        if (err.name === 'AbortError') return;
-        console.error('Failed to load graph:', err);
-        setErrState({ key, message: 'Could not load the story graph. Please try again.' });
-      });
-
-    return () => controller.abort();
-  }, [storyId, debouncedUpTo]);
-
-  useEffect(loadGraph, [loadGraph]);
-
+  const scoped = storyId && debouncedUpTo !== null ? `/api/stories/${storyId}` : null;
+  const { data: graph, error: graphError } = useApi<GraphResponse>(
+    scoped && `${scoped}/graph?upToChapter=${debouncedUpTo}`,
+  );
   // Threads for the current spoiler chapter — only fetched while the panel is open.
-  const loadThreads = useCallback(() => {
-    if (!showThreads || !storyId || debouncedUpTo === null) return;
-    const controller = new AbortController();
-    const key = `${storyId}|${debouncedUpTo}`;
-    fetch(`${API_BASE}/api/stories/${storyId}/threads?upToChapter=${debouncedUpTo}`, { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error(`Threads fetch failed: ${res.status}`); return res.json(); })
-      .then((data: { threads: Thread[] }) => setThreadsResult({ key, threads: data.threads }))
-      .catch(err => { if (err.name !== 'AbortError') console.error('Failed to load threads:', err); });
-    return () => controller.abort();
-  }, [showThreads, storyId, debouncedUpTo]);
+  const { data: threadList } = useApi<{ threads: Thread[] }>(
+    scoped && showThreads ? `${scoped}/threads?upToChapter=${debouncedUpTo}` : null,
+  );
 
-  useEffect(loadThreads, [loadThreads]);
+  // The last graph drawn stays on the canvas while the next loads. Under an earlier boundary it could
+  // show what is now unread, so then the canvas is emptied until the answer arrives.
+  const [drawn, setDrawn] = useState<{ storyId?: string; upTo: number; graph: GraphResponse } | null>(null);
+  if (graph && debouncedUpTo !== null && drawn?.graph !== graph) setDrawn({ storyId, upTo: debouncedUpTo, graph });
+  let shown = graph;
+  if (!shown && !graphError && drawn && drawn.storyId === storyId && debouncedUpTo !== null) {
+    shown = drawn.upTo <= debouncedUpTo ? drawn.graph : { entities: [], edges: [], generatedUpTo: debouncedUpTo };
+  }
+
+  const clearSearch = () => {
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    searchAbortRef.current?.abort();
+    setSearchInput('');
+    setSearchResults([]);
+  };
 
   const handleSliderChange = (value: number) => {
-    setSliderValue(value);
+    clearSearch();
+    setPicked({ storyId, slider: value, debounced: choice?.debounced ?? null });
     setSelectedEntityId(null);
     if (sliderTimeoutRef.current) clearTimeout(sliderTimeoutRef.current);
-    sliderTimeoutRef.current = window.setTimeout(() => setDebouncedUpTo(value), SLIDER_DEBOUNCE_MS);
+    sliderTimeoutRef.current = window.setTimeout(
+      () => setPicked({ storyId, slider: value, debounced: value }), SLIDER_DEBOUNCE_MS);
   };
 
   const runSearch = useCallback((q: string) => {
@@ -175,10 +125,9 @@ export default function GraphPage() {
     const controller = new AbortController();
     searchAbortRef.current = controller;
     const params = new URLSearchParams({ upToChapter: String(debouncedUpTo), q: q.trim() });
-    fetch(`${API_BASE}/api/stories/${storyId}/entities?${params.toString()}`, { signal: controller.signal })
-      .then(res => { if (!res.ok) throw new Error(`Entity search failed: ${res.status}`); return res.json(); })
-      .then((data: { entities: EntityListItem[] }) => setSearchResults(data.entities))
-      .catch(err => { if (err.name !== 'AbortError') console.error('Entity search failed:', err); });
+    apiGet<{ entities: EntityListItem[] }>(`/api/stories/${storyId}/entities?${params.toString()}`, controller.signal)
+      .then((data) => setSearchResults(data.entities))
+      .catch(() => { if (!controller.signal.aborted) setSearchResults([]); });
   }, [storyId, debouncedUpTo]);
 
   const handleSearchChange = (value: string) => {
@@ -190,23 +139,27 @@ export default function GraphPage() {
   const handleSelectResult = (entityId: string) => {
     setFocusEntityId(entityId);
     setSelectedEntityId(entityId);
-    setSearchInput('');
-    setSearchResults([]);
+    clearSearch();
   };
 
-  // Derive view state during render from the tagged responses.
-  const initializing = debouncedUpTo === null;
-  const graph = result?.key === requestKey ? result.graph : null;
-  const error = errState?.key === requestKey ? errState.message : null;
-  const loading = !initializing && !graph && !error;
-  const threads = threadsResult?.key === requestKey ? threadsResult.threads : null;
+  const initializing = debouncedUpTo === null && progressLoading;
+  const unread = debouncedUpTo === null && !progressLoading;
+  const error = graphError === null ? null : 'Could not load the story graph. Please try again.';
+  const loading = debouncedUpTo !== null && !graph && !error;
+  const threads = threadList?.threads ?? null;
 
-  const sliderMax = maxChapter ?? Math.max(sliderValue ?? 1, debouncedUpTo ?? 1, 1);
-  const displayChapter = sliderValue ?? debouncedUpTo ?? 0;
+  const lastChapter = chapters.reduce((acc, c) => Math.max(acc, c.chapter_order), 0);
+  // A story whose only chapter is 0 has a slider that ends at 0.
+  const sliderMax = chapters.length > 0 ? lastChapter : Math.max(sliderValue ?? 1, 1);
+  const displayChapter = sliderValue ?? 0;
   const hasEntities = !!graph && graph.entities.length > 0;
+  // An emptied canvas is kept too, so the next graph is drawn on it.
+  const hasCanvas = !!shown && (shown !== graph || hasEntities);
+  // Back to where the reader is, not to a boundary they peeked at.
+  const readingAt = current !== null && current >= 0 ? current : displayChapter;
 
-  const legendTypes = graph
-    ? Array.from(new Set(graph.entities.map(e => e.entityType.toLowerCase())))
+  const legendTypes = shown
+    ? Array.from(new Set(shown.entities.map(e => e.entityType.toLowerCase())))
     : [];
 
   return (
@@ -216,7 +169,7 @@ export default function GraphPage() {
           <h2>{story?.title ?? 'Knowledge graph'}</h2>
           <span className="graph-subtitle">Character &amp; relationship map</span>
         </div>
-        <Link to={`/story/${storyId}/chapter/${displayChapter || 0}`} className="graph-back-link">
+        <Link to={`/story/${storyId}/chapter/${readingAt}`} className="graph-back-link">
           Back to reading &rarr;
         </Link>
       </header>
@@ -224,7 +177,7 @@ export default function GraphPage() {
       <div className="graph-controls">
         <div className="graph-slider-block">
           <label htmlFor="graph-spoiler-slider">
-            Spoilers up to <strong>Chapter {displayChapter}</strong>
+            Spoilers up to <strong>{sliderValue === null ? 'nothing read' : `Chapter ${displayChapter}`}</strong>
           </label>
           <input
             id="graph-spoiler-slider"
@@ -233,7 +186,7 @@ export default function GraphPage() {
             max={sliderMax}
             value={displayChapter}
             onChange={e => handleSliderChange(Number(e.target.value))}
-            disabled={initializing}
+            disabled={debouncedUpTo === null}
           />
         </div>
 
@@ -245,7 +198,7 @@ export default function GraphPage() {
             placeholder="Search characters, factions..."
             value={searchInput}
             onChange={e => handleSearchChange(e.target.value)}
-            disabled={initializing}
+            disabled={debouncedUpTo === null}
           />
           {searchResults.length > 0 && (
             <ul className="graph-search-results">
@@ -290,16 +243,19 @@ export default function GraphPage() {
 
       <div className="graph-main">
         <div className="graph-stage">
-          {initializing && <p className="graph-status">Loading graph...</p>}
-          {loading && <p className="graph-status">Loading graph...</p>}
-          {!loading && !initializing && error && <p className="graph-status graph-error">{error}</p>}
-          {!loading && !initializing && !error && !hasEntities && (
+          {(initializing || loading) && (
+            <p className={`graph-status ${hasCanvas ? 'graph-status-overlay' : ''}`}>Loading graph...</p>
+          )}
+          {unread && progressError === null && <p className="graph-status">Start reading to see characters</p>}
+          {unread && progressError !== null && <p className="graph-status graph-error">Could not load your reading progress.</p>}
+          {!loading && !initializing && error && <p role="alert" className="graph-status graph-error">{error}</p>}
+          {!loading && !initializing && !unread && !error && !hasEntities && (
             <p className="graph-status">No graph data for this story yet.</p>
           )}
-          {hasEntities && graph && (
+          {hasCanvas && shown && (
             <StoryGraph
-              entities={graph.entities}
-              edges={graph.edges}
+              entities={shown.entities}
+              edges={shown.edges}
               onSelectEntity={setSelectedEntityId}
               focusEntityId={focusEntityId}
             />
@@ -316,7 +272,7 @@ export default function GraphPage() {
         )}
       </div>
 
-      {showThreads && (
+      {showThreads && !unread && (
         <section className="graph-threads">
           <h3>Narrative threads</h3>
           {!threads && <p className="graph-status">Loading threads...</p>}

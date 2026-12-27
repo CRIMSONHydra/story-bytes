@@ -4,8 +4,8 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiRequest, apiGet, ApiError } from './client';
-import { setCurrentUserId } from './user';
+import { apiRequest, apiGet, ApiError, apiPut } from './client';
+import { getCurrentUserId, setCurrentUserId } from './user';
 
 const mockFetch = (status: number, body: unknown, ok = status < 400) => {
   const fn = vi.fn().mockResolvedValue({
@@ -96,5 +96,80 @@ describe('apiRequest', () => {
     const controller = new AbortController();
     await apiGet('/api/stories', controller.signal);
     expect(fn.mock.calls[0][1].signal).toBe(controller.signal);
+  });
+});
+
+describe('apiRequest admin token, uploads and stale profiles', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  const STALE = '123e4567-e89b-12d3-a456-426614174000';
+
+  it('sends the admin token only when one is stored', async () => {
+    const fn = mockFetch(200, {});
+    await apiGet('/api/admin/stories');
+    expect(fn.mock.calls[0][1].headers.Authorization).toBeUndefined();
+    localStorage.setItem('sb.adminToken', 'secret');
+    await apiGet('/api/admin/stories');
+    expect(fn.mock.calls[1][1].headers.Authorization).toBe('Bearer secret');
+  });
+
+  it('passes FormData through untouched, without a JSON content type', async () => {
+    const fn = mockFetch(202, { jobId: 'j' });
+    const form = new FormData();
+    await apiRequest('/api/admin/ingest', { method: 'POST', body: form });
+    expect(fn.mock.calls[0][1].body).toBe(form);
+    expect(fn.mock.calls[0][1].headers['Content-Type']).toBeUndefined();
+  });
+
+  it('forgets a profile the server does not know and retries once without it', async () => {
+    setCurrentUserId(STALE);
+    const unknown = JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Unknown user profile' } });
+    const fn = vi.fn()
+      .mockResolvedValueOnce(new Response(unknown, { status: 404 }))
+      .mockResolvedValueOnce(new Response('{"ok":true}'));
+    vi.stubGlobal('fetch', fn);
+    await expect(apiGet('/api/stories')).resolves.toEqual({ ok: true });
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(fn.mock.calls[1][1].headers['x-user-id']).toBeUndefined();
+    expect(getCurrentUserId()).toBeNull();
+  });
+
+  it('retries only once', async () => {
+    setCurrentUserId(STALE);
+    const fn = mockFetch(404, { error: { code: 'NOT_FOUND', message: 'Unknown user profile' } });
+    await expect(apiGet('/api/stories')).rejects.toMatchObject({ status: 404 });
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the profile on any other 404', async () => {
+    setCurrentUserId(STALE);
+    const fn = mockFetch(404, { error: { code: 'NOT_FOUND', message: 'Story not found' } });
+    await expect(apiGet('/api/stories/x')).rejects.toMatchObject({ status: 404 });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(getCurrentUserId()).toBe(STALE);
+  });
+
+  it('does not repeat a write as the default profile', async () => {
+    setCurrentUserId(STALE);
+    const fn = mockFetch(404, { error: { code: 'NOT_FOUND', message: 'Unknown user profile' } });
+    await expect(apiPut('/api/stories/s/progress', { chapterOrder: 1 })).rejects.toMatchObject({ status: 404 });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(getCurrentUserId()).toBeNull();
+  });
+
+  it('does not repeat a request once another profile has been chosen', async () => {
+    setCurrentUserId(STALE);
+    const fn = vi.fn(async () => {
+      setCurrentUserId('other');
+      return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Unknown user profile' } }),
+        { status: 404 });
+    });
+    vi.stubGlobal('fetch', fn);
+    await expect(apiGet('/api/stories')).rejects.toMatchObject({ status: 404 });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(getCurrentUserId()).toBe('other');
   });
 });

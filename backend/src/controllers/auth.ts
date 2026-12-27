@@ -1,4 +1,4 @@
-/** Signup, login, logout and "who am I". */
+/** Signup, login, logout, "who am I" and what the login page may offer. */
 
 import { Request, Response } from 'express';
 import { z } from 'zod';
@@ -58,6 +58,11 @@ export const handleLogout = asyncHandler(async (req: Request, res: Response) => 
   clearSessionCookie(res);
   res.status(204).send();
 });
+
+/** Readable without a session: the login page needs it before there is one. */
+export const handleAuthConfig = (_req: Request, res: Response): void => {
+  res.json({ authMode: env.authMode, signupEnabled: env.authMode === 'accounts' && env.signupEnabled });
+};
 
 export const handleMe = asyncHandler(async (req: Request, res: Response) => {
   if (!req.account) throw unauthorized('Sign in to continue');

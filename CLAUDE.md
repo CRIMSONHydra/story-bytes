@@ -61,7 +61,7 @@ story-bytes/
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`
   (results: `docs/model-trial-2026-12.md`).
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend, 152 tests) · Vitest + React Testing Library + jsdom (frontend, 46 tests)
+- **Testing:** Vitest 5 + Supertest (backend, 589 tests) · Vitest + React Testing Library + jsdom (frontend, 112 tests)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks + react-refresh plugins (frontend)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
 - **Ingestion:** Python 3.14+ (psycopg2, google-genai, ebooklib, BeautifulSoup4, rarfile, pytesseract, Pillow)
@@ -88,7 +88,7 @@ pnpm build                 # Build backend + frontend
 pnpm lint                  # Lint backend + frontend
 
 # Test
-pnpm test                  # Run backend + frontend suites (pnpm -r): backend 152, frontend 46
+pnpm test                  # Run backend + frontend suites (pnpm -r): backend 589, frontend 112
 
 # Individual workspace commands
 pnpm --filter backend <script>
@@ -233,7 +233,8 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
 ### Accounts and private libraries (`AUTH_MODE`)
 
 - `local` (default) runs every request as the local account; `accounts` needs a session
-  (`middleware/auth.ts`, `/api/auth/*`). Library-management routes use `ownerAuth` (any account, own
+  (`middleware/auth.ts`, `/api/auth/*`; `GET /api/auth/config` needs no session). The frontend gates on
+  `GET /api/auth/me` (`components/auth/AuthGate.tsx`, `useAuth`). Library-management routes use `ownerAuth` (any account, own
   library; `ADMIN_TOKEN` in local mode); `adminAuth` then means `req.account.isAdmin` and is only for
   cross-account or operator views.
 - **Every route parameter naming story-owned data must be listed in `middleware/storyAccess.ts`**
@@ -248,6 +249,11 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   default, malformed → 400, unknown → 404) onto `req.userId`; user-scoped controllers read that.
   Frontend sends it via the shared `frontend/src/api/client.ts` (also parses the error envelope +
   forwards `AbortSignal`); the active profile lives in `api/user.ts` (localStorage) via `ProfilePicker`.
+- **Frontend requests:** every call goes through `api/client.ts` (ESLint forbids `fetch` elsewhere). It
+  adds `x-user-id`, `Authorization: Bearer` from `localStorage['sb.adminToken']` and the session cookie,
+  and forgets a profile the server no longer knows. Spoiler boundary defaults to the furthest chapter
+  read (`hooks/useProgress.ts`); no progress means no boundary, never chapter 0. Model-written markdown
+  renders through `components/SafeMarkdown.tsx` (no images).
 - **Async ingestion (M5):** ingestion runs on **pg-boss** (`backend/src/jobs/`), never inline. Upload
   → 202 + `jobId`; poll `GET /api/jobs/:jobId`. Workers are serial (localConcurrency 1) since
   ingest/enrich mutate the same story. Python scripts speak the M3 JSONL stdout contract to the

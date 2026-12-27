@@ -19,6 +19,8 @@ export interface SimilarBlock {
   similarity: number;
   chapter_order: number;
   title: string;
+  /** The volume the block is in. */
+  story_id: string;
   /** Set only for cross-volume searches. */
   story_title?: string | null;
 }
@@ -89,7 +91,7 @@ export const findSimilarBlocks = async (
   // relaxed_order may return rows slightly out of order, hence the outer re-sort.
   vectorQuery<SimilarBlock>(
     `WITH nearest AS MATERIALIZED (
-       SELECT cb.block_id, cb.text_content, c.chapter_order, c.title,
+       SELECT cb.block_id, cb.text_content, c.chapter_order, c.title, c.story_id,
               CASE WHEN cardinality($5::uuid[]) > 0 THEN s.title END AS story_title,
               be.vector <=> $1 AS distance
        FROM block_embeddings be
@@ -105,7 +107,7 @@ export const findSimilarBlocks = async (
        ORDER BY distance
        LIMIT $4
      )
-     SELECT block_id, text_content, chapter_order, title, story_title, 1 - distance AS similarity
+     SELECT block_id, text_content, chapter_order, title, story_id, story_title, 1 - distance AS similarity
      FROM nearest
      ORDER BY distance + 0`,
     [toVector(embedding), storyId ?? null, currentChapter ?? null, limit, priorVolumeIds, EMBEDDING_MODEL_TAG],
@@ -227,7 +229,7 @@ export const findBlocksByKeyword = async (
   if (!tsQuery) return [];
 
   const result = await pool.query<SimilarBlock>(
-    `SELECT cb.block_id, cb.text_content, c.chapter_order, c.title,
+    `SELECT cb.block_id, cb.text_content, c.chapter_order, c.title, c.story_id,
             CASE WHEN cardinality($5::uuid[]) > 0 THEN s.title END AS story_title,
             ts_rank(to_tsvector('english', COALESCE(cb.text_content, '')), to_tsquery('english', $1)) AS similarity
      FROM chapter_blocks cb

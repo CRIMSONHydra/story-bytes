@@ -1,7 +1,9 @@
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { fail, mockApi } from '../test/api';
 import EntityPanel from './EntityPanel';
 
 const detail = {
@@ -16,7 +18,7 @@ const detail = {
 };
 
 const show = () => {
-  const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(detail) });
+  const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify(detail)));
   vi.stubGlobal('fetch', fetchMock);
   render(
     <MemoryRouter>
@@ -42,5 +44,21 @@ describe('EntityPanel across volumes', () => {
     expect(screen.getByText('since Vol. 1, Ch. 4 · ended Ch. 5')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Jump to Vol. 1, Ch. 1/ })).toHaveAttribute('href', '/story/vol-1/chapter/1#block-b1');
     expect(screen.getByRole('link', { name: /Jump to Ch. 2/ })).toHaveAttribute('href', '/story/vol-2/chapter/2');
+  });
+});
+
+describe('EntityPanel states', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [404, 'This entity has not been revealed yet at your current chapter.'],
+    [500, 'Could not load this entity. Please try again.'],
+  ])('explains a %s and can still be closed', async (status, message) => {
+    mockApi([[/entities/, () => fail(status, 'X')]]);
+    const onClose = vi.fn();
+    render(<MemoryRouter><EntityPanel storyId="s1" entityId="e1" upToChapter={1} onClose={onClose} /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    await userEvent.click(screen.getByRole('button', { name: 'Close entity panel' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

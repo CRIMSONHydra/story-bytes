@@ -40,7 +40,7 @@ describe('POST /api/chat', () => {
   it('valid recall query returns answer, sources, and images', async () => {
     const mockResult = {
       answer: 'The protagonist is named Alice.',
-      sources: [{ chapterOrder: 1, blockId: 'b1', title: 'Chapter 1' }],
+      sources: [{ storyId: TEST_UUID, chapterOrder: 1, blockId: 'b1', title: 'Chapter 1' }],
       images: [{ assetId: TEST_UUID, href: 'images/alice.jpg', description: 'Alice portrait' }],
       confidence: 'high' as const,
       insufficientContext: false,

@@ -1,12 +1,13 @@
 /**
  * Shared API client (M4). One place that: prepends API_BASE, attaches the `x-user-id` header from the
- * local profile store, JSON-encodes bodies, forwards an AbortSignal, and — critically — parses the
+ * local profile store (and the admin token when one is stored), JSON-encodes bodies (FormData is sent
+ * as is), forwards an AbortSignal, and — critically — parses the
  * backend error envelope so callers get a typed `ApiError` (code + message) instead of a bare
  * `Response`. Replaces scattered raw `fetch` + ad-hoc error handling across the app.
  */
 
 import { API_BASE } from '../config';
-import { getCurrentUserId } from './user';
+import { clearCurrentUser, getCurrentUserId } from './user';
 import type { ApiErrorBody } from './types';
 
 export class ApiError extends Error {
@@ -35,23 +36,53 @@ const isErrorBody = (v: unknown): v is ApiErrorBody =>
   typeof (v as ApiErrorBody).error === 'object' && (v as ApiErrorBody).error !== null &&
   typeof (v as ApiErrorBody).error.code === 'string';
 
-export const apiRequest = async <T>(path: string, options: RequestOptions = {}): Promise<T> => {
+const ADMIN_TOKEN_KEY = 'sb.adminToken';
+
+export const getAdminToken = (): string | null => {
+  try {
+    return localStorage.getItem(ADMIN_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+};
+
+/** null clears it. */
+export const setAdminToken = (token: string | null): void => {
+  try {
+    if (token) localStorage.setItem(ADMIN_TOKEN_KEY, token);
+    else localStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    /* best effort */
+  }
+};
+
+let onUnauthorized: (() => void) | null = null;
+
+/** Told of a 401 from anything but the auth routes, so an ended session can be noticed. */
+export const setUnauthorizedHandler = (handler: (() => void) | null): void => {
+  onUnauthorized = handler;
+};
+
+const send = async <T>(path: string, options: RequestOptions, userId: string | null): Promise<T> => {
   const { method = 'GET', body, signal, headers = {} } = options;
+  const isForm = body instanceof FormData;
 
   const finalHeaders: Record<string, string> = { ...headers };
-  const userId = getCurrentUserId();
   if (userId) finalHeaders['x-user-id'] = userId;
-  if (body !== undefined) finalHeaders['Content-Type'] = 'application/json';
+  const token = getAdminToken();
+  if (token) finalHeaders.Authorization = `Bearer ${token}`;
+  if (body !== undefined && !isForm) finalHeaders['Content-Type'] = 'application/json';
 
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers: finalHeaders,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     // The session cookie (accounts mode), including cross-origin from the dev server.
     credentials: 'include',
     signal,
   });
 
+  if (res.status === 401 && !path.startsWith('/api/auth/')) onUnauthorized?.();
   if (res.status === 204) return undefined as T;
 
   const text = await res.text();
@@ -78,6 +109,26 @@ export const apiRequest = async <T>(path: string, options: RequestOptions = {}):
   }
 
   return parsed as T;
+};
+
+/** The server's answer for an `x-user-id` that is not one of the caller's profiles. */
+const isUnknownProfile = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 404 && error.message === 'Unknown user profile';
+
+export const apiRequest = async <T>(path: string, options: RequestOptions = {}): Promise<T> => {
+  const userId = getCurrentUserId();
+  try {
+    return await send<T>(path, options, userId);
+  } catch (error) {
+    if (!userId || !isUnknownProfile(error)) throw error;
+    // Another tab may have chosen a different profile meanwhile: this request was not meant for it.
+    if (getCurrentUserId() !== userId) throw error;
+    // Stale after an account switch.
+    clearCurrentUser();
+    // Only a read is repeated as the default profile: a write would land on a profile nobody chose.
+    if ((options.method ?? 'GET') !== 'GET') throw error;
+    return send<T>(path, options, null);
+  }
 };
 
 export const apiGet = <T>(path: string, signal?: AbortSignal) => apiRequest<T>(path, { signal });

@@ -67,6 +67,8 @@ export type ChatMode = 'recall' | 'foreshadowing' | 'theory';
 export type Confidence = 'high' | 'medium' | 'low';
 
 export interface ChatSource {
+  /** The volume the block is in: prior volumes are cited too. */
+  storyId: string;
   chapterOrder: number;
   blockId: string;
   title: string;
@@ -423,6 +425,7 @@ export const answerQuery = async (
       .filter(i => Number.isInteger(i) && i >= 0 && i < contextBlocks.length);
     const chosen = citedIdx.length > 0 ? [...new Set(citedIdx)].map(i => contextBlocks[i]) : contextBlocks;
     const sources: ChatSource[] = chosen.map(b => ({
+      storyId: b.story_id,
       chapterOrder: b.chapter_order,
       blockId: b.block_id,
       title: b.title,

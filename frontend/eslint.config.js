@@ -20,4 +20,16 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // One client sends the profile, admin token and session cookie, and reads the error envelope.
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/api/client.ts', 'src/**/*.test.{ts,tsx}', 'src/test/**'],
+    rules: {
+      'no-restricted-globals': ['error', { name: 'fetch', message: 'Use api/client.ts.' }],
+      'no-restricted-properties': ['error',
+        { object: 'window', property: 'fetch', message: 'Use api/client.ts.' },
+        { object: 'globalThis', property: 'fetch', message: 'Use api/client.ts.' },
+      ],
+    },
+  },
 ])
