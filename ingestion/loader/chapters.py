@@ -186,6 +186,8 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
 
     counts = {"written": 0, "skipped": 0, "removed": 0}
     total = len(chapters)
+    # Where the volume will end, so colour inserts stay locked until then while it is being written.
+    story_end = max((c["order"] for c in chapters if not c.get("is_front_matter")), default=None)
     for index, chapter in enumerate(sorted(chapters, key=lambda c: c["order"])):
         order = chapter["order"]
         rows, stored = plan_blocks(chapter, images)
@@ -207,7 +209,7 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
                 counts["written"] += 1
             else:
                 counts["skipped"] += 1
-            anchor_assets(cur, story_id)
+            anchor_assets(cur, story_id, story_end)
         emit_event("progress", stage="chapter", title=chapter.get("title"), index=index + 1,
                    total=total, action=action)
 

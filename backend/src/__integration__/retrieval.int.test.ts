@@ -229,4 +229,66 @@ describe.skipIf(!hasDb)('retrieval (real Postgres)', () => {
       await expect(retrieval.findSimilarBlocks(FAKE_VECTOR(QUERY_SEED), storyId, 2)).resolves.not.toHaveLength(0);
     });
   });
+
+  describe('illustrations', () => {
+    let volume: string;
+    const visible = async (max: number) => (await images(volume, max, 10)).map((i) => i.href).sort();
+    const anchor = async () => {
+      const { anchorAssets } = await import('../services/chapterRemap.js');
+      const client = await pool.connect();
+      try {
+        await anchorAssets(client, volume);
+      } finally {
+        client.release();
+      }
+    };
+    const anchorOf = async (href: string) => (await pool.query<{ first_chapter_order: number | null }>(
+      'SELECT first_chapter_order FROM assets WHERE story_id = $1 AND href = $2', [volume, href],
+    )).rows[0].first_chapter_order;
+
+    beforeAll(async () => {
+      volume = await newStory('Illustrated Story');
+      await insertChapter(pool, volume, 0, {
+        title: 'Color Inserts', text: 'insert page', frontMatter: true, imageSrc: 'insert.jpg',
+      });
+      await insertChapter(pool, volume, 1, { title: 'Chapter 1', text: 'One.' });
+      await insertChapter(pool, volume, 2, { title: 'Chapter 2', text: 'Two.' });
+      await insertChapter(pool, volume, 3, { title: 'Character Gallery', text: 'Cast.', imageSrc: 'gallery.jpg' });
+      await insertAsset(pool, volume, 'insert.jpg', 'insert', null);
+      await insertAsset(pool, volume, 'gallery.jpg', 'gallery', null);
+      await anchor();
+    });
+
+    it('keeps inserts locked until the last chapter, and a back gallery until its own', async () => {
+      expect(await visible(2)).toEqual([]);
+      expect(await visible(3)).toEqual(['gallery.jpg', 'insert.jpg']);
+      const [insert] = (await images(volume, 3, 10)).filter((i) => i.href === 'insert.jpg');
+      expect(insert.chapter_order).toBe(3);
+    });
+
+    it('shows both from a prior volume', async () => {
+      const rows = await retrieval.findRelevantImages(
+        FAKE_VECTOR(QUERY_SEED), scopeFor(storyId, 0, [volume]), 10,
+      );
+      expect(rows.map((r) => r.href)).toEqual(expect.arrayContaining(['gallery.jpg', 'insert.jpg']));
+    });
+
+    it('moves the insert anchor to an appended chapter, and follows a renamed or re-flagged page', async () => {
+      const { appendChapter } = await import('../services/chapterAppend.js');
+      const { updateChapter } = await import('../services/chapters.js');
+      const appended = await appendChapter(volume, 'Chapter 4', 'A newly pasted chapter of the story.');
+      expect(await anchorOf('insert.jpg')).toBe(appended?.order);
+      await pool.query("UPDATE ingest_jobs SET status = 'completed' WHERE story_id = $1", [volume]);
+
+      const { rows } = await pool.query<{ chapter_id: string }>(
+        'SELECT chapter_id FROM chapters WHERE story_id = $1 AND chapter_order = 0', [volume],
+      );
+      await updateChapter(rows[0].chapter_id, { title: 'Credits' });
+      expect(await anchorOf('insert.jpg')).toBeNull();
+      await updateChapter(rows[0].chapter_id, { title: 'Color Inserts' });
+      expect(await anchorOf('insert.jpg')).toBe(4);
+      await updateChapter(rows[0].chapter_id, { isFrontMatter: false });
+      expect(await anchorOf('insert.jpg')).toBe(0);
+    });
+  });
 });

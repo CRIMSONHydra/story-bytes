@@ -7,6 +7,7 @@
 
 import type { PoolClient } from 'pg';
 
+import { isColorInsert } from './colorInserts';
 import { clearSeriesLinks } from './seriesLinks';
 
 /** Temporary offset that keeps uniquely-keyed rows from colliding while they trade places. */
@@ -37,12 +38,25 @@ const PLAIN_COLUMNS = [
 const mapped = (column: string): string =>
   `COALESCE((SELECT m.new_order FROM chapter_remap m WHERE m.old_order = ${column}), ${column})`;
 
-/** Recompute which chapter first shows each image (mirrors `anchor_assets` in ingestion/loader). */
+/**
+ * Recompute which chapter first shows each image (mirrors `anchor_assets` in ingestion/loader): the
+ * earliest story chapter; for an image only colour inserts show, the last story chapter; else hidden.
+ */
 export const anchorAssets = async (client: PoolClient, storyId: string): Promise<void> => {
+  const { rows } = await client.query<{ chapter_id: string; title: string | null }>(
+    'SELECT chapter_id, title FROM chapters WHERE story_id = $1 AND is_front_matter',
+    [storyId],
+  );
+  const inserts = rows.filter((r) => isColorInsert(r.title)).map((r) => r.chapter_id);
   await client.query(
     `UPDATE assets a SET first_chapter_order = seen.first_order, updated_at = NOW()
      FROM (
-       SELECT a2.asset_id, MIN(c.chapter_order) FILTER (WHERE NOT c.is_front_matter) AS first_order
+       SELECT a2.asset_id,
+              COALESCE(
+                MIN(c.chapter_order) FILTER (WHERE NOT c.is_front_matter),
+                CASE WHEN bool_and(c.chapter_id = ANY($2::uuid[])) THEN
+                  (SELECT MAX(chapter_order) FROM chapters WHERE story_id = $1 AND NOT is_front_matter)
+                END) AS first_order
        FROM assets a2
        LEFT JOIN (chapter_blocks cb
                   JOIN chapters c ON c.chapter_id = cb.chapter_id AND c.story_id = $1)
@@ -51,7 +65,7 @@ export const anchorAssets = async (client: PoolClient, storyId: string): Promise
        GROUP BY a2.asset_id
      ) seen
      WHERE a.asset_id = seen.asset_id AND a.first_chapter_order IS DISTINCT FROM seen.first_order`,
-    [storyId],
+    [storyId, inserts],
   );
 };
 

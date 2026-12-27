@@ -3,6 +3,7 @@
  * ledger, so their first migrated boot runs every migration over the current shape.
  */
 
+import { readFileSync } from 'fs';
 import { resolve } from 'path';
 
 import { runner } from 'node-pg-migrate';
@@ -81,5 +82,68 @@ describe.skipIf(!hasDb)('migration replay (real Postgres)', () => {
       `SELECT format_type(atttypid, atttypmod) FROM pg_attribute
        WHERE attrelid = 'block_embeddings'::regclass AND attname = 'vector'`,
     )).toBe('vector(1536)');
+  });
+
+  it('021 shows character pages again and unlocks colour-insert images at the last chapter', async () => {
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
+    await migrate('up', 21); // everything before 021
+    const storyId = await story('Saga Vol. 4');
+    const untouched = await story('Saga Vol. 5');
+    const chapter = async (of: string, order: number, title: string, frontMatter: boolean, images: string[]) => {
+      const chapterId = await insertRow(pool, 'chapters', 'chapter_id', {
+        story_id: of, chapter_order: order, title, aggregated_text: title, is_front_matter: frontMatter,
+      });
+      for (const [index, src] of images.entries()) {
+        await insertRow(pool, 'chapter_blocks', 'block_id', {
+          chapter_id: chapterId, block_index: index, block_type: 'image', image_src: src,
+        });
+      }
+    };
+    await chapter(storyId, 0, 'Cover', true, ['cover.png', 'logo.png']);
+    await chapter(storyId, 1, 'Color Inserts', true, ['insert.png', 'seen.png', 'logo.png']);
+    await chapter(storyId, 2, 'Chapter 1', false, []);
+    await chapter(storyId, 3, 'Chapter 2', false, ['seen.png']);
+    await chapter(storyId, 4, '  Character   Design Concept Gallery ', true, ['gallery.png']);
+    await chapter(storyId, 5, 'Characters Page', true, ['cast.png']);
+    await chapter(storyId, 6, 'Contents and Characters', true, ['mixed.png']);
+    await chapter(storyId, 7, 'Newsletter', true, ['news.png']);
+    await chapter(untouched, 1, 'Cover', true, []);
+    const hrefs = ['cover', 'logo', 'insert', 'seen', 'gallery', 'cast', 'mixed', 'news'];
+    for (const name of hrefs) {
+      await insertRow(pool, 'assets', 'asset_id', {
+        story_id: storyId, href: `${name}.png`, first_chapter_order: name === 'seen' ? 3 : null,
+      });
+    }
+    for (const of of [storyId, untouched]) {
+      await insertRow(pool, 'chapter_summaries', 'summary_id', {
+        story_id: of, up_to_chapter: 3, summary_text: 'cached', model: 'm',
+      });
+    }
+
+    await migrate('up');
+
+    const state = async () => ({
+      flags: (await pool.query<{ t: string }>(
+        `SELECT chapter_order || ':' || is_front_matter AS t FROM chapters WHERE story_id = $1
+         ORDER BY chapter_order`, [storyId],
+      )).rows.map((r) => r.t),
+      anchors: Object.fromEntries((await pool.query<{ href: string; first_chapter_order: number | null }>(
+        'SELECT href, first_chapter_order FROM assets',
+      )).rows.map((r) => [r.href.replace('.png', ''), r.first_chapter_order])),
+      summaries: (await pool.query<{ story_id: string }>('SELECT story_id FROM chapter_summaries'))
+        .rows.map((r) => r.story_id),
+    });
+    const expected = {
+      flags: ['0:true', '1:true', '2:false', '3:false', '4:false', '5:false', '6:true', '7:true'],
+      anchors: {
+        cover: null, logo: null, insert: 5, seen: 3, gallery: 4, cast: 5, mixed: null, news: null,
+      },
+      summaries: [untouched],
+    };
+    expect(await state()).toEqual(expected);
+
+    const file = resolve(__dirname, '../../../db/migrations/1700000000021_illustrations_visible.sql');
+    await pool.query(readFileSync(file, 'utf8').split('-- Down Migration')[0]);
+    expect(await state()).toEqual(expected);
   });
 });

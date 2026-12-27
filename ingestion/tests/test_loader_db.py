@@ -225,6 +225,84 @@ class TestImages:
         assert value(pg, "SELECT first_chapter_order FROM assets") is None
 
 
+def _anchors(pg) -> dict:
+    """{image name: first_chapter_order}, named after the file the block came from."""
+    return dict(rows(pg, "SELECT visual_description, first_chapter_order FROM assets"))
+
+
+def _illustrated(tmp_path, gallery: str = "Character Design Concept Gallery") -> Book:
+    return Book(tmp_path, "a", "s", [
+        chapter(0, image("cover.png"), front=True, title="Cover"),
+        chapter(1, image("insert.png"), image("seen.png"), front=True, title="Color Inserts"),
+        chapter(2, text(PROSE)),
+        chapter(5, image("seen.png")),
+        chapter(6, image("gallery.png"), title=gallery),
+        chapter(7, image("news.png"), front=True, title="Newsletter"),
+    ])
+
+
+class TestIllustrations:
+    """Colour-insert images unlock at the end of the volume; galleries are ordinary chapters."""
+
+    def test_anchors(self, pg, tmp_path):
+        load(pg, _illustrated(tmp_path), tmp_path, "--tag-images", client=FakeGemini())
+        # Hidden assets are never described, so look them all up by href through their blocks.
+        found = dict(rows(pg, """SELECT c.title || ':' || cb.block_index, a.first_chapter_order
+                                 FROM assets a JOIN chapter_blocks cb ON cb.image_src = a.href
+                                 JOIN chapters c USING (chapter_id)"""))
+        assert found == {
+            "Cover:0": None,
+            "Color Inserts:0": 6,
+            "Color Inserts:1": 5,
+            "Chapter 5:0": 5,
+            "Character Design Concept Gallery:0": 6,
+            "Newsletter:0": None,
+        }
+        assert _anchors(pg)["imgs/insert.png"] == 6
+
+    def test_a_reload_changes_nothing(self, pg, tmp_path):
+        book = _illustrated(tmp_path)
+        load(pg, book, tmp_path, "--tag-images", client=FakeGemini())
+        query = "SELECT asset_id, first_chapter_order FROM assets ORDER BY asset_id"
+        before = rows(pg, query)
+        load(pg, book, tmp_path)
+        assert rows(pg, query) == before
+
+    def test_an_image_shared_with_other_front_matter_stays_hidden(self, pg, tmp_path):
+        book = Book(tmp_path, "a", "s", [
+            chapter(0, image("logo.png"), front=True, title="Cover"),
+            chapter(1, image("logo.png"), front=True, title="Color Inserts"),
+            chapter(2, text(PROSE)),
+        ])
+        load(pg, book, tmp_path)
+        assert value(pg, "SELECT first_chapter_order FROM assets") is None
+
+    def test_an_appended_chapter_moves_the_end_of_the_volume(self, pg, tmp_path):
+        story = load(pg, _illustrated(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [chapter(0, text("A wholly new chapter arrived."))])
+        load(pg, extra, tmp_path, "--append-to-story", story)
+        assert value(pg, "SELECT COUNT(*) FROM assets WHERE first_chapter_order = 8") == 1
+
+    def test_inserts_never_unlock_at_a_partial_end(self, pg, tmp_path, monkeypatch):
+        from ingestion.loader import chapters as loader_chapters
+
+        real = loader_chapters.insert_chapter
+
+        def stop_at_chapter_five(cursor, story_id, data, *args):
+            if data["order"] == 5:
+                raise RuntimeError("interrupted")
+            real(cursor, story_id, data, *args)
+
+        monkeypatch.setattr(loader_chapters, "insert_chapter", stop_at_chapter_five)
+        with pytest.raises(RuntimeError):
+            load(pg, _illustrated(tmp_path), tmp_path)
+        # Only chapter 2 is in, yet the insert waits for the volume's real end.
+        assert value(pg, """SELECT a.first_chapter_order FROM assets a
+                            JOIN chapter_blocks cb ON cb.image_src = a.href
+                            WHERE cb.block_index = 0 AND cb.chapter_id IN
+                                (SELECT chapter_id FROM chapters WHERE title = 'Color Inserts')""") == 6
+
+
 class TestDiff:
     def test_removed_tail_is_deleted_and_caches_invalidated(self, pg, tmp_path):
         book = _three(tmp_path)

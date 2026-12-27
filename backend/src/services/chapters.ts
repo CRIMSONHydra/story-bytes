@@ -72,9 +72,10 @@ export const updateChapter = async (
       // A front-matter chapter is not story content, so nothing extracted from it may stay visible.
       // Unflagging needs nothing: the next backfill extracts it again.
       if (fields.isFrontMatter) await purgeChapterDerived(client, storyId, rows[0].chapter_order);
-      await anchorAssets(client, storyId);
       await invalidateSummaries(client, storyId);
     }
+    // A title decides whether a front-matter chapter is a colour insert, so a rename re-anchors too.
+    if (toggled || fields.title !== undefined) await anchorAssets(client, storyId);
   });
   const list = await listChaptersForAdmin(storyId);
   return list.find((c) => c.chapterId === chapterId) ?? null;

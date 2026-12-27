@@ -11,6 +11,7 @@ from google.genai import errors, types as genai_types
 from psycopg2 import Binary
 from psycopg2.extras import Json
 
+from ingestion.front_matter import is_color_insert
 from ingestion.gemini import generate_json
 from ingestion.models import IMAGE_MODEL
 
@@ -104,18 +105,29 @@ def upsert_asset(cursor, story_id: str, image: StoredImage) -> None:
     )
 
 
-def anchor_assets(cursor, story_id: str) -> None:
+def anchor_assets(cursor, story_id: str, story_end: Optional[int] = None) -> None:
     """Set first_chapter_order to the earliest story (not front-matter) chapter showing each asset.
 
-    NULL means hidden. Run in the same transaction as any chapter change, so a crash can never leave
-    an asset unlocked earlier than its content.
+    An asset shown only by colour-insert pages depicts later scenes: it gets the story's last story
+    chapter. NULL means hidden. Run in the same transaction as any chapter change, so a crash can never
+    leave an asset unlocked earlier than its content; while chapters are still being written, pass the
+    file's last story chapter as `story_end` so the inserts do not unlock at a partial end.
+    Mirrored by `anchorAssets` in backend/src/services/chapterRemap.ts.
     """
+    cursor.execute("SELECT chapter_id, title FROM chapters WHERE story_id = %s AND is_front_matter",
+                   (story_id,))
+    inserts = [str(chapter_id) for chapter_id, title in cursor.fetchall() if is_color_insert(title)]
     cursor.execute(
         """
         UPDATE assets a SET first_chapter_order = seen.first_order, updated_at = NOW()
         FROM (
             SELECT a2.asset_id,
-                   MIN(c.chapter_order) FILTER (WHERE NOT c.is_front_matter) AS first_order
+                   COALESCE(
+                       MIN(c.chapter_order) FILTER (WHERE NOT c.is_front_matter),
+                       CASE WHEN bool_and(c.chapter_id = ANY(%s::uuid[])) THEN
+                           GREATEST(%s::int, (SELECT MAX(chapter_order) FROM chapters
+                                              WHERE story_id = %s AND NOT is_front_matter))
+                       END) AS first_order
             FROM assets a2
             LEFT JOIN (chapter_blocks cb
                        JOIN chapters c ON c.chapter_id = cb.chapter_id AND c.story_id = %s)
@@ -125,7 +137,7 @@ def anchor_assets(cursor, story_id: str) -> None:
         ) seen
         WHERE a.asset_id = seen.asset_id AND a.first_chapter_order IS DISTINCT FROM seen.first_order
         """,
-        (story_id, story_id),
+        (inserts, story_end, story_id, story_id, story_id),
     )
 
 

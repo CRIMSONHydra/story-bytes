@@ -84,8 +84,8 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 645 unit, 244 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 189) · pytest (ingestion and eval: 727)
+- **Testing:** Vitest 5 + Supertest (backend: 660 unit, 248 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 189) · pytest (ingestion and eval: 750)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -113,11 +113,11 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 645, frontend 205
+pnpm test                  # Unit suites (pnpm -r): backend 660, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 244 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 248 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 727 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 750 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
@@ -149,10 +149,11 @@ uv run --project ingestion python ingestion/enrich_images.py --all
   `job_events` (async ingestion; pg-boss owns its own `pgboss.*` schema), `llm_usage` (token accounting).
   Accounts: `accounts`, `sessions`, `image_generation_account_days`. Also `knowledge_documents`,
   `theory_submissions`, `rag_traces`, `entity_appearance_facts`, `generated_images`, `image_generation_days`.
-- Migrations run `1700000000000` to `1700000000020` (`db/migrations/`): `..._legacy_front_matter` (012) is a
+- Migrations run `1700000000000` to `1700000000021` (`db/migrations/`): `..._legacy_front_matter` (012) is a
   data-only backfill of `is_front_matter`; 013 series graph, 014 missing portraits, 015 job queue, 016 upload
   confirmation, 017 reading position, 018 accounts, 019 foreign-key indexes, 020
-  clears image enrichment so it is redone with the name filter (a backfill restores it).
+  clears image enrichment so it is redone with the name filter (a backfill restores it), 021 un-flags
+  character pages and unlocks colour-insert images at the end of the volume (data only, not reversible).
 - Knowledge-graph + foreshadowing tables (Improvement Plan M14): `kg_entities`, `kg_entity_aliases`,
   `kg_entity_states`, `kg_relationships`, `kg_events`, `kg_event_participants`, `kg_plot_threads`,
   `kg_thread_beats`, `kg_foreshadow_links`, `kg_evidence`, `kg_entity_links`, `kg_extraction_runs`.
@@ -173,7 +174,12 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 - Vector search uses HNSW indexes on `block_embeddings`, `asset_embeddings`, and `knowledge_embeddings`
 - Renumbering/deleting chapters must go through `services/chapterRemap.ts`: it moves or removes every
   chapter-numbered column and drops cached summaries/portraits. **Add any new chapter-numbered column there.**
-- Front-matter chapters (ToC, credits, etc.) are filtered from API responses
+- Front-matter chapters (ToC, credits, colour inserts, etc.; `ingestion/front_matter.py`) are filtered
+  from API responses. Character pages and galleries are ordinary chapters, read where the book prints them
+- `assets.first_chapter_order` (NULL = hidden) is the earliest story chapter showing the image. An image
+  only colour-insert pages show gets the story's last story chapter, because inserts depict later scenes.
+  `anchor_assets` (`ingestion/loader/assets.py`) and `anchorAssets` (`services/chapterRemap.ts`) both apply
+  this; the insert titles are mirrored in `services/colorInserts.ts` and migration 021 (tests compare them)
 - Ingest data: `uv run --project ingestion python ingestion/load_to_db.py processed/<file>.json --source-path <original>`
   (story identity = `sha256:` of that file; images go to `$DATA_DIR/stories/<story_id>/assets/` and
   `chapter_blocks.image_src` = `assets/<sha256>.<ext>`; asset `href` is unique per story; chapters carry
