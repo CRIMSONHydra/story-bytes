@@ -10,7 +10,7 @@ interface AppendStatusProps {
 }
 
 export default function AppendStatus({ jobId, order, blocks, onRetry }: AppendStatusProps) {
-  const { detail, missing, timedOut } = useJobPoll(jobId);
+  const { detail, missing, timedOut, restart } = useJobPoll(jobId);
   const status = detail?.job.status;
 
   if (status === 'failed' || status === 'cancelled' || missing) {
@@ -24,6 +24,11 @@ export default function AppendStatus({ jobId, order, blocks, onRetry }: AppendSt
   }
   let text = `Appended chapter ${order} — embedding ${blocks} block(s)…`;
   if (status === 'completed') text = `Chapter ${order} embedded and searchable.`;
-  else if (timedOut) text = `Chapter ${order} is still being embedded. Reload later to check.`;
-  return <p className="cm-status" role="status">{text}</p>;
+  else if (timedOut) text = `Chapter ${order} is still being embedded.`;
+  return (
+    <p className="cm-status" role="status">
+      {text}
+      {timedOut && status !== 'completed' && <> <button type="button" onClick={restart}>Check again</button></>}
+    </p>
+  );
 }

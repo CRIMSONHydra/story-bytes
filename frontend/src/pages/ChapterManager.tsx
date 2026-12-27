@@ -15,7 +15,10 @@ import AppendStatus from './AppendStatus';
 import './ChapterManager.css';
 
 interface Appended {
+  chapterId: string;
   jobId: string;
+  /** Counts the sends: a retry can be answered with the same job, which is then followed anew. */
+  attempt: number;
   order: number;
   blocks: number;
   body: { title: string; text: string };
@@ -54,8 +57,11 @@ export default function ChapterManager() {
 
   const remove = async (c: AdminChapter) => {
     if (!confirm(`Delete "${c.title ?? 'Untitled'}"? Its blocks and embeddings are removed.`)) return;
-    await deleteChapter(c.chapterId)
-      .then((res) => setStatus(`Deleted (${res.annotationCount} annotation(s) were attached)`), fail('Delete failed'));
+    await deleteChapter(c.chapterId).then((res) => {
+      setStatus(`Deleted (${res.annotationCount} annotation(s) were attached)`);
+      // Retrying a deleted chapter would append it afresh.
+      setAppended((a) => (a?.chapterId === c.chapterId ? null : a));
+    }, fail('Delete failed'));
     refresh();
   };
 
@@ -83,8 +89,8 @@ export default function ChapterManager() {
     setBusy(true);
     setStatus('');
     try {
-      const { jobId, order, blocks } = await appendChapter(storyId, body);
-      setAppended({ jobId, order, blocks, body });
+      const { chapterId, jobId, order, blocks } = await appendChapter(storyId, body);
+      setAppended((a) => ({ chapterId, jobId, order, blocks, body, attempt: (a?.attempt ?? 0) + 1 }));
       refresh();
       return true;
     } catch (error) {
@@ -108,7 +114,8 @@ export default function ChapterManager() {
       <h2>Manage chapters</h2>
       {status && <p className="cm-status" role="status">{status}</p>}
       {appended && (
-        <AppendStatus key={appended.jobId} {...appended} onRetry={() => void append(appended.body)} />
+        <AppendStatus key={`${appended.jobId}:${appended.attempt}`} jobId={appended.jobId} order={appended.order}
+          blocks={appended.blocks} onRetry={() => void append(appended.body)} />
       )}
 
       <ul className="cm-list">

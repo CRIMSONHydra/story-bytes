@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { AdminStory } from '../../api/admin';
 import { errorMessage } from '../../api/errors';
-import { isTerminal, JOBS_PATH, submitIngest, type IngestFields, type IngestJob } from '../../api/jobs';
+import { isTerminal, JOBS_PATH, submitIngest, WAITING_JOBS_PATH, type IngestFields, type IngestJob } from '../../api/jobs';
 import { JOB_STORAGE_KEY } from '../../api/session';
 import { useApi } from '../../hooks/useApi';
 import { useJobPoll, type JobPoll } from '../../hooks/useJobPoll';
@@ -50,9 +50,11 @@ interface UploadFormProps {
   onIngested: () => void;
   /** Whether a waiting upload is withheld for want of the admin token. */
   onNeedsToken: (needed: boolean) => void;
+  /** Goes up when the admin token changes: everything that needs it is asked for again. */
+  refresh: number;
 }
 
-export default function UploadForm({ stories, onIngested, onNeedsToken }: UploadFormProps) {
+export default function UploadForm({ stories, onIngested, onNeedsToken, refresh }: UploadFormProps) {
   const [file, setFile] = useState<File | null>(null);
   const [fields, setFields] = useState(EMPTY);
   const [jobId, setJobId] = useState(() => localStorage.getItem(JOB_STORAGE_KEY));
@@ -64,7 +66,10 @@ export default function UploadForm({ stories, onIngested, onNeedsToken }: Upload
   const [version, setVersion] = useState(0);
   /** Answered uploads that are not the followed one. */
   const [others, setOthers] = useState<string[]>([]);
-  const { data: recent } = useApi<{ jobs: IngestJob[] }>(JOBS_PATH, version);
+  const { data: recent } = useApi<{ jobs: IngestJob[] }>(JOBS_PATH, version + refresh);
+  // Asked for by status: an upload postponed long ago is not among the recent jobs. Both numbers only
+  // go up, so their sum changes whenever either does.
+  const { data: waitingList } = useApi<{ jobs: IngestJob[] }>(WAITING_JOBS_PATH, version + refresh);
 
   const onUpdate = ({ detail, missing }: JobPoll) => {
     if (missing) {
@@ -84,12 +89,17 @@ export default function UploadForm({ stories, onIngested, onNeedsToken }: Upload
   const { detail, timedOut, restart } = useJobPoll(jobId, onUpdate);
   const job = detail?.job;
 
+  // A new token can change what the server says about the followed job.
+  useEffect(() => {
+    if (refresh) restart();
+  }, [refresh, restart]);
+
   // A waiting upload does not hold up the next one: it stays listed until answered.
   const waiting = job?.status === 'awaiting_confirmation';
   const running = jobId !== null && !timedOut && !waiting && !(job && isTerminal(job.status));
   const locked = uploading || running;
 
-  const listed = recent?.jobs?.filter((j) => j.status === 'awaiting_confirmation') ?? [];
+  const listed = waitingList?.jobs?.filter((j) => j.status === 'awaiting_confirmation') ?? [];
   // The followed job is shown even when the list cannot be read (no admin token).
   const pending = waiting && !listed.some((j) => j.jobId === job.jobId) ? [job, ...listed] : listed;
 
@@ -97,7 +107,8 @@ export default function UploadForm({ stories, onIngested, onNeedsToken }: Upload
   const answered = (id: string) => {
     setOpenId(null);
     setVersion((v) => v + 1);
-    if (running) {
+    // A file still being sent will be followed once accepted, so this one is tracked beside it.
+    if (running || uploading) {
       setOthers((ids) => (ids.includes(id) ? ids : [...ids, id]));
       return;
     }

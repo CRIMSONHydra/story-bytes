@@ -139,4 +139,22 @@ describe('Reader chat across volumes', () => {
     open('/story/s1/chapter/2');
     expect(await screen.findByText("Couldn't load your reading position")).toBeInTheDocument();
   });
+
+  it('keeps the chosen comic fit from one chapter to the next', async () => {
+    mockApi([
+      [/series-chapters/, () => []],
+      [/progress/, () => position(null)],
+      [/stories\/s1\/chapters$/, () => chapters],
+      [/api\/chapters\/c\d/, (c) => ({
+        ...chapter(Number(c.path.slice(-1))),
+        blocks: [{ block_id: 'p', block_type: 'image', image_src: 'p.png' }],
+      })],
+      [/stories\/s1$/, () => ({ story_id: 's1', title: 'Saga', content_type: 'comic' })],
+    ]);
+    open('/story/s1/chapter/1');
+    await userEvent.click(await screen.findByRole('button', { name: 'Fit Height' }));
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Chapter' }), '2');
+    expect(await screen.findByRole('heading', { name: 'Title 2' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Fit Width' })).toBeInTheDocument();
+  });
 });

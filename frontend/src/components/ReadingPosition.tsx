@@ -17,6 +17,7 @@ export default function ReadingPosition({ current, furthest, chapters, onSetFurt
   // The chapter picked in the editor; null while not editing.
   const [picked, setPicked] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
   const read = furthest !== null && furthest >= 0 ? furthest : null;
   const summary = read === null
     ? 'Nothing read yet'
@@ -26,8 +27,11 @@ export default function ReadingPosition({ current, furthest, chapters, onSetFurt
     if (read !== null && order < read
       && !confirm(`Lower how far you've read to ch ${order}? Later chapters count as unread again.`)) return;
     setFailed(false);
-    if (order !== read && !(await onSetFurthest(order))) setFailed(true);
-    else setPicked(null);
+    setSaving(true);
+    const saved = order === read || await onSetFurthest(order);
+    setSaving(false);
+    if (saved) setPicked(null);
+    else setFailed(true);
   };
 
   return (
@@ -42,14 +46,15 @@ export default function ReadingPosition({ current, furthest, chapters, onSetFurt
         <>
           <label>
             Read up to{' '}
-            <select aria-label="Read up to" value={picked} onChange={(e) => setPicked(Number(e.target.value))}>
+            <select aria-label="Read up to" value={picked} disabled={saving}
+              onChange={(e) => setPicked(Number(e.target.value))}>
               {!chapters.some((c) => c.chapter_order === picked) && <option value={picked}>Ch. {picked}</option>}
               {chapters.map((c) => (
                 <option key={c.chapter_id} value={c.chapter_order}>ch {c.chapter_order}: {c.title}</option>
               ))}
             </select>
           </label>
-          <button type="button" onClick={() => void save(picked)}>Save</button>
+          <button type="button" disabled={saving} onClick={() => void save(picked)}>{saving ? 'Saving…' : 'Save'}</button>
           <button type="button" onClick={() => setPicked(null)}>Cancel</button>
         </>
       )}

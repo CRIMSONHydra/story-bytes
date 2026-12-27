@@ -14,16 +14,23 @@ import UploadForm from './admin/UploadForm';
 import UsagePanel from './admin/UsagePanel';
 import './admin/admin.css';
 
-function Library({ onNeedsToken }: { onNeedsToken: (needed: boolean) => void }) {
+interface LibraryProps {
+  onNeedsToken: (needed: boolean) => void;
+  tokenVersion: number;
+}
+
+function Library({ onNeedsToken, tokenVersion }: LibraryProps) {
   const [version, setVersion] = useState(0);
-  const { data, error, loading } = useApi<AdminStory[]>('/api/admin/stories', version);
+  // Both only ever go up, so their sum changes whenever either does.
+  const { data, error, loading } = useApi<AdminStory[]>('/api/admin/stories', version + tokenVersion);
   const stories = data ?? [];
   const reload = () => setVersion((v) => v + 1);
 
   return (
     <>
-      <UploadForm stories={stories} onIngested={reload} onNeedsToken={onNeedsToken} />
-      <UsagePanel />
+      {/* Not remounted on a token change: it may be in the middle of an upload. */}
+      <UploadForm stories={stories} onIngested={reload} onNeedsToken={onNeedsToken} refresh={tokenVersion} />
+      <UsagePanel key={tokenVersion} />
       <StoriesTable stories={stories} loading={loading} error={error} onChanged={reload} />
     </>
   );
@@ -41,7 +48,7 @@ export default function AdminPage() {
       {authMode === 'local' && (
         <AdminTokenField needed={needsToken} onChange={() => setTokenVersion((v) => v + 1)} />
       )}
-      <Library key={tokenVersion} onNeedsToken={setNeedsToken} />
+      <Library tokenVersion={tokenVersion} onNeedsToken={setNeedsToken} />
     </div>
   );
 }

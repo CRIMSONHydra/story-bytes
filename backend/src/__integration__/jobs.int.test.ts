@@ -159,6 +159,18 @@ describe.skipIf(!hasDb)('jobs (real Postgres)', () => {
     expect(await progress.failOrphanedJob(embedding, 'active')).toBe(true);
   });
 
+  it('lists a waiting upload however many jobs came after it', async () => {
+    const waiting = await addJob({ status: 'awaiting_confirmation' });
+    await pool.query(`UPDATE ingest_jobs SET created_at = NOW() - INTERVAL '1 day' WHERE job_id = $1`, [waiting]);
+    for (let i = 0; i < 50; i++) await addJob({ status: 'completed' });
+
+    const ids = async (query: string) => (await request(app).get(`/api/admin/jobs${query}`)).body.jobs
+      .map((j: { jobId: string }) => j.jobId);
+    expect(await ids('')).not.toContain(waiting);
+    expect(await ids('?status=awaiting_confirmation')).toEqual([waiting]);
+    expect((await request(app).get('/api/admin/jobs?status=nonsense')).status).toBe(400);
+  });
+
   it('reconciliation leaves alone the jobs this process is running', async () => {
     const live = await addJob({ queue: 'backfill' });
     await ago(live, '9 hours', '1 hour');
