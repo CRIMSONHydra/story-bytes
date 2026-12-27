@@ -7,7 +7,7 @@
 
 import type { PoolClient } from 'pg';
 
-import { clearSeriesLinks } from './seriesLinks';
+import { clearSeriesLinks, lockStorySeries } from './seriesLinks';
 
 /** Temporary offset that keeps uniquely-keyed rows from colliding while they trade places. */
 const PARKED = 1_000_000;
@@ -143,6 +143,19 @@ const remapRanges = async (client: PoolClient, storyId: string): Promise<void> =
 };
 
 /**
+ * Furthest-read after a remap: the longest run from the start made only of chapters already read,
+ * floored at -1 ("nothing", as in spoilerScope: 0 is a real chapter) and never above the stored value.
+ */
+const REMAPPED_FURTHEST = `LEAST(p.last_chapter_order, GREATEST(-1, COALESCE(
+  (SELECT MIN(m.new_order) - 1 FROM chapter_remap m WHERE m.old_order > p.last_chapter_order),
+  (SELECT MAX(m.new_order) FROM chapter_remap m))))`;
+
+const REMAPPED_CURRENT = `COALESCE(
+  (SELECT m.new_order FROM chapter_remap m WHERE m.old_order <= p.current_chapter_order
+   ORDER BY m.old_order DESC LIMIT 1),
+  CASE WHEN p.current_chapter_order IS NOT NULL THEN -1 END)`;
+
+/**
  * Reader-unlock numbers mean "everything up to N", so moving them literally could expose chapters
  * that were never covered. Both are translated so they never unlock more than before.
  */
@@ -156,14 +169,13 @@ const remapUnlocks = async (client: PoolClient, storyId: string): Promise<void> 
      WHERE k.story_id = $1 AND k.max_chapter_order IS NOT NULL`,
     [storyId],
   );
-  // Progress becomes the longest run from the start made only of chapters already read, floored at
-  // -1 ("nothing", as in spoilerScope: 0 is a real chapter) and never above the stored value.
-  // Task 15: apply the same translation to current_chapter_order.
+  // The current position is a bookmark, not an unlock: it follows its chapter, but stays within
+  // furthest-read. A number whose chapter was deleted means the chapter before it (as progress.ts reads
+  // it), or nothing (-1) if there is none. Both expressions see the row as it was before this statement.
   await client.query(
     `UPDATE reading_progress p
-     SET last_chapter_order = LEAST(p.last_chapter_order, GREATEST(-1, COALESCE(
-       (SELECT MIN(m.new_order) - 1 FROM chapter_remap m WHERE m.old_order > p.last_chapter_order),
-       (SELECT MAX(m.new_order) FROM chapter_remap m))))
+     SET last_chapter_order = ${REMAPPED_FURTHEST},
+         current_chapter_order = LEAST(${REMAPPED_CURRENT}, ${REMAPPED_FURTHEST})
      WHERE p.story_id = $1`,
     [storyId],
   );
@@ -178,6 +190,9 @@ export const remapChapterOrders = async (
   storyId: string,
   mapping: Map<number, number>,
 ): Promise<void> => {
+  // A relink in flight read the old order: wait for it, then drop what it wrote. Taken before any
+  // graph row is touched, so the two cannot deadlock.
+  await lockStorySeries(client, storyId);
   await client.query(
     'CREATE TEMP TABLE chapter_remap (old_order INT PRIMARY KEY, new_order INT NOT NULL UNIQUE) ON COMMIT DROP',
   );
@@ -262,7 +277,9 @@ const relockTail = async (client: PoolClient, storyId: string, order: number): P
   const last = rows[0].last;
   if (last >= order) return;
   await client.query(
-    'UPDATE reading_progress SET last_chapter_order = $2 WHERE story_id = $1 AND last_chapter_order > $2',
+    `UPDATE reading_progress
+     SET last_chapter_order = $2, current_chapter_order = LEAST(current_chapter_order, $2)
+     WHERE story_id = $1 AND last_chapter_order > $2`,
     [storyId, last],
   );
   await client.query(
@@ -277,6 +294,7 @@ export const deleteChapterDerived = async (
   storyId: string,
   order: number,
 ): Promise<void> => {
+  await lockStorySeries(client, storyId); // as in remapChapterOrders
   for (const statement of DELETE_CHAPTER_ROWS) {
     // Every statement is story- and chapter-scoped, so both parameters are always bound.
     await client.query(statement, [storyId, order]);

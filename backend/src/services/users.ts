@@ -4,6 +4,8 @@
  */
 
 import { pool } from '../db/pool';
+import { conflict } from '../middleware/errors';
+import { DEFAULT_USER_ID } from './spoilerScope';
 
 export interface User {
   userId: string;
@@ -72,7 +74,9 @@ export const updateUser = async (
   return rows[0] ? mapUser(rows[0]) : null;
 };
 
+/** Requests without an `x-user-id` header act as the default profile, so it cannot be removed. */
 export const deleteUser = async (userId: string): Promise<boolean> => {
+  if (userId === DEFAULT_USER_ID) throw conflict('The default profile cannot be deleted');
   const { rowCount } = await pool.query('DELETE FROM users WHERE user_id = $1', [userId]);
   return (rowCount ?? 0) > 0;
 };

@@ -15,7 +15,7 @@ export interface JobEvent {
 export interface IngestJob {
   jobId: string;
   filename: string | null;
-  status: 'queued' | 'active' | 'completed' | 'failed' | 'cancelled';
+  status: 'queued' | 'active' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled';
   storyId: string | null;
   error: string | null;
 }

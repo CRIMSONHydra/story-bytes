@@ -201,7 +201,7 @@ describe.skipIf(!hasDb)('retrieval (real Postgres)', () => {
       try {
         const res = await request(app).post('/api/chat').send({ query: 'Ruijerd', storyId, currentChapter: 2 });
         expect(res.status).toBe(502);
-        expect(res.body.error.code).toBe('chat_pipeline_failed');
+        expect(res.body.error.code).toBe('CHAT_PIPELINE_FAILED');
       } finally {
         await pool.query(`ALTER TABLE ${table}_gone RENAME TO ${table}`);
       }

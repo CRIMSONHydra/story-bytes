@@ -14,7 +14,7 @@ story-bytes/
 │   │   ├── services/      # Business logic (rag, llm, db, search)
 │   │   ├── db/            # PostgreSQL connection pool
 │   │   ├── config/        # Environment validation (Zod) — loads .env from project root
-│   │   ├── __tests__/     # Vitest test suites (152 tests)
+│   │   ├── __tests__/     # Vitest test suites
 │   │   ├── app.ts         # Express app factory
 │   │   ├── routes.ts      # API route definitions
 │   │   └── server.ts      # Entry point with graceful shutdown
@@ -156,11 +156,12 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 | GET | `/api/stories/:storyId/recap` | Catch-me-up recap; `?upToChapter=N&foreshadow=1` (opt-in spoiler-safe foreshadowing emphasis) |
 | GET | `/api/assets/:assetId/image` | Serve asset image by ID |
 | GET | `/api/stories/:storyId/image?path=...` | Serve a story image (asset store, else legacy EPUB) |
-| GET | `/api/stories/:storyId/progress` | Get reading progress |
-| PUT | `/api/stories/:storyId/progress` | Update reading progress |
+| GET | `/api/stories/:storyId/progress` | Reading position: `currentChapterOrder`, `furthestChapterOrder`, their titles, `updatedAt` (all null if none recorded); unknown story 404 |
+| PUT | `/api/stories/:storyId/progress` | `{chapterOrder}` moves current, only raises furthest; `{furthestChapterOrder}` sets furthest (may lower) |
 | GET | `/api/stories/:storyId/series-chapters` | Cross-volume chapter list for spoiler selector |
 | GET/POST | `/api/users`, `/api/users/:id` | Profiles CRUD (M4); `x-user-id` header selects the active profile |
-| POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below |
+| POST | `/api/admin/ingest` | Async ingest (M5) → **202 {jobId}**; poll below. Optional `seriesTitle`, `volumeNumber`, `targetStoryId` (append as next chapter), `title` |
+| POST | `/api/admin/jobs/:jobId/confirm` | Answer for a break-less upload: `{as:'chapter', storyId, title?}` or `{as:'volume', seriesTitle?, volumeNumber?}` → 202 |
 | GET | `/api/jobs/:jobId` | Ingest job status + event stream (M5) |
 | GET | `/api/admin/jobs` | Recent ingest jobs (admin) · `POST /api/admin/jobs/:jobId/cancel` |
 | PATCH | `/api/admin/stories/:storyId` | Set `{seriesTitle?, volumeNumber?}` (admin). `volume_number` is the only series order; NULL is never a prior volume (`listSeriesVolumes` in `services/spoilerScope.ts`) |
@@ -191,14 +192,15 @@ GOOGLE_CX=...
 Optional: `DATA_DIR` (asset store root, default `<project>/data`).
 
 Optional (M1): `ADMIN_TOKEN` (when set, `/api/admin/*` requires `Authorization: Bearer <token>`;
-unset ⇒ open with a boot warning), `LOG_LEVEL` (pino level, default `info`), `NODE_ENV`. Model
+unset ⇒ open with a boot warning), `HOST` (listen address, default `127.0.0.1`), `CORS_ORIGINS`
+(comma list; default is the Vite dev origins and `http://localhost`), `LOG_LEVEL` (pino level, default `info`), `NODE_ENV`. Model
 overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `GEMINI_EMBEDDING_MODEL` /
 `GEMINI_EMBEDDING_DIMS` / `EMBEDDING_MODEL_TAG` / `GEMINI_JUDGE_MODEL` (see `.env.example`).
 
 ## Spoiler Rules (chat, summaries, recap)
 
 - `/api/chat` requires `storyId`. The boundary is resolved by `services/spoilerScope.ts`: explicit
-  chapter, else reading progress, else `-1` (nothing visible), clamped to the story's last chapter.
+  chapter, else furthest chapter read (never the current position), else `-1` (nothing visible), clamped to the story's last chapter.
 - Summaries (`services/summaryService.ts`) use the "story so far" prompt in `promptBuilder.ts`. Bump
   `SUMMARY_PROMPT_VERSION` when it changes; it is part of the cache key.
 - Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical).
@@ -214,10 +216,17 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   Zod → 400, Multer → 400/413, Postgres `22P02` (bad UUID) → 400, everything else → a logged 500.
 - **Logging:** use the pino `logger` (`services/logger.ts`) — **never `console.*`** (ESLint `no-console`
   is an error outside `src/scripts/`). `httpLogger` assigns a correlation `req.id` echoed as `requestId`.
-- **Security/limits:** `adminAuth` gates `/api/admin/*`; rate limits — chat 20/min, ingest 6/hr, api
+- **Security/limits:** `adminAuth` gates `/api/admin/*`; rate limits — chat 20/min, ingest 6/hr, llm 30/hr
+  (shared by summarize, recap, theory submit, chapter estimate + append), api
   300/min (`middleware/rateLimits.ts`, inert under test). Every response carries `X-API-Version`.
 - `validateAtBoot()` (in `server.ts`) fails fast on an unresolvable DB URL and warns on missing
   `GEMINI_API_KEY` / `ADMIN_TOKEN`.
+- **Exposure:** the API binds `HOST` (default `127.0.0.1`), trusts `TRUST_PROXY` hops (default 1), allows
+  cross-origin browsers only from `CORS_ORIGINS`, caps JSON bodies at 4 MB (`PAYLOAD_TOO_LARGE` 413;
+  malformed JSON ⇒ `INVALID_JSON` 400), and story responses omit `epub_path` / `source_path`.
+- **Origin guards** (`middleware/originGuard.ts`): a `Host` outside loopback + `CORS_ORIGINS` hosts +
+  `ALLOWED_HOSTS` ⇒ 421 `HOST_NOT_ALLOWED`; cross-site writes ⇒ 403 `CROSS_SITE_FORBIDDEN`. A GET
+  that calls the model must mount `costlyGetGuard`.
 
 ### Identity, jobs & usage (M4–M6)
 
@@ -231,6 +240,33 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   `pythonRunner`. The queue starts at boot and drains on shutdown.
 - **Ingestion Gemini calls:** go through `ingestion/gemini.py` (429/5xx retry, one `Content` per embedded
   text, usage rows on its own autocommit connection). Never call the SDK directly from a script.
+- **Job lifecycle:** every queued job has an `ingest_jobs` row (`queue` says which), written before
+  the job is sent. Timeouts live in `jobs/timeouts.ts` (extract 30 min, load 2 h, graph/backfill 6 h);
+  queue expiry sits just past them. Cancel records `cancelled` first (never overwritten), then stops
+  the script's process group (SIGTERM, SIGKILL after 5 s). A script that exits 0 without a `result`
+  event has failed. `reconcileJobs` (boot + every 5 min) fails rows nothing is running
+  (embed-chapter rows only once pg-boss no longer holds their job). Uploads of
+  identical bytes reuse a job only if it is in flight (active within 1 h) or completed with a live story.
+- **Uploads without chapter breaks** (`chapter_breaks_detected` false, or at most one story chapter)
+  stop after extraction as `awaiting_confirmation` with a `suggestion` (admin-only on `GET /api/jobs/:jobId`);
+  the file and extraction wait in `<DATA_DIR>/pending/<jobId>/`. Confirming queues `ingest-continue` under
+  the same job id (`chapter` appends, `volume` loads a new story). Waiting does not make a story busy;
+  unconfirmed jobs are cancelled after 7 days (`awaiting_since`, set once), and reconciliation sweeps
+  unused pending files. A confirmed load that fails or is interrupted returns to waiting, files kept;
+  if it had committed content, `suggestion.resumeOnly` is set and only `suggestion.target` is accepted
+  (else 409 `CONFIRM_TARGET_PINNED`).
+  A waiting job is reused for identical bytes, and a `targetStoryId` upload of them confirms it. An
+  appended chapter without a real title is named after its file. A
+  `targetStoryId` upload appends without asking, and so does not wait; re-uploading a file that already
+  is a story does not ask either.
+- **Shutdown** (`jobs/shutdown.ts`, SIGINT/SIGTERM/SIGHUP): running scripts are aborted and their rows
+  failed ("interrupted by shutdown") before pg-boss drains; a signal more than 1 s later kills them
+  outright and exits. Reconciliation never touches a job this process is running.
+- **Busy stories:** while a job is `queued`/`active` for a story, reorder, chapter delete, front-matter
+  toggle, paste-append and series/volume changes answer **409 `STORY_BUSY`**. Series relinking and
+  series/volume changes share a Postgres advisory lock. `extract_graph.py` skips (counts `stale`) a
+  chapter that moved while it was being extracted. `GET /api/jobs/:jobId` drops script stderr unless
+  the request passes `adminAuth`.
 - **Cost (M6):** every Gemini call records raw token counts via `services/usage.ts`
   (fire-and-forget); dollars are computed at read time from `services/pricing.ts`. Never block a
   request on usage writes. `GET /api/admin/usage` reports it.

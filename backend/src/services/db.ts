@@ -107,35 +107,6 @@ export const getChapterTexts = async (
 };
 
 /**
- * Phase 5: Reading progress
- */
-export const getReadingProgress = async (userId: string, storyId: string): Promise<{ lastChapterOrder: number; lastChapterTitle: string } | null> => {
-  const result = await pool.query(
-    `SELECT rp.last_chapter_order, c.title
-     FROM reading_progress rp
-     LEFT JOIN chapters c ON c.story_id = rp.story_id AND c.chapter_order = rp.last_chapter_order
-     WHERE rp.user_id = $1 AND rp.story_id = $2`,
-    [userId, storyId]
-  );
-  if (!result.rows[0]) return null;
-  return {
-    lastChapterOrder: result.rows[0].last_chapter_order,
-    lastChapterTitle: result.rows[0].title ?? '',
-  };
-};
-
-export const upsertReadingProgress = async (userId: string, storyId: string, chapterOrder: number): Promise<void> => {
-  await pool.query(
-    `INSERT INTO reading_progress (user_id, story_id, last_chapter_order, updated_at)
-     VALUES ($1, $2, $3, NOW())
-     ON CONFLICT (user_id, story_id) DO UPDATE
-       SET last_chapter_order = GREATEST(reading_progress.last_chapter_order, EXCLUDED.last_chapter_order),
-           updated_at = NOW()`,
-    [userId, storyId, chapterOrder]
-  );
-};
-
-/**
  * M9: persist a RAG trace (fire-and-forget from the pipeline; never throws to the caller's flow).
  */
 export interface RagTrace {

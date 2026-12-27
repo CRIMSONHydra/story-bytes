@@ -22,8 +22,7 @@ vi.mock('../jobs/queue', () => ({
   enqueueIngest: vi.fn(),
   enqueueTheory: vi.fn(),
   enqueueBackfill: vi.fn(),
-  cancelIngestJob: vi.fn(),
-  getBossIngestJob: vi.fn(),
+  cancelQueuedJob: vi.fn(),
   startJobs: vi.fn(),
   stopJobs: vi.fn(),
 }));
@@ -76,6 +75,15 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
      ON CONFLICT (user_id, story_id) DO UPDATE SET last_chapter_order = $3`,
     [USER, storyId, order],
   );
+
+  const readAt = (current: number, furthest: number) => pool.query(
+    `INSERT INTO reading_progress (user_id, story_id, current_chapter_order, last_chapter_order)
+     VALUES ($1, $2, $3, $4)`,
+    [USER, storyId, current, furthest],
+  );
+  const positions = async () => (await pool.query<{ c: number | null; f: number }>(
+    'SELECT current_chapter_order AS c, last_chapter_order AS f FROM reading_progress',
+  )).rows[0];
 
   /** `$1` in `sql` is the story. */
   const rowsOf = async <T extends object>(
@@ -245,6 +253,21 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       expect(await numbers(first, [unnamed])).toEqual([3]);
     });
 
+    it.each([
+      [3, 5], // chapter 3 is gone: the bookmark means chapter 2, which moves to 5
+      [1, -1], // the first chapter is gone and nothing precedes it
+    ])('a bookmark on deleted chapter %i follows the chapter before it', async (gone, expected) => {
+      await request(app).delete(`/api/chapters/${chapters[gone]}`).expect(200);
+      await pool.query(
+        `INSERT INTO reading_progress (user_id, story_id, current_chapter_order, last_chapter_order)
+         VALUES ($1, $2, $3, 6)`, [USER, storyId, gone]);
+      const rest = [1, 2, 3, 4, 5, 6].filter((o) => o !== gone);
+
+      await reorder([...rest.slice(2), ...rest.slice(0, 2)]).expect(200);
+
+      expect((await positions()).c).toBe(expected);
+    });
+
     it('moves every chapter-numbered column with its chapter and drops cached derivations', async () => {
       await seedDerived();
 
@@ -317,6 +340,18 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       await setProgress(5);
       await reorder(MOVE_5_TO_2).expect(200);
       expect(await numbers('SELECT last_chapter_order AS n FROM reading_progress')).toEqual([5]);
+    });
+
+    it.each([
+      // MOVE_5_TO_2 sends old 2,3,4 to 3,4,5 and old 5 to 2.
+      [1, 6, 1, 6], // untouched
+      [3, 6, 4, 6], // follows its chapter
+      [5, 6, 2, 6], // follows its chapter backwards
+      [3, 4, 1, 1], // its chapter moved past what stays unlocked: held at furthest
+    ])('current %i of %i becomes %i of %i on reorder', async (current, furthest, c, f) => {
+      await readAt(current, furthest);
+      await reorder(MOVE_5_TO_2).expect(200);
+      expect(await positions()).toEqual({ c, f });
     });
 
     it('keeps the existing base instead of forcing 1..n', async () => {
@@ -457,6 +492,18 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       expect(await numbers('SELECT last_chapter_order AS n FROM reading_progress')).toEqual([5]);
       expect(await numbers('SELECT max_chapter_order AS n FROM external_knowledge')).toEqual([null]);
     });
+
+    it('pulls both positions back when the last chapter is deleted', async () => {
+      await readAt(6, 6);
+      await request(app).delete(`/api/chapters/${chapters[6]}`).expect(200);
+      expect(await positions()).toEqual({ c: 5, f: 5 });
+    });
+
+    it('leaves an earlier current position alone when the last chapter is deleted', async () => {
+      await readAt(2, 6);
+      await request(app).delete(`/api/chapters/${chapters[6]}`).expect(200);
+      expect(await positions()).toEqual({ c: 2, f: 5 });
+    });
   });
 
   describe('edit', () => {
@@ -539,6 +586,20 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       await embed.runEmbedChapter(second.body.jobId, data);
       expect(await vectors()).toEqual([1]);
       expect((await request(app).get(`/api/jobs/${second.body.jobId}`)).body.job.status).toBe('completed');
+    });
+
+    it('a failed attempt with retries left stays pending, and the retry clears its error', async () => {
+      const { body } = await append().expect(202);
+      const data = vi.mocked(queue.enqueueEmbedChapter).mock.calls[0][1];
+      vi.mocked(llm.generateEmbedding).mockRejectedValueOnce(new Error('embedding API down'));
+      const job = async () => (await request(app).get(`/api/jobs/${body.jobId}`)).body.job;
+
+      await expect(embed.runEmbedChapter(body.jobId, data, undefined, true)).rejects.toThrow('embedding API down');
+      expect((await job()).status).toBe('queued');
+
+      await embed.runEmbedChapter(body.jobId, data);
+      expect(await job()).toMatchObject({ status: 'completed' });
+      expect((await job()).error ?? null).toBeNull();
     });
 
     it('a retry after a failed enqueue gets a fresh job for the same chapter', async () => {

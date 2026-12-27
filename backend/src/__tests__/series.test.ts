@@ -28,8 +28,6 @@ vi.mock('../services/db', () => ({
   getChaptersByStoryId: vi.fn(),
   getChapterById: vi.fn(),
   getAssetById: vi.fn(),
-  getReadingProgress: vi.fn(),
-  upsertReadingProgress: vi.fn(),
   getSeriesChapters: vi.fn(),
 }));
 

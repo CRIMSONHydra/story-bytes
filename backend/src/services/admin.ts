@@ -1,5 +1,6 @@
 import { pool } from '../db/pool';
-import { clearSeriesLinks } from './seriesLinks';
+import { clearSeriesLinks, lockSeries } from './seriesLinks';
+import { assertStoriesIdle } from './storyBusy';
 import { SERIES_ORDER_SQL } from './spoilerScope';
 import { withStoryLock } from './storyLock';
 
@@ -112,6 +113,13 @@ export const updateStorySeries = async (
     if (after.series_title === before.series_title && after.volume_number === before.volume_number) {
       return { ...after, needsRelink: false };
     }
+    // Every story whose "what came before" this changes must be idle, and no relink may be running.
+    const titles = [before.series_title, after.series_title].filter((t): t is string => t !== null);
+    await lockSeries(client, titles);
+    const members = await client.query<{ story_id: string }>(
+      'SELECT story_id FROM stories WHERE series_title = ANY($1::text[])', [titles],
+    );
+    await assertStoriesIdle(client, [storyId, ...members.rows.map((r) => r.story_id)]);
     const left = await clearSeriesLinks(client, storyId);
     await client.query(
       'UPDATE stories SET series_title = $2, volume_number = $3 WHERE story_id = $1',

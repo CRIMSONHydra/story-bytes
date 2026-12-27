@@ -58,13 +58,30 @@ const requestIdOf = (req: Request): string | undefined =>
 const isPgError = (err: unknown, code: string): boolean =>
   typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === code;
 
+/**
+ * `express.json()` failures: a 4xx `status` with `expose` set (SDK errors carry a status without it).
+ * The parser's own messages quote the body, so none is passed on.
+ */
+const bodyError = (err: unknown): ApiError | null => {
+  if (typeof err !== 'object' || err === null) return null;
+  const { status, expose, type } = err as { status?: unknown; expose?: unknown; type?: unknown };
+  if (expose !== true || typeof status !== 'number' || status < 400 || status >= 500) return null;
+  if (type === 'entity.too.large') return new ApiError(status, 'PAYLOAD_TOO_LARGE', 'Request body is too large');
+  if (type === 'entity.parse.failed') return new ApiError(status, 'INVALID_JSON', 'Request body is not valid JSON');
+  const code = typeof type === 'string' ? type.toUpperCase().replace(/[^A-Z0-9]+/g, '_') : 'INVALID_BODY';
+  return new ApiError(status, code, 'Request body could not be read');
+};
+
 /** Map a thrown value to a normalized envelope. Must be registered LAST, after all routes. */
 export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   const requestId = requestIdOf(req);
 
   let apiError: ApiError;
+  const parserError = bodyError(err);
   if (err instanceof ApiError) {
     apiError = err;
+  } else if (parserError) {
+    apiError = parserError;
   } else if (err instanceof ZodError) {
     apiError = fromZod(err);
   } else if (err instanceof MulterError) {

@@ -1,20 +1,32 @@
 /**
- * pg-boss queue lifecycle (M5). Owns the single PgBoss instance: starts it, creates the ingest/enrich
- * queues, registers serial workers (localConcurrency 1 — ingest/enrich mutate the same story and must
- * not race), and drains gracefully on shutdown. Controllers enqueue/inspect/cancel through the thin
- * exports here so they can be mocked in tests without a real queue.
+ * pg-boss queue lifecycle (M5). Owns the single PgBoss instance: starts it, creates the queues,
+ * registers one worker per queue (localConcurrency 1: each queue is serial, but queues run alongside
+ * each other, so ingest and ingest-continue loads can overlap; the loader locks the story row and
+ * pending jobs make their story busy), reconciles tracking rows left behind by a dead process, and drains gracefully on
+ * shutdown. Controllers enqueue/cancel through the thin exports here so they can be mocked in tests
+ * without a real queue.
  */
 
+import { randomUUID } from 'crypto';
+import { rm } from 'fs/promises';
 import { PgBoss } from 'pg-boss';
-import type { Job } from 'pg-boss';
+import type { Job, JobWithMetadata } from 'pg-boss';
 
 import { env } from '../config/env';
 import { logger } from '../services/logger';
 import {
-  QUEUE_INGEST, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER,
-  type IngestJobData, type EnrichJobData, type TheoryJobData, type BackfillJobData, type EmbedChapterJobData,
+  QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER,
+  type IngestJobData, type IngestContinueJobData, type EnrichJobData, type TheoryJobData, type BackfillJobData, type EmbedChapterJobData,
 } from './types';
+import { runTracked } from './cancellation';
+import {
+  INTERRUPTED, createIngestJob, expireUnconfirmed, failOrphanedJob, listQueuedJobs, logJobError, reconcileStaleJobs,
+  releaseClaimedJob, setIngestStatus, touchJob,
+} from './progress';
+import { sweepPendingUploads } from '../services/pendingUploads';
+import { expireInSeconds } from './timeouts';
 import { runIngestPipeline } from './handlers/ingest';
+import { runIngestContinue } from './handlers/ingestContinue';
 import { runEnrichPipeline } from './handlers/enrichStory';
 import { runTheoryPipeline } from './handlers/theorySubmit';
 import { runBackfillPipeline } from './handlers/backfill';
@@ -29,6 +41,46 @@ const requireBoss = (): PgBoss => {
 
 const SERIAL = { batchSize: 1, localConcurrency: 1 } as const;
 
+const QUEUES = [QUEUE_INGEST, QUEUE_INGEST_CONTINUE, QUEUE_ENRICH, QUEUE_THEORY, QUEUE_BACKFILL, QUEUE_EMBED_CHAPTER];
+const RECONCILE_EVERY_MS = 5 * 60 * 1000;
+let reconcileTimer: NodeJS.Timeout | undefined;
+
+/** Run one job so that a cancel can stop it, keeping its tracking row's heartbeat fresh. */
+const tracked = <T extends object, R>(
+  job: Job<T>,
+  run: (signal: AbortSignal) => Promise<R>,
+): Promise<R> => runTracked(job.id, job.signal, run, () => void touchJob(job.id).catch(logJobError));
+
+/** Enrichment is best-effort polish: a failure to queue it must not fail the finished ingest. */
+const enqueueEnrich = async (storyId: string, parentJobId: string): Promise<void> => {
+  const jobId = randomUUID();
+  try {
+    await createIngestJob(jobId, { filename: 'image enrichment', queue: QUEUE_ENRICH, storyId });
+    await requireBoss().send(QUEUE_ENRICH, { storyId, parentJobId }, { id: jobId, retryLimit: 1 });
+  } catch (err) {
+    logger.error({ err, storyId, jobId: parentJobId }, 'Failed to enqueue enrich job (non-fatal)');
+    await setIngestStatus(jobId, 'failed', { error: 'Could not queue enrichment' }).catch(logJobError);
+  }
+};
+
+/** Fail tracking rows that no process will ever finish, and drop uploads nobody will load. */
+export const reconcileJobs = async (): Promise<void> => {
+  let failed = await reconcileStaleJobs();
+  // A row whose queue job is gone or settled (a crash between the two writes).
+  for (const { jobId, queue, status } of await listQueuedJobs()) {
+    const job = await requireBoss().getJobById(queue, jobId);
+    if (job && (job.state === 'created' || job.state === 'retry' || job.state === 'active')) continue;
+    const settled = queue === QUEUE_INGEST_CONTINUE
+      ? await releaseClaimedJob(jobId, INTERRUPTED)
+      : await failOrphanedJob(jobId, status);
+    if (settled) failed += 1;
+  }
+  if (failed > 0) logger.warn({ failed }, 'Settled interrupted jobs');
+  const expired = await expireUnconfirmed();
+  if (expired > 0) logger.info({ expired }, 'Cancelled uploads that were never confirmed');
+  await sweepPendingUploads();
+};
+
 /** Start pg-boss, create queues, and register the serial workers. Idempotent. */
 export const startJobs = async (): Promise<void> => {
   if (boss) return;
@@ -37,41 +89,42 @@ export const startJobs = async (): Promise<void> => {
   boss = new PgBoss(env.databaseUrl);
   boss.on('error', (err) => logger.error({ err }, 'pg-boss error'));
   await boss.start();
-  await boss.createQueue(QUEUE_INGEST);
-  await boss.createQueue(QUEUE_ENRICH);
-  await boss.createQueue(QUEUE_THEORY);
-  await boss.createQueue(QUEUE_BACKFILL);
-  await boss.createQueue(QUEUE_EMBED_CHAPTER);
+  for (const queue of QUEUES) {
+    const options = { expireInSeconds: expireInSeconds(queue) };
+    await boss.createQueue(queue, options);
+    await boss.updateQueue(queue, options); // createQueue leaves an existing queue as it was
+  }
+  await reconcileJobs().catch(logJobError);
+  reconcileTimer = setInterval(() => void reconcileJobs().catch(logJobError), RECONCILE_EVERY_MS);
+  reconcileTimer.unref();
 
   await boss.work<IngestJobData>(QUEUE_INGEST, SERIAL, async ([job]: Job<IngestJobData>[]) => {
-    const storyId = await runIngestPipeline(job.id, job.data);
-    if (storyId) {
-      // Enqueue enrichment out-of-band: a send failure must NOT fail (and thus retry) an already
-      // successful ingest whose upload files are already cleaned up. Enrichment is best-effort polish.
-      try {
-        await requireBoss().send(QUEUE_ENRICH, { storyId, parentJobId: job.id }, { retryLimit: 1 });
-      } catch (err) {
-        logger.error({ err, storyId, jobId: job.id }, 'Failed to enqueue enrich job (non-fatal)');
-      }
-    }
+    const storyId = await tracked(job, (signal) => runIngestPipeline(job.id, job.data, signal));
+    if (storyId) await enqueueEnrich(storyId, job.id);
   });
 
-  await boss.work<EnrichJobData & { parentJobId?: string }>(
-    QUEUE_ENRICH, SERIAL, async ([job]) => runEnrichPipeline(job.data),
-  );
+  await boss.work<IngestContinueJobData>(QUEUE_INGEST_CONTINUE, SERIAL, async ([job]) => {
+    const storyId = await tracked(job, (signal) => runIngestContinue(job.id, job.data, signal));
+    if (storyId) await enqueueEnrich(storyId, job.id);
+  });
 
-  await boss.work<TheoryJobData>(QUEUE_THEORY, SERIAL, async ([job]) => runTheoryPipeline(job.data));
-  await boss.work<BackfillJobData>(QUEUE_BACKFILL, SERIAL, async ([job]) => runBackfillPipeline(job.id, job.data));
-  await boss.work<EmbedChapterJobData>(
-    QUEUE_EMBED_CHAPTER, SERIAL, async ([job]) => runEmbedChapter(job.id, job.data),
-  );
+  await boss.work<EnrichJobData & { parentJobId?: string }>(QUEUE_ENRICH, SERIAL, async ([job]) =>
+    tracked(job, (signal) => runEnrichPipeline(job.id, job.data, signal)));
+  await boss.work<TheoryJobData>(QUEUE_THEORY, SERIAL, async ([job]) =>
+    // Tracked by submission id, which is what its status row is keyed on.
+    runTracked(job.data.submissionId, job.signal, (signal) => runTheoryPipeline(job.data, signal)));
+  await boss.work<BackfillJobData>(QUEUE_BACKFILL, SERIAL, async ([job]) =>
+    tracked(job, (signal) => runBackfillPipeline(job.id, job.data, signal)));
+  await boss.work(QUEUE_EMBED_CHAPTER, { ...SERIAL, includeMetadata: true }, async ([job]: JobWithMetadata<EmbedChapterJobData>[]) =>
+    tracked(job, (signal) => runEmbedChapter(job.id, job.data, signal, job.retryCount < job.retryLimit)));
 
-  logger.info('Job queue started (ingest + enrich + theory + backfill + embed-chapter workers registered)');
+  logger.info('Job queue started (ingest + ingest-continue + enrich + theory + backfill + embed-chapter workers registered)');
 };
 
 /** Graceful drain — let the in-flight job finish before the process exits. */
 export const stopJobs = async (): Promise<void> => {
   if (!boss) return;
+  clearInterval(reconcileTimer);
   await boss.stop({ graceful: true });
   boss = null;
 };
@@ -82,10 +135,9 @@ export const enqueueTheory = async (data: TheoryJobData): Promise<string> => {
   return jobId;
 };
 
-export const enqueueBackfill = async (data: BackfillJobData): Promise<string> => {
-  const jobId = await requireBoss().send(QUEUE_BACKFILL, data, { retryLimit: 0 });
-  if (!jobId) throw new Error('Failed to enqueue backfill job');
-  return jobId;
+export const enqueueBackfill = async (jobId: string, data: BackfillJobData): Promise<void> => {
+  const sent = await requireBoss().send(QUEUE_BACKFILL, data, { id: jobId, retryLimit: 0 });
+  if (!sent) throw new Error('Failed to enqueue backfill job');
 };
 
 /**
@@ -96,16 +148,30 @@ export const enqueueEmbedChapter = async (jobId: string, data: EmbedChapterJobDa
   await requireBoss().send(QUEUE_EMBED_CHAPTER, data, { id: jobId, retryLimit: 2, retryDelay: 30 });
 };
 
-export const enqueueIngest = async (data: IngestJobData): Promise<string> => {
+export const enqueueIngest = async (jobId: string, data: IngestJobData): Promise<void> => {
   // retryLimit 0: the pipeline is NOT idempotent and its worker unconditionally deletes the staged
   // upload in a `finally`, so a retry would only fail with "file not found" AND overwrite the real
   // failure reason in the DB. One attempt; failures surface via the job's status/events.
-  const jobId = await requireBoss().send(QUEUE_INGEST, data, { retryLimit: 0 });
-  if (!jobId) throw new Error('Failed to enqueue ingest job');
-  return jobId;
+  const sent = await requireBoss().send(QUEUE_INGEST, data, { id: jobId, retryLimit: 0 });
+  if (!sent) throw new Error('Failed to enqueue ingest job');
 };
 
-/** pg-boss's view of a job (state/output), or null. Used to reflect live queue state. */
-export const getBossIngestJob = (jobId: string) => requireBoss().getJobById(QUEUE_INGEST, jobId);
+/**
+ * Take a job off its queue so it is not (re)run; stopping a running one is `abortRun`. An ingest
+ * that never started has no worker to remove its staged upload, so that happens here.
+ */
+export const cancelQueuedJob = async (queue: string, jobId: string): Promise<void> => {
+  const job = queue === QUEUE_INGEST ? await requireBoss().getJobById<IngestJobData>(queue, jobId) : null;
+  await requireBoss().cancel(queue, jobId);
+  if (job?.state === 'created') await rm(job.data.workDir, { recursive: true, force: true });
+};
 
-export const cancelIngestJob = (jobId: string) => requireBoss().cancel(QUEUE_INGEST, jobId);
+/**
+ * Load a confirmed upload. retryLimit 0: a failure goes back to the uploader instead. pg-boss keeps
+ * settled jobs and ignores a second send of their id, so an earlier attempt is deleted first.
+ */
+export const enqueueIngestContinue = async (jobId: string, data: IngestContinueJobData): Promise<void> => {
+  await requireBoss().deleteJob(QUEUE_INGEST_CONTINUE, jobId);
+  const sent = await requireBoss().send(QUEUE_INGEST_CONTINUE, data, { id: jobId, retryLimit: 0 });
+  if (!sent) throw new Error('Failed to enqueue the confirmed upload');
+};

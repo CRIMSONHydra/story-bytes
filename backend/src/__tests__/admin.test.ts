@@ -19,7 +19,10 @@ vi.mock('../services/admin', () => ({
   updateStorySeries: vi.fn(),
 }));
 
+vi.mock('../services/ingestSubmit', () => ({ submitIngest: vi.fn() }));
+
 import { getAdminStories, deleteStory, updateStorySeries } from '../services/admin';
+import { submitIngest } from '../services/ingestSubmit';
 
 const app = createApp();
 
@@ -126,5 +129,33 @@ describe('Admin API', () => {
       expect(res.status).toBe(400);
       expect(res.body.error.message).toContain('No file');
     });
+
+    const STORY = '123e4567-e89b-12d3-a456-426614174000';
+    const post = (fields: Record<string, string>) => {
+      const req = request(app).post('/api/admin/ingest');
+      for (const [name, value] of Object.entries(fields)) req.field(name, value);
+      return req.attach('file', Buffer.from('x'), 'a.cbz');
+    };
+
+    it('passes the target story, volume number and series on', async () => {
+      vi.mocked(submitIngest).mockResolvedValue({ jobId: 'j', status: 'queued' });
+      const res = await post({ targetStoryId: STORY, volumeNumber: '3', seriesTitle: ' Saga ', title: ' Nine ' });
+      expect(res.status).toBe(202);
+      expect(submitIngest).toHaveBeenCalledWith(expect.objectContaining(
+        { targetStoryId: STORY, volumeNumber: 3, seriesTitle: 'Saga', title: 'Nine' }));
+    });
+
+    it('treats empty form fields as absent', async () => {
+      vi.mocked(submitIngest).mockResolvedValue({ jobId: 'j', status: 'queued' });
+      expect((await post({ targetStoryId: '', volumeNumber: '', seriesTitle: '' })).status).toBe(202);
+      expect(vi.mocked(submitIngest).mock.calls[0][0]).toMatchObject(
+        { targetStoryId: undefined, volumeNumber: undefined, seriesTitle: undefined });
+    });
+
+    it.each<Record<string, string>>([{ targetStoryId: 'nope' }, { volumeNumber: '0' }, { volumeNumber: '1.5' }, { volumeNumber: 'two' }])(
+      'rejects %o', async (fields) => {
+        expect((await post(fields)).status).toBe(400);
+        expect(submitIngest).not.toHaveBeenCalled();
+      });
   });
 });

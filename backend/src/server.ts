@@ -10,6 +10,7 @@ import { env, validateAtBoot } from './config/env';
 import { closePool } from './db/pool';
 import { logger } from './services/logger';
 import { startJobs, stopJobs } from './jobs/queue';
+import { createShutdown } from './jobs/shutdown';
 import { moveLegacyGeneratedImages } from './services/generatedStore';
 
 // Fail fast on a broken config; warn loudly on a degraded/insecure one.
@@ -19,8 +20,8 @@ validateAtBoot();
 const app = createApp();
 
 // Start the HTTP server
-const server = app.listen(env.port, () => {
-  logger.info(`Server running at http://localhost:${env.port}`);
+const server = app.listen(env.port, env.host, () => {
+  logger.info(`Server running at http://${env.host}:${env.port}`);
 });
 
 // Portraits generated before DATA_DIR held them (best effort; logs its own failures).
@@ -30,32 +31,26 @@ void moveLegacyGeneratedImages();
 // ingestion is unavailable until the queue can connect.
 void startJobs().catch((err) => logger.error({ err }, 'Failed to start job queue (async ingest disabled)'));
 
-/**
- * Gracefully shuts down the server and closes database connections.
- * @param signal - The termination signal received
- */
-const shutdown = async (signal: NodeJS.Signals | 'SIGUSR2') => {
-  logger.info(`Received ${signal}. Gracefully shutting down...`);
-  server.close(async () => {
-    try {
-      await stopJobs(); // drain in-flight jobs before the DB pool closes
-      await closePool();
-    } catch (error) {
-      logger.error({ err: error }, 'Error during shutdown');
-    } finally {
-      process.exit(0);
-    }
-  });
+const shutdown = createShutdown({
+  closeServer: () => new Promise<void>((done) => server.close(() => done())),
+  stopJobs,
+  closePool,
+  exit: (code) => process.exit(code),
+});
+
+const handle = (signal: NodeJS.Signals) => {
+  logger.info(`Received ${signal}. Shutting down...`);
+  void shutdown();
 };
 
 // Register signal handlers for graceful shutdown
-const terminationSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
+const terminationSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 terminationSignals.forEach((signal) => {
-  process.on(signal, () => void shutdown(signal));
+  process.on(signal, () => handle(signal));
 });
 
 // Handle uncaught exceptions to prevent server crash
 process.on('uncaughtException', (error) => {
   logger.error({ err: error }, 'Uncaught exception');
-  void shutdown('SIGTERM');
+  void shutdown();
 });

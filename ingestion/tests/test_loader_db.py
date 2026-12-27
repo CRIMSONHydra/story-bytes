@@ -1,5 +1,6 @@
 """The loader against a real, migrated Postgres (set TEST_DATABASE_URL). See also test_loader_legacy."""
 
+import json
 import psycopg2
 import pytest
 
@@ -123,6 +124,11 @@ class TestIdentity:
         assert _summaries(pg, first["story_id"]) == 1
         external_id, sha = rows(pg, "SELECT external_id, source_sha256 FROM stories")[0]
         assert external_id == f"sha256:{sha}"
+
+    def test_names_the_story_before_the_result(self, pg, tmp_path, capsys):
+        result = load(pg, _three(tmp_path), tmp_path)
+        events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert {"event": "progress", "stage": "story", "story_id": result["story_id"]} in events
 
     def test_without_a_source_path_the_json_is_hashed_never_the_name(self, pg, tmp_path):
         load(pg, Book(tmp_path, "a", "x", [chapter(0, text(PROSE))]), tmp_path, source=False)
@@ -315,7 +321,8 @@ class TestAppendToStory:
         book = _three(tmp_path)
         story = load(pg, book, tmp_path)["story_id"]
         extra = self._extra(tmp_path)
-        load(pg, extra, tmp_path, "--append-to-story", story)
+        first = load(pg, extra, tmp_path, "--append-to-story", story)
+        assert first["partial"] and "resume, or re-upload the same file to the same story" in first["message"]
         retry = load(pg, extra, tmp_path, "--append-to-story", story, client=FakeGemini())
         assert retry["chapters_written"] == 0 and retry["embedded"] == retry["text_blocks"]
         load(pg, book, tmp_path)

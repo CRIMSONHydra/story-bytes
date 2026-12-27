@@ -2,7 +2,8 @@
 
 Every Gemini call in `ingestion/` goes through this module. The SDK does not retry by default, so
 rate limits (429) and server errors (5xx) are retried here, and each successful call records its raw
-token counts in `llm_usage` (mirrors backend/src/services/usage.ts).
+token counts in `llm_usage` (mirrors backend/src/services/usage.ts). A row belongs to the account the
+script runs for (`set_account`), else to the story's owner, else to nobody (system work).
 """
 
 import json
@@ -34,6 +35,13 @@ Sleep = Optional[Callable[[float], None]]
 T = TypeVar("T")
 
 _usage_conn = None
+_account_id: Optional[str] = None
+
+
+def set_account(account_id: Optional[str]) -> None:
+    """Attribute this run's usage to an account (load_to_db.py --account-id)."""
+    global _account_id
+    _account_id = account_id
 
 
 class EmbeddingCountMismatch(RuntimeError):
@@ -80,11 +88,14 @@ def _connect_usage():
 
 
 def _insert_usage(row: tuple) -> None:
+    owner = "%s" if _account_id else "(SELECT account_id FROM stories s WHERE s.story_id = v.story_id)"
     with _usage_conn.cursor() as cur:
         cur.execute(
-            """INSERT INTO llm_usage (context, model, input_tokens, output_tokens, story_id)
-               VALUES (%s, %s, %s, %s, %s)""",
-            row,
+            f"""WITH v (context, model, input_tokens, output_tokens, story_id) AS
+                    (VALUES (%s, %s, %s, %s, %s::uuid))
+                INSERT INTO llm_usage (context, model, input_tokens, output_tokens, story_id, account_id)
+                SELECT v.*, {owner}::uuid FROM v""",
+            row + ((_account_id,) if _account_id else ()),
         )
 
 

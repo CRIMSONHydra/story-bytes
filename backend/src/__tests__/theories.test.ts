@@ -6,7 +6,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../db/pool', () => ({ pool: { query: vi.fn() }, checkDatabase: vi.fn(), closePool: vi.fn() }));
-vi.mock('../jobs/queue', () => ({ enqueueTheory: vi.fn().mockResolvedValue('job-1'), enqueueIngest: vi.fn(), cancelIngestJob: vi.fn() }));
+vi.mock('../jobs/queue', () => ({ enqueueTheory: vi.fn().mockResolvedValue('job-1'), enqueueIngest: vi.fn(), cancelQueuedJob: vi.fn() }));
 vi.mock('../services/theories', () => ({
   createSubmission: vi.fn().mockResolvedValue('sub-1'),
   getSubmission: vi.fn(),

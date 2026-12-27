@@ -14,7 +14,7 @@ import { handleGetAssetImage, handleGetStoryImage } from './controllers/assets';
 import { handleGetProgress, handleUpdateProgress } from './controllers/progress';
 import { handleAdminGetStories, handleAdminDeleteStory, handleAdminIngest, handleGetSeries, handleGetTrace, handleBackfillStory, handleAdminUpdateStory } from './controllers/admin';
 import { handleListUsers, handleGetUser, handleCreateUser, handleUpdateUser, handleDeleteUser } from './controllers/users';
-import { handleGetJob, handleListJobs, handleCancelJob } from './controllers/jobs';
+import { handleGetJob, handleListJobs, handleCancelJob, handleConfirmJob } from './controllers/jobs';
 import { handleGetUsage } from './controllers/usage';
 import {
   handleListChaptersAdmin, handleUpdateChapter, handleDeleteChapter,
@@ -24,11 +24,14 @@ import { handleGetCast, handleGenerateEntityImage, handleServeGeneratedImage } f
 import { handleSubmitTheory, handleGetSubmission, handleListSubmissions } from './controllers/theories';
 import { upload } from './middleware/upload';
 import { adminAuth } from './middleware/adminAuth';
-import { chatLimiter, ingestLimiter } from './middleware/rateLimits';
+import { costlyGetGuard } from './middleware/originGuard';
+import { chatLimiter, ingestLimiter, llmLimiter } from './middleware/rateLimits';
 import { asyncHandler } from './middleware/errors';
 import { getSeriesChapters } from './services/db';
 
 const router = Router();
+
+// `llmLimiter` is one shared per-IP budget for the routes below that spend model tokens, chat aside.
 
 // Stories
 router.get('/stories', handleGetStories);
@@ -40,8 +43,8 @@ router.get('/chapters/:id', handleGetChapter);
 
 // Chapter management (M13) — mutations gated (append incurs embedding cost); list/estimate open.
 router.get('/stories/:storyId/chapters/manage', handleListChaptersAdmin);
-router.post('/stories/:storyId/chapters/estimate', handleEstimateAppend);
-router.post('/stories/:storyId/chapters', adminAuth, handleAppendChapter);
+router.post('/stories/:storyId/chapters/estimate', llmLimiter, handleEstimateAppend);
+router.post('/stories/:storyId/chapters', adminAuth, llmLimiter, handleAppendChapter);
 router.post('/stories/:storyId/chapters/reorder', adminAuth, handleReorderChapters);
 router.patch('/chapters/:chapterId', adminAuth, handleUpdateChapter);
 router.delete('/chapters/:chapterId', adminAuth, handleDeleteChapter);
@@ -50,15 +53,15 @@ router.delete('/chapters/:chapterId', adminAuth, handleDeleteChapter);
 router.post('/chat', chatLimiter, handleChat);
 
 // Fan-theory submissions (M19) — paste → async classify (spoiler-scoped) → 202 + poll
-router.post('/stories/:storyId/theories', handleSubmitTheory);
+router.post('/stories/:storyId/theories', llmLimiter, handleSubmitTheory);
 router.get('/stories/:storyId/theories', handleListSubmissions);
 router.get('/theories/:submissionId', handleGetSubmission);
 
 // Summarization (Phase 4)
-router.post('/stories/:storyId/summarize', handleSummarize);
+router.post('/stories/:storyId/summarize', llmLimiter, handleSummarize);
 
 // Recap — catch-me-up composition with opt-in foreshadowing emphasis (Improvement Plan §2.12, §2.14)
-router.get('/stories/:storyId/recap', handleGetRecap);
+router.get('/stories/:storyId/recap', costlyGetGuard, llmLimiter, handleGetRecap);
 
 // Character images (M17) — upToChapter required; unrevealed entity 404s. Generation is gated (cost).
 router.get('/stories/:storyId/cast', handleGetCast);
@@ -100,6 +103,7 @@ router.get('/series', handleGetSeries);
 router.get('/jobs/:jobId', handleGetJob);
 router.get('/admin/jobs', adminAuth, handleListJobs);
 router.post('/admin/jobs/:jobId/cancel', adminAuth, handleCancelJob);
+router.post('/admin/jobs/:jobId/confirm', adminAuth, handleConfirmJob);
 
 // Admin — gated by ADMIN_TOKEN when configured (no-op in dev if unset)
 router.get('/admin/stories', adminAuth, handleAdminGetStories);

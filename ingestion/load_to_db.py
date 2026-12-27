@@ -23,7 +23,7 @@ from google import genai
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # project root, for `ingestion.*`
 
-from ingestion import db  # noqa: E402
+from ingestion import db, gemini  # noqa: E402
 from ingestion.jsonl import emit_event  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir, tag_assets  # noqa: E402
 from ingestion.loader.chapters import (  # noqa: E402
@@ -31,13 +31,26 @@ from ingestion.loader.chapters import (  # noqa: E402
 )
 from ingestion.loader.embed import block_coverage, embed_assets, embed_blocks  # noqa: E402
 from ingestion.loader.story import (  # noqa: E402
-    StoryOptions, file_sha256, resolve_content_type, upsert_story,
+    LOCAL_ACCOUNT_ID, StoryOptions, file_sha256, resolve_content_type, upsert_story,
 )
 
 
 def load_json_data(file_path: Path) -> Dict[str, Any]:
     with open(file_path, "r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def _commit_marker(job_id: Optional[str]):
+    """What a confirmed upload's load writes in the same transaction as its content, so that even a
+    killed process leaves proof of the commit (jobs/progress.ts pins the job's target on it)."""
+    def mark(cursor) -> None:
+        if job_id:
+            cursor.execute(
+                """INSERT INTO job_events (job_id, queue, event, stage, payload)
+                   VALUES (%s, 'ingest-continue', 'committed', 'load', '{"stage": "chapter"}')""",
+                (job_id,),
+            )
+    return mark
 
 
 def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tuple:
@@ -51,14 +64,16 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
         if len(chapters) != 1:
             raise LoadError(f"--append-to-story needs exactly one chapter, the JSON has {len(chapters)}")
         with conn, conn.cursor() as cur:
-            cur.execute("SELECT story_id, title, content_type FROM stories WHERE story_id = %s",
-                        (args.append_to_story,))
+            cur.execute("SELECT story_id, title, content_type FROM stories "
+                        "WHERE story_id = %s AND account_id = %s",
+                        (args.append_to_story, args.account_id))
             row = cur.fetchone()
         if not row:
             raise LoadError(f"No story {args.append_to_story}")
         story_id, title, content_type = str(row[0]), row[1], row[2]
+        emit_event("progress", stage="story", story_id=story_id)
         images = ImageSources(json_dir, story_dir(data_dir, story_id))
-        counts = append_chapter(conn, story_id, chapters[0], images)
+        counts = append_chapter(conn, story_id, chapters[0], images, _commit_marker(args.job_id))
         return story_id, title, content_type, counts, images
 
     if args.source_path and not args.source_path.is_file():
@@ -71,11 +86,14 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
         source_stem=(args.source_path or args.input).stem,
         series_title=args.series_title,
         volume_number=args.volume_number,
+        account_id=args.account_id,
     )
     with conn, conn.cursor() as cur:
         story_id = upsert_story(cur, data, options)
+    # Committed: tells the backend which story is being written, so it can hold off chapter edits.
+    emit_event("progress", stage="story", story_id=story_id)
     images = ImageSources(json_dir, story_dir(data_dir, story_id))
-    counts = sync_chapters(conn, story_id, chapters, images, args.mode)
+    counts = sync_chapters(conn, story_id, chapters, images, args.mode, _commit_marker(args.job_id))
     return story_id, data.get("title", "Unknown"), options.content_type, counts, images
 
 
@@ -113,9 +131,12 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
     if result["partial"]:
         reason = ("Gemini rate limit reached" if rate_limited
                   else "no GEMINI_API_KEY" if not client else "some blocks failed to embed")
+        next_step = ("the chapter's embeddings will finish when you resume, or re-upload the same file "
+                     "to the same story." if args.append_to_story
+                     else "upload or load the same file again to finish.")
         missing = (f"{text_blocks - embedded} of {text_blocks} text blocks have no embedding"
                    if embedded < text_blocks else "Some images have no description embedding")
-        result["message"] = f"{missing} ({reason}). Content is saved; upload or load the same file again to finish."
+        result["message"] = f"{missing} ({reason}). Content is saved; {next_step}"
         logging.warning(result["message"])
     return result
 
@@ -139,7 +160,11 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="Image store root (default: $DATA_DIR, else <project>/data).")
     parser.add_argument("--source-path", type=Path, default=None,
                         help="The original file; its hash identifies the story.")
+    parser.add_argument("--account-id", type=uuid.UUID, default=uuid.UUID(LOCAL_ACCOUNT_ID), metavar="UUID",
+                        help="Whose library to load into (default: the local account).")
+    parser.add_argument("--job-id", default=None, help="The confirmed upload this load finishes.")
     args = parser.parse_args(argv)
+    args.account_id = str(args.account_id)
     if args.append_to_story:
         args.append_to_story = str(args.append_to_story)
     return args
@@ -159,6 +184,7 @@ def main() -> None:
     if not api_key:
         logging.warning("No GEMINI_API_KEY — content will be saved without embeddings")
     client = genai.Client(api_key=api_key) if api_key else None
+    gemini.set_account(args.account_id)
 
     conn = db.connect()
     try:

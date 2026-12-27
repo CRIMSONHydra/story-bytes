@@ -48,6 +48,6 @@ export const handleChat = asyncHandler(async (req: Request, res: Response) => {
     // id (echoed in the envelope) is the correlation handle.
     const requestId = (req as Request & { id?: string }).id;
     logger.error({ err: error, requestId }, 'Chat pipeline failed');
-    throw new ApiError(502, 'chat_pipeline_failed', 'The assistant is temporarily unavailable.');
+    throw new ApiError(502, 'CHAT_PIPELINE_FAILED', 'The assistant is temporarily unavailable.');
   }
 });

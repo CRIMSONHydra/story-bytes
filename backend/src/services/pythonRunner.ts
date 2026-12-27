@@ -17,8 +17,8 @@ export interface PyEvent {
 }
 
 export interface PyRunResult {
-  /** The single terminal `result` event, or null if the script emitted none. */
-  result: PyEvent | null;
+  /** The terminal `result` event. */
+  result: PyEvent;
   /** All parsed JSONL events, in order. */
   events: PyEvent[];
   /** Bounded tail of STDERR (human logs), for error reporting. */
@@ -27,6 +27,8 @@ export interface PyRunResult {
 
 export interface PyRunOptions {
   timeoutMs?: number;
+  /** Aborting it stops the script. */
+  signal?: AbortSignal;
   /** Called for each `progress` event as it streams in. */
   onProgress?: (event: PyEvent) => void;
   /** Command to run (default `uv run python`), split into argv. */
@@ -35,10 +37,33 @@ export interface PyRunOptions {
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 const STDERR_TAIL_LIMIT = 16 * 1024; // keep the last 16 KB of stderr only
+const KILL_GRACE_MS = 5000;
+
+/** Scripts run in their own process group, so `uv` and the Python it starts die together. */
+const liveGroups = new Set<number>();
+
+const killGroup = (pid: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // Already gone.
+  }
+};
+
+/** Kill every script still running, without waiting. */
+export const killAllScripts = (): void => liveGroups.forEach((pid) => killGroup(pid, 'SIGKILL'));
+
+process.on('exit', killAllScripts);
+
+/** Drop the stderr tail that failure messages carry: it can hold paths and other server details. */
+export const redactStderr = (message: string): string =>
+  message.replace(/(Python process [^:]*):[\s\S]*/, '$1');
 
 /**
- * Run a Python script and collect its JSONL events. Rejects on non-zero exit, spawn error, or
- * timeout — the rejection message carries the stderr tail so the caller can surface a useful error.
+ * Run a Python script and collect its JSONL events. Rejects on non-zero exit, a missing `result`
+ * event, spawn error, timeout or abort — the rejection message carries the stderr tail so the caller
+ * can surface a useful error. A timed-out or aborted script gets SIGTERM, then SIGKILL after 5 s, and
+ * the promise settles only once it has gone.
  */
 export const runPythonJson = (
   cwd: string,
@@ -48,26 +73,51 @@ export const runPythonJson = (
   const {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     onProgress,
+    signal,
     // Run under the locked ingestion project env (M3): `uv run --project ingestion python`.
     command = ['uv', 'run', '--project', 'ingestion', 'python'],
   } = options;
   const [cmd, ...cmdArgs] = command;
 
   return new Promise<PyRunResult>((resolve, reject) => {
-    const proc = spawn(cmd, [...cmdArgs, ...scriptArgs], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (signal?.aborted) {
+      reject(new Error('Python process was aborted before it started'));
+      return;
+    }
+    const proc = spawn(cmd, [...cmdArgs, ...scriptArgs], {
+      cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+    });
+    if (proc.pid) liveGroups.add(proc.pid);
 
     const events: PyEvent[] = [];
     let result: PyEvent | null = null;
     let stdoutBuffer = '';
     let stderrTail = '';
     let settled = false;
+    /** Why we killed it, if we did. */
+    let stopReason: string | null = null;
+    let killTimer: NodeJS.Timeout | undefined;
 
-    const timer = setTimeout(() => {
-      if (settled) return;
+    const stop = (reason: string) => {
+      const { pid } = proc;
+      if (stopReason || !pid) return;
+      stopReason = reason;
+      killGroup(pid, 'SIGTERM');
+      killTimer = setTimeout(() => killGroup(pid, 'SIGKILL'), KILL_GRACE_MS);
+    };
+    const onAbort = () => stop('was aborted');
+    const timer = setTimeout(() => stop(`timed out after ${timeoutMs}ms`), timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const settle = (): boolean => {
+      if (settled) return false;
       settled = true;
-      proc.kill('SIGTERM');
-      reject(new Error(`Python process timed out after ${timeoutMs}ms: ${stderrTail.slice(-500)}`));
-    }, timeoutMs);
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      signal?.removeEventListener('abort', onAbort);
+      if (proc.pid) liveGroups.delete(proc.pid);
+      return true;
+    };
 
     const handleLine = (line: string) => {
       const trimmed = line.trim();
@@ -100,22 +150,17 @@ export const runPythonJson = (
     });
 
     proc.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(err);
+      if (settle()) reject(err);
     });
 
     proc.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
+      if (!settle()) return;
       if (stdoutBuffer.trim()) handleLine(stdoutBuffer); // flush any tail without a trailing newline
-      if (code === 0) {
-        resolve({ result, events, stderrTail });
-      } else {
-        reject(new Error(`Python process exited ${code}: ${stderrTail.slice(-500)}`));
-      }
+      const fail = (what: string) => reject(new Error(`Python process ${what}: ${stderrTail.slice(-500)}`));
+      if (stopReason) fail(stopReason);
+      else if (code !== 0) fail(`exited ${code}`);
+      else if (!result) fail('exited 0 without a result event');
+      else resolve({ result, events, stderrTail });
     });
   });
 };

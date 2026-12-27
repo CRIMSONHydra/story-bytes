@@ -4,8 +4,8 @@
  * test job in CI runs before Python is installed, so depending on python3 here would be flaky.
  */
 
-import { describe, expect, it } from 'vitest';
-import { runPythonJson } from '../services/pythonRunner';
+import { describe, expect, it, vi } from 'vitest';
+import { redactStderr, runPythonJson } from '../services/pythonRunner';
 
 const node = process.execPath;
 
@@ -56,5 +56,64 @@ describe('runPythonJson', () => {
     await expect(
       runPythonJson(process.cwd(), emit, { command: [node], timeoutMs: 200 }),
     ).rejects.toThrow(/timed out/);
+  });
+
+  it('rejects a script that exits 0 without a result event', async () => {
+    const emit = ['-e', `console.log(JSON.stringify({event:'progress'})); console.error('quiet end');`];
+    await expect(runPythonJson(process.cwd(), emit, { command: [node] }))
+      .rejects.toThrow(/exited 0 without a result event: quiet end/);
+  });
+
+  it('kills the child when the signal aborts, and settles once it is gone', async () => {
+    const controller = new AbortController();
+    let pid = 0;
+    const emit = ['-e', `console.log(JSON.stringify({event:'progress',pid:process.pid})); setInterval(() => {}, 1000)`];
+    const run = runPythonJson(process.cwd(), emit, {
+      command: [node],
+      signal: controller.signal,
+      onProgress: (e) => { pid = Number(e.pid); controller.abort(); },
+    });
+    await expect(run).rejects.toThrow(/was aborted/);
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+
+  it('does not start a script for an already aborted signal', async () => {
+    await expect(runPythonJson(process.cwd(), ['-e', 'process.exit(0)'], {
+      command: [node], signal: AbortSignal.abort(),
+    })).rejects.toThrow(/aborted before it started/);
+  });
+
+  it('sends SIGKILL to a child and its own child that ignore SIGTERM', async () => {
+    const controller = new AbortController();
+    // The grandchild reports readiness itself, so both are known to be ignoring SIGTERM at the abort.
+    const stubborn = `process.on('SIGTERM', () => {});
+      console.log(JSON.stringify({event:'progress',pid:process.pid}));
+      setInterval(() => {}, 1000)`;
+    const emit = ['-e', `
+      process.on('SIGTERM', () => {});
+      require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(stubborn)}], {stdio:'inherit'});
+      setInterval(() => {}, 1000);`];
+    let grandchild = 0;
+    let abortedAt = 0;
+    await expect(runPythonJson(process.cwd(), emit, {
+      command: [node],
+      signal: controller.signal,
+      onProgress: (e) => {
+        grandchild = Number(e.pid);
+        abortedAt = performance.now();
+        controller.abort();
+      },
+    })).rejects.toThrow(/was aborted/);
+    // Monotonic clock: the wall clock can step backwards (WSL2 time sync). 100 ms of timer slack.
+    expect(performance.now() - abortedAt).toBeGreaterThanOrEqual(4900);
+    // Generous bound: the orphaned grandchild stays signallable until its new parent reaps it.
+    await vi.waitFor(() => expect(() => process.kill(grandchild, 0)).toThrow(), { timeout: 10_000 });
+  }, 30_000);
+});
+
+describe('redactStderr', () => {
+  it('drops the tail of a runner failure and leaves other messages alone', () => {
+    expect(redactStderr('Python process timed out after 5ms: secret\nmore')).toBe('Python process timed out after 5ms');
+    expect(redactStderr('Unsupported file type: .xyz')).toBe('Unsupported file type: .xyz');
   });
 });

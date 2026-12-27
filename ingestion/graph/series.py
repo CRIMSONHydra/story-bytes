@@ -5,7 +5,8 @@ from strictly earlier volumes gets a `same_as` link and `series_root_id`, the ea
 chain. Only names known where the entity first appears are matched: a later alias is an identity
 reveal, and merging on it would tell a reader before the story does. So a returning character who is
 introduced by a description and named later in volume N stays unlinked, which errs safe. Unnumbered
-volumes are never linked. Links are derived data, recomputed for the whole series each time, without model calls.
+volumes are never linked. A series is one account's: another library's volumes of the same name are
+not part of it. Links are derived data, recomputed for the whole series each time, without model calls.
 """
 
 from collections import defaultdict
@@ -36,10 +37,34 @@ class _Claim(NamedTuple):
 def _series_story_ids(cursor, story_id: str) -> List[str]:
     cursor.execute(
         """SELECT story_id::text FROM stories
-           WHERE series_title = (SELECT series_title FROM stories WHERE story_id = %s)""",
-        (story_id,),
+           WHERE series_title = (SELECT series_title FROM stories WHERE story_id = %s)
+             AND account_id = (SELECT account_id FROM stories WHERE story_id = %s)""",
+        (story_id, story_id),
     )
     return [row[0] for row in cursor.fetchall()]
+
+
+def _lock_series(cursor, titles: List[str]) -> None:
+    """Hold each series until the transaction ends; the backend takes the same lock when a series or
+    volume number changes (services/seriesLinks.ts). Ordered, so two callers cannot deadlock."""
+    cursor.execute(
+        """SELECT pg_advisory_xact_lock(key)
+           FROM (SELECT DISTINCT hashtext(t)::bigint AS key FROM unnest(%s::text[]) AS t ORDER BY key) AS keys""",
+        (titles,),
+    )
+
+
+def _lock_series_of(cursor, story_id: str) -> None:
+    """Lock the story's series, following it if it is moved while we wait."""
+    locked = None
+    while True:
+        cursor.execute("SELECT series_title FROM stories WHERE story_id = %s", (story_id,))
+        row = cursor.fetchone()
+        title = row[0] if row else None
+        if title is None or title == locked:
+            return
+        _lock_series(cursor, [title])
+        locked = title
 
 
 def _clear_links(cursor, story_ids: List[str]) -> None:
@@ -54,8 +79,12 @@ def _clear_links(cursor, story_ids: List[str]) -> None:
 def clear_series_links(cursor, story_id: str, series_titles: List[Optional[str]]) -> None:
     """Drop the links of a story and of the series it left and joined, until the next relink: after a
     change of reading order, what justified a link may be a later reveal."""
-    cursor.execute("SELECT story_id::text FROM stories WHERE story_id = %s OR series_title = ANY(%s)",
-                   (story_id, [title for title in series_titles if title is not None]))
+    _lock_series(cursor, [title for title in series_titles if title is not None])
+    cursor.execute(
+        """SELECT story_id::text FROM stories
+           WHERE story_id = %s
+              OR (series_title = ANY(%s) AND account_id = (SELECT account_id FROM stories WHERE story_id = %s))""",
+        (story_id, [title for title in series_titles if title is not None], story_id))
     _clear_links(cursor, [row[0] for row in cursor.fetchall()])
 
 
@@ -121,6 +150,7 @@ def _write_link(cursor, claim: _Claim) -> None:
 
 def relink_series(cursor, story_id: str) -> Dict[str, int]:
     """Recompute every identity link of the story's series. The caller commits."""
+    _lock_series_of(cursor, story_id)
     story_ids = _series_story_ids(cursor, story_id)
     linked = 0
     if story_ids:

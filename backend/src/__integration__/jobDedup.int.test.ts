@@ -63,6 +63,15 @@ describe.skipIf(!hasDb)('findReusableJobBySha (real Postgres)', () => {
     expect(await find('sha')).toBeNull();
   });
 
+  it('does not reuse a completed job with an image description lacking a vector', async () => {
+    await addBlock('A block long enough to embed.', tag);
+    await insertRow(pool, 'assets', 'asset_id', {
+      story_id: storyId, href: 'assets/a.png', media_type: 'image/png', visual_description: 'A lantern.',
+    });
+    await addJob('images-pending', 'completed');
+    expect(await find('sha')).toBeNull();
+  });
+
   it('treats a vector under another model tag as missing', async () => {
     await addBlock('A block long enough to embed.', 'old-model/768');
     await addJob('old', 'completed');
@@ -80,5 +89,11 @@ describe.skipIf(!hasDb)('findReusableJobBySha (real Postgres)', () => {
     await addJob('older', 'completed', null);
     await addJob('newer', 'completed');
     expect(await find('sha')).toBeNull();
+  });
+
+  it('reuses a waiting upload for as long as it waits', async () => {
+    await addJob('waiting', 'awaiting_confirmation', null);
+    await pool.query(`UPDATE ingest_jobs SET updated_at = NOW() - INTERVAL '6 days'`);
+    expect((await find('sha'))?.jobId).toBe('waiting');
   });
 });

@@ -7,7 +7,7 @@
  */
 
 import { timingSafeEqual } from 'crypto';
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 
 import { env } from '../config/env';
 import { unauthorized } from './errors';
@@ -20,17 +20,18 @@ const safeEqual = (a: string, b: string): boolean => {
   return timingSafeEqual(ab, bb);
 };
 
-export const adminAuth: RequestHandler = (req, _res, next) => {
+/** Whether the request passes the admin guard (always, when no token is configured). */
+export const isAdmin = (req: Request): boolean => {
   const expected = env.adminToken;
-  if (!expected) {
-    next(); // No token configured → open (dev). Boot warning covers the security note.
-    return;
-  }
+  if (!expected) return true; // No token configured → open (dev). Boot warning covers the security note.
 
   const header = req.headers.authorization || '';
   const provided = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
+  return provided !== '' && safeEqual(provided, expected);
+};
 
-  if (!provided || !safeEqual(provided, expected)) {
+export const adminAuth: RequestHandler = (req, _res, next) => {
+  if (!isAdmin(req)) {
     next(unauthorized('Admin token required'));
     return;
   }

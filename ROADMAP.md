@@ -314,6 +314,7 @@ Modify the system prompt in `backend/src/services/rag.ts` to handle foreshadowin
 - New table: `reading_progress(user_id, story_id, last_chapter_order, updated_at)`
 - Endpoint: `PUT /api/stories/:storyId/progress`
 - "Continue Reading" button on story list
+- Done: current position (follows the reader) is tracked apart from furthest-read (default spoiler boundary); the Reader/StoryList UI for it is still to come.
 
 ### 5.6 Responsive layout
 
@@ -426,6 +427,9 @@ Phase 1 (Fix embeddings)
 - [ ] Relink identities automatically after a renumber, regroup or chapter reorder/delete (links are dropped today)
 - [x] Serve images from the asset store (`DATA_DIR`); portraits persisted there, self-healing, with an atomic
   daily cap (migration 1700000000014; run `pnpm migrate:up`)
+- [x] Uploads without chapter breaks wait to be confirmed as a chapter or a volume (API; migration
+  1700000000016, run `pnpm migrate:up`)
+- [ ] Upload UI for confirming them
 
 ## Key Decisions
 

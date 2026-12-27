@@ -2,7 +2,11 @@
  * Async job types + queue names (M5).
  */
 
+import type { UploadSuggestion } from '../services/uploadSuggestion';
+
 export const QUEUE_INGEST = 'ingest';
+/** Loads an upload once it has been confirmed; same job id as the ingest. */
+export const QUEUE_INGEST_CONTINUE = 'ingest-continue';
 export const QUEUE_ENRICH = 'enrich-story';
 export const QUEUE_THEORY = 'theory-submission';
 export const QUEUE_BACKFILL = 'backfill';
@@ -28,7 +32,20 @@ export interface TheoryJobData {
   userId?: string;
 }
 
-export type JobStatus = 'queued' | 'active' | 'completed' | 'failed' | 'cancelled';
+export type JobStatus =
+  | 'queued' | 'active' | 'awaiting_confirmation' | 'completed' | 'failed' | 'cancelled';
+
+/** What the uploader said a break-less file is. */
+export type ConfirmTarget =
+  | { as: 'chapter'; storyId: string; title?: string }
+  | { as: 'volume'; seriesTitle?: string; volumeNumber?: number };
+
+export interface IngestContinueJobData {
+  /** The original upload and its extraction, both in the pending store. */
+  filePath: string;
+  jsonPath: string;
+  target: ConfirmTarget;
+}
 
 /** Payload for an ingest job. The pg-boss job id doubles as our ingest_jobs.job_id. */
 export interface IngestJobData {
@@ -39,6 +56,11 @@ export interface IngestJobData {
   filename: string;
   ext: string;
   seriesTitle?: string;
+  volumeNumber?: number;
+  /** Append to this story as a chapter, without asking. */
+  targetStoryId?: string;
+  /** The appended chapter's title. */
+  title?: string;
 }
 
 export interface EnrichJobData {
@@ -60,6 +82,9 @@ export interface IngestJob {
   status: JobStatus;
   storyId: string | null;
   error: string | null;
+  queue: string;
+  /** Set while (and after) the job waits for confirmation. */
+  suggestion: UploadSuggestion | null;
   createdAt: string;
   updatedAt: string;
 }
