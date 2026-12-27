@@ -125,14 +125,17 @@ export default function StoryGraph({ entities, edges, onSelectEntity, focusEntit
     edgeSet.add(edges.map(toVisEdge));
   }, [entities, edges]);
 
-  // Focus and select a node when the search box requests it.
+  // Focus and select a node when the search box requests it: once, as soon as the graph has it (the
+  // entity may only arrive with the next graph).
+  const focused = useRef<string | null>(null);
   useEffect(() => {
     const network = networkRef.current;
-    if (!network || !focusEntityId) return;
+    if (!network || !focusEntityId || focused.current === focusEntityId) return;
     if (!nodesRef.current?.get(focusEntityId)) return;
+    focused.current = focusEntityId;
     network.selectNodes([focusEntityId]);
     network.focus(focusEntityId, { scale: 1.2, animation: { duration: 400, easingFunction: 'easeInOutQuad' } });
-  }, [focusEntityId]);
+  }, [focusEntityId, entities]);
 
   return <div ref={containerRef} className="story-graph-canvas" />;
 }

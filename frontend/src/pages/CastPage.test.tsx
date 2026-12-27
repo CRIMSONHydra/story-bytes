@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fail, mockApi, position } from '../test/api';
@@ -61,5 +61,23 @@ describe('CastPage', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(portrait).toHaveFocus();
+  });
+
+  it("does not leave one story's cast on screen for an unread one", async () => {
+    mockApi([
+      [/s1\/progress/, () => position(3)],
+      [/s2\/progress/, () => position(null)],
+      [/cast/, () => ({ cast: [{ entityId: 'e', name: 'Aria', entityType: 'character', hasImage: false, imageId: null }] })],
+    ]);
+    render(
+      <MemoryRouter initialEntries={['/story/s1/cast']}>
+        <Link to="/story/s2/cast">other</Link>
+        <Routes><Route path="/story/:storyId/cast" element={<CastPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Aria')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('link', { name: 'other' }));
+    expect(await screen.findByText('Start reading to see characters')).toBeInTheDocument();
+    expect(screen.queryByText('Aria')).not.toBeInTheDocument();
   });
 });

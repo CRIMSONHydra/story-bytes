@@ -69,8 +69,14 @@ export default function RecapPage() {
   const {
     current, furthest, updatedAt, loading: progressLoading, error: progressError, setFurthest,
   } = useProgress(storyId);
-  // Bumped when the reader changes how far they have read, to ask for the recap again.
+  // Bumped when how far the reader has read changes, to ask for the recap again. That includes a save
+  // reported as failed which turns out to have been made.
   const [version, setVersion] = useState(0);
+  const [seen, setSeen] = useState<{ storyId?: string; furthest: number | null } | null>(null);
+  if (!progressLoading && (seen?.storyId !== storyId || seen?.furthest !== furthest)) {
+    if (seen && seen.storyId === storyId) setVersion((v) => v + 1);
+    setSeen({ storyId, furthest });
+  }
   const [foreshadow, setForeshadow] = useState(false);
 
   // A boundary chosen in the URL; anything else leaves the server to use the reader's progress.
@@ -87,11 +93,6 @@ export default function RecapPage() {
   const loading = answer.loading || answer.stale;
   const recap = answer.stale ? null : answer.data;
   const failure = answer.stale ? null : answer.error;
-  const saveFurthest = async (order: number) => {
-    const saved = await setFurthest(order);
-    if (saved) setVersion((v) => v + 1);
-    return saved;
-  };
   const error = failure === null ? null : errorMessage(failure, 'Could not load your recap. Please try again.');
 
   // -1: nothing has been read, so there is no boundary.
@@ -136,7 +137,7 @@ export default function RecapPage() {
       {!progressLoading && progressError === null && (
         <div className="recap-position">
           <ReadingPosition key={storyId} current={current} furthest={furthest} chapters={chapters}
-            onSetFurthest={saveFurthest} />
+            onSetFurthest={setFurthest} />
           {updatedAt && <span className="recap-last-read">{lastRead(updatedAt)}</span>}
         </div>
       )}
@@ -147,9 +148,10 @@ export default function RecapPage() {
         <p className="recap-status recap-error">{error}</p>
       )}
 
-      {unread && <p className="recap-status">Start reading to see characters</p>}
+      {/* An unread volume of a series still has the earlier volumes to recap. */}
+      {unread && !hasAnyContent && <p className="recap-status">Start reading to see characters</p>}
 
-      {!loading && !error && recap && !unread && (
+      {!loading && !error && recap && (!unread || hasAnyContent) && (
         <div className="recap-body">
           {!hasAnyContent && !graphMissing && (
             <p className="recap-status">Nothing to recap yet — start reading to build your catch-up.</p>
