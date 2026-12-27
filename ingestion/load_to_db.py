@@ -55,8 +55,8 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
 
     if args.append_to_story:
         story_chapters = [c for c in chapters if not is_character_page(c.get("title"))]
-        if len(chapters) != 1 and len(story_chapters) != 1:
-            raise LoadError("--append-to-story needs exactly one chapter besides character pages, "
+        if len(chapters) != 1 and len(story_chapters) > 1:
+            raise LoadError("--append-to-story takes at most one chapter besides character pages, "
                             f"the JSON has {len(story_chapters)}")
         with conn, conn.cursor() as cur:
             cur.execute("SELECT story_id, title, content_type FROM stories "

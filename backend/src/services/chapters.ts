@@ -8,6 +8,7 @@ import { pool } from '../db/pool';
 import {
   anchorAssets, deleteChapterDerived, invalidateSummaries, purgeChapterDerived, remapChapterOrders,
 } from './chapterRemap';
+import { isColorInsert } from './colorInserts';
 import { assertStoriesIdle } from './storyBusy';
 import { withStoryLock } from './storyLock';
 
@@ -53,13 +54,16 @@ export const updateChapter = async (
   const storyId = await storyIdOf(chapterId);
   if (!storyId) return null;
   await withStoryLock(storyId, async (client) => {
-    const { rows } = await client.query<{ is_front_matter: boolean; chapter_order: number }>(
-      'SELECT is_front_matter, chapter_order FROM chapters WHERE chapter_id = $1 FOR UPDATE',
+    const { rows } = await client.query<{ is_front_matter: boolean; chapter_order: number; title: string | null }>(
+      'SELECT is_front_matter, chapter_order, title FROM chapters WHERE chapter_id = $1 FOR UPDATE',
       [chapterId],
     );
     if (!rows[0]) return;
     const toggled = fields.isFrontMatter !== undefined && fields.isFrontMatter !== rows[0].is_front_matter;
-    if (toggled) await assertStoriesIdle(client, [storyId]);
+    // The title of a front-matter chapter decides whether its images are a colour insert's.
+    const reclassified = rows[0].is_front_matter && fields.title !== undefined
+      && isColorInsert(fields.title) !== isColorInsert(rows[0].title);
+    if (toggled || reclassified) await assertStoriesIdle(client, [storyId]);
     await client.query(
       `UPDATE chapters
        SET title = COALESCE($2, title),
@@ -74,8 +78,7 @@ export const updateChapter = async (
       if (fields.isFrontMatter) await purgeChapterDerived(client, storyId, rows[0].chapter_order);
       await invalidateSummaries(client, storyId);
     }
-    // A title decides whether a front-matter chapter is a colour insert, so a rename re-anchors too.
-    if (toggled || fields.title !== undefined) await anchorAssets(client, storyId);
+    if (toggled || reclassified) await anchorAssets(client, storyId);
   });
   const list = await listChaptersForAdmin(storyId);
   return list.find((c) => c.chapterId === chapterId) ?? null;

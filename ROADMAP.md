@@ -34,10 +34,12 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
 | Accounts | Optional `AUTH_MODE=accounts`: login page, sessions, private libraries, per-account limits and usage |
 | Models | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-nano-banana-3`, `gemini-4-helium` (graph), `gemini-embedding-2` (1536) |
 | Operations | Docker Compose (PostgreSQL 19), migrate at boot, unprivileged backend, loopback by default, CI with drift check and image smoke test |
-| Tests | Backend 665 unit + 250 integration, frontend 205, Python 760 |
+| Tests | Backend 665 unit + 253 integration, frontend 205, Python 764 |
 
 ## Known limitations
 
+- Legacy insert titles that migration 012 never flagged ("Color Gallery", "Color Pages", "Insert",
+  "Illustration Gallery") stay anchored where the page sits until the story is re-ingested.
 - Comic citations reach the chapter, not the cited page.
 - No quotas or billing (see "Before opening signup").
 - The old seed dump (full book text) is still in git history and in previously published Docker Hub images.

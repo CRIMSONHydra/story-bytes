@@ -273,6 +273,49 @@ describe.skipIf(!hasDb)('retrieval (real Postgres)', () => {
       expect(rows.map((r) => r.href)).toEqual(expect.arrayContaining(['gallery.jpg', 'insert.jpg']));
     });
 
+    const enrichment = async () => (await pool.query<{ enriched_metadata: object | null }>(
+      "SELECT enriched_metadata FROM assets WHERE story_id = $1 AND href = 'insert.jpg'", [volume],
+    )).rows[0].enriched_metadata;
+
+    it('drops enrichment only when an anchor moves earlier', async () => {
+      const move = async (from: number | null) => {
+        await pool.query(
+          `UPDATE assets SET first_chapter_order = $2, enriched_metadata = '{"characters":["x"]}'
+           WHERE story_id = $1 AND href = 'insert.jpg'`, [volume, from],
+        );
+        await anchor(); // back to 3
+        return enrichment();
+      };
+      expect(await move(3)).toEqual({ characters: ['x'] });
+      expect(await move(1)).toEqual({ characters: ['x'] }); // moved later
+      expect(await move(9)).toBeNull();
+      expect(await move(null)).toBeNull(); // was hidden
+    });
+
+    it('re-anchors on a rename that changes the classification only when the story is idle', async () => {
+      const { updateChapter } = await import('../services/chapters.js');
+      const { rows } = await pool.query<{ chapter_id: string }>(
+        'SELECT chapter_id FROM chapters WHERE story_id = $1 AND chapter_order = 0', [volume],
+      );
+      const insert = rows[0].chapter_id;
+      const jobId = await insertRow(pool, 'ingest_jobs', 'job_id', {
+        job_id: `busy-${volume}`, status: 'active', story_id: volume,
+      });
+
+      await expect(updateChapter(insert, { title: 'Credits' })).rejects.toMatchObject(
+        { status: 409, code: 'STORY_BUSY' });
+      expect(await anchorOf('insert.jpg')).toBe(3);
+      // Still a colour insert, or not front matter: nothing to re-anchor, so no need to wait.
+      await expect(updateChapter(insert, { title: 'Colour Pages' })).resolves.toMatchObject(
+        { title: 'Colour Pages' });
+      await pool.query('UPDATE ingest_jobs SET status = $2 WHERE job_id = $1', [jobId, 'completed']);
+
+      await updateChapter(insert, { title: 'Credits' });
+      expect(await anchorOf('insert.jpg')).toBeNull();
+      await updateChapter(insert, { title: 'Color Inserts' });
+      expect(await anchorOf('insert.jpg')).toBe(3);
+    });
+
     it('moves the insert anchor to an appended chapter, and follows a renamed or re-flagged page', async () => {
       const { appendChapter } = await import('../services/chapterAppend.js');
       const { updateChapter } = await import('../services/chapters.js');

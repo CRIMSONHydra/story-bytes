@@ -268,6 +268,37 @@ class TestIllustrations:
         load(pg, book, tmp_path)
         assert rows(pg, query) == before
 
+    def test_enrichment_is_dropped_only_when_an_anchor_moves_earlier(self, pg, tmp_path):
+        def enrich():
+            with pg, pg.cursor() as cur:
+                cur.execute("""UPDATE assets SET enriched_metadata = '{"characters": ["x"]}'""")
+
+        def state():
+            return rows(pg, "SELECT first_chapter_order, enriched_metadata FROM assets")
+
+        book = Book(tmp_path, "a", "s", [chapter(1, text(PROSE)), chapter(2, image("p.png"))])
+        load(pg, book, tmp_path)
+        enrich()
+        load(pg, book, tmp_path)
+        assert state() == [(2, {"characters": ["x"]})]
+        # A re-load finds an earlier use.
+        load(pg, book.rewrite([chapter(1, image("p.png")), chapter(2, image("p.png"))]), tmp_path)
+        assert state() == [(1, None)]
+        enrich()
+        load(pg, book.rewrite([chapter(1, text(LATER)), chapter(2, image("p.png"))]), tmp_path)
+        assert state() == [(2, {"characters": ["x"]})]
+
+    def test_a_reload_keeps_enrichment_when_the_reader_flagged_the_last_chapter(self, pg, tmp_path):
+        book = _illustrated(tmp_path)
+        load(pg, book, tmp_path)
+        with pg, pg.cursor() as cur:
+            cur.execute("UPDATE chapters SET is_front_matter = TRUE WHERE chapter_order = 6")
+        load(pg, book, tmp_path)
+        with pg, pg.cursor() as cur:
+            cur.execute("""UPDATE assets SET enriched_metadata = '{"characters": ["x"]}'""")
+        load(pg, book, tmp_path)
+        assert value(pg, "SELECT COUNT(*) FROM assets WHERE enriched_metadata IS NULL") == 0
+
     def test_an_image_shared_with_other_front_matter_stays_hidden(self, pg, tmp_path):
         book = Book(tmp_path, "a", "s", [
             chapter(0, image("logo.png"), front=True, title="Cover"),
@@ -336,6 +367,14 @@ class TestCharacterPages:
         again = load(pg, extra, tmp_path, "--append-to-story", story)
         assert (again["chapters_written"], again["chapters_skipped"]) == (0, 2)
         assert value(pg, "SELECT COUNT(*) FROM chapters") == 5
+
+    def test_character_pages_alone_are_appended(self, pg, tmp_path):
+        story = load(pg, _three(tmp_path), tmp_path)["story_id"]
+        extra = Book(tmp_path, "b", "more", [
+            chapter(0, image("cast.png"), title="Characters"),
+            chapter(1, image("more.png"), title="Character Gallery"),
+        ])
+        assert load(pg, extra, tmp_path, "--append-to-story", story)["chapters_written"] == 2
 
     def test_two_story_chapters_are_still_refused(self, pg, tmp_path):
         story = load(pg, _three(tmp_path), tmp_path)["story_id"]
@@ -453,7 +492,7 @@ class TestAppendToStory:
         assert chapters_of(pg, story)[-1] == (3, "Chapter 3")
 
     def test_needs_exactly_one_chapter_and_an_existing_story(self, pg, tmp_path):
-        with pytest.raises(LoadError, match="exactly one"):
+        with pytest.raises(LoadError, match="at most one"):
             load(pg, _three(tmp_path), tmp_path, "--append-to-story", "0" * 32)
         with pytest.raises(LoadError, match="No story"):
             load(pg, self._extra(tmp_path), tmp_path, "--append-to-story", "0" * 32)

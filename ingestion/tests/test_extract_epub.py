@@ -373,3 +373,13 @@ class TestCli:
         src = make_epub(tmp_path / "book.epub", docs=[("a.xhtml", "")])
         proc = run_script("epub/extract_epub.py", src, "-o", tmp_path / "out")
         assert proc.returncode == 1
+
+
+def test_character_page_chapters_are_marked(tmp_path):
+    data, _ = _extract(
+        tmp_path,
+        docs=[("cast.xhtml", "<h1>Characters</h1><p>Rudy, a boy.</p>"),
+              ("one.xhtml", "<h1>Chapter 1</h1><p>The gate opened at dawn.</p>")],
+        toc=[("Characters", "cast.xhtml"), ("Chapter 1", "one.xhtml")])
+    assert [(c["title"], c["is_character_page"], c["is_front_matter"]) for c in data["chapters"]] == [
+        ("Characters", True, False), ("Chapter 1", False, False)]

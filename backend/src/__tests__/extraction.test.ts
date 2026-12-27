@@ -86,11 +86,13 @@ describe('character pages', () => {
     expect(() => toAppendedChapters(doc(true, [chapter(0), chapter(1), page(2)]))).toThrow(/2 chapters/);
   });
 
-  it('are handled as before when there is no story chapter', () => {
-    const only = toAppendedChapters(doc(false, [chapter(0, { is_front_matter: true }), page(1)]));
-    expect(only.chapters).toHaveLength(1);
-    expect(only.chapters[0].title).toBe('Characters');
-    expect(() => toAppendedChapters(doc(true, [page(0), page(1)]))).toThrow(/2 chapters/);
+  it('are all appended, under their own titles, when there is no story chapter', () => {
+    const out = toAppendedChapters(
+      doc(true, [chapter(0, { is_front_matter: true }), page(1), page(2, { title: 'Character Gallery' })]),
+      'Ignored', 'F');
+    expect(out.chapters.map((c) => [c.order, c.title, c.is_front_matter])).toEqual([
+      [1, 'Characters', false], [2, 'Character Gallery', false],
+    ]);
   });
 });
 

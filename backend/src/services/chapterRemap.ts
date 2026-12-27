@@ -41,6 +41,8 @@ const mapped = (column: string): string =>
 /**
  * Recompute which chapter first shows each image (mirrors `anchor_assets` in ingestion/loader): the
  * earliest story chapter; for an image only colour inserts show, the last story chapter; else hidden.
+ * An anchor that moves earlier (hidden counts as latest) drops the image's enrichment: it may name
+ * characters the reader has not met by then.
  */
 export const anchorAssets = async (client: PoolClient, storyId: string): Promise<void> => {
   const { rows } = await client.query<{ chapter_id: string; title: string | null }>(
@@ -49,7 +51,10 @@ export const anchorAssets = async (client: PoolClient, storyId: string): Promise
   );
   const inserts = rows.filter((r) => isColorInsert(r.title)).map((r) => r.chapter_id);
   await client.query(
-    `UPDATE assets a SET first_chapter_order = seen.first_order, updated_at = NOW()
+    `UPDATE assets a SET first_chapter_order = seen.first_order, updated_at = NOW(),
+       enriched_metadata = CASE
+         WHEN seen.first_order < COALESCE(a.first_chapter_order, 2147483647) THEN NULL
+         ELSE a.enriched_metadata END
      FROM (
        SELECT a2.asset_id,
               COALESCE(

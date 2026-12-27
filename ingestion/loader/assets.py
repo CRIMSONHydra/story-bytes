@@ -112,6 +112,8 @@ def anchor_assets(cursor, story_id: str, story_end: Optional[int] = None) -> Non
     chapter. NULL means hidden. Run in the same transaction as any chapter change, so a crash can never
     leave an asset unlocked earlier than its content; while chapters are still being written, pass the
     file's last story chapter as `story_end` so the inserts do not unlock at a partial end.
+    An anchor that moves earlier (hidden counts as latest) drops the image's enrichment: it may name
+    characters the reader has not met by then.
     Mirrored by `anchorAssets` in backend/src/services/chapterRemap.ts.
     """
     cursor.execute("SELECT chapter_id, title FROM chapters WHERE story_id = %s AND is_front_matter",
@@ -119,7 +121,10 @@ def anchor_assets(cursor, story_id: str, story_end: Optional[int] = None) -> Non
     inserts = [str(chapter_id) for chapter_id, title in cursor.fetchall() if is_color_insert(title)]
     cursor.execute(
         """
-        UPDATE assets a SET first_chapter_order = seen.first_order, updated_at = NOW()
+        UPDATE assets a SET first_chapter_order = seen.first_order, updated_at = NOW(),
+            enriched_metadata = CASE
+                WHEN seen.first_order < COALESCE(a.first_chapter_order, 2147483647) THEN NULL
+                ELSE a.enriched_metadata END
         FROM (
             SELECT a2.asset_id,
                    COALESCE(

@@ -187,7 +187,9 @@ def sync_chapters(conn, story_id: str, chapters: List[Dict[str, Any]], images: I
     counts = {"written": 0, "skipped": 0, "removed": 0}
     total = len(chapters)
     # Where the volume will end, so colour inserts stay locked until then while it is being written.
-    story_end = max((c["order"] for c in chapters if not c.get("is_front_matter")), default=None)
+    # Only chapters not yet in the story: the database already answers for the rest, flags included.
+    story_end = max((c["order"] for c in chapters
+                     if not c.get("is_front_matter") and c["order"] not in existing), default=None)
     for index, chapter in enumerate(sorted(chapters, key=lambda c: c["order"])):
         order = chapter["order"]
         rows, stored = plan_blocks(chapter, images)

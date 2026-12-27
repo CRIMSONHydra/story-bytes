@@ -65,7 +65,7 @@ story-bytes/
   `seriesNarrative.ts`, `recap.ts`, `canon.ts`, `imageGen.ts`, `generatedStore.ts`
 - **Library and ingest:** `chapters.ts`, `chapterRemap.ts`, `chapterOrder.ts`, `chapterAppend.ts`,
   `appendSubmit.ts`, `ingestSubmit.ts`, `ingestConfirm.ts`, `pendingUploads.ts`, `pythonRunner.ts`,
-  `storyBusy.ts`, `storyLock.ts`, `assetStore.ts`, `theories.ts`
+  `storyBusy.ts`, `storyLock.ts`, `assetStore.ts`, `theories.ts`, `colorInserts.ts`
 - **Accounts:** `accounts.ts`, `sessions.ts`, `passwords.ts`, `claimLocal.ts`, `libraryScope.ts`,
   `requestContext.ts`, `users.ts`
 - **Operations:** `usage.ts`, `pricing.ts`, `tokens.ts`, `logger.ts`, `migrate.ts`, `paths.ts`
@@ -84,8 +84,8 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 665 unit, 250 integration) · Vitest + React Testing Library +
-  jsdom (frontend: 189) · pytest (ingestion and eval: 760)
+- **Testing:** Vitest 5 + Supertest (backend: 665 unit, 253 integration) · Vitest + React Testing Library +
+  jsdom (frontend: 189) · pytest (ingestion and eval: 764)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
 - **Styling:** Vanilla CSS only — **NO Tailwind CSS**
@@ -115,9 +115,9 @@ uvx ruff@0.17.8 check ingestion eval
 # Test
 pnpm test                  # Unit suites (pnpm -r): backend 665, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 250 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 253 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  uv run --project ingestion python -m pytest ingestion/tests -q   # 760 tests
+  uv run --project ingestion python -m pytest ingestion/tests -q   # 764 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
 
 # Individual workspace commands
@@ -325,7 +325,7 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   the same job id (`chapter` appends, `volume` loads a new story). Waiting does not make a story busy;
   unconfirmed jobs are cancelled after 7 days (`awaiting_since`, set once), and reconciliation sweeps
   unused pending files. A chapter append takes the one story chapter plus any character pages, in file
-  order. A confirmed load that fails or is interrupted returns to waiting, files kept;
+  order; with no story chapter, the character pages alone. A confirmed load that fails or is interrupted returns to waiting, files kept;
   if it had committed content, `suggestion.resumeOnly` is set and only `suggestion.target` is accepted
   (else 409 `CONFIRM_TARGET_PINNED`).
   A waiting job is reused for identical bytes, and a `targetStoryId` upload of them confirms it. An

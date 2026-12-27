@@ -20,9 +20,6 @@ export interface Extraction {
   chapters: ExtractedChapter[];
 }
 
-const severalChapters = (count: number): Error =>
-  new Error(`This file has ${count} chapters; only a single chapter can be added to a story`);
-
 /** The extractors name their output after the input file. */
 export const extractionName = (filename: string): string => `${filename.replace(/\.[^.]+$/, '')}.json`;
 
@@ -66,23 +63,20 @@ const merged = (parts: ExtractedChapter[], title?: string, fallback?: string): E
 
 /**
  * The same file as what appending it adds: exactly one story chapter, along with any character pages
- * as ordinary chapters in file order. Front matter is left out. A file with no story chapter is one
- * chapter: its only non-front-matter one, else everything in it. Throws for several chapters.
+ * as ordinary chapters in file order. Front matter is left out. A file with no story chapter adds its
+ * character pages (under their own titles), else everything in it as one chapter. Throws for several
+ * story chapters.
  */
 export const toAppendedChapters = (extraction: Extraction, title?: string, fallback?: string): Extraction => {
   const story = storyChapters(extraction);
-  if (story.length > 1) throw severalChapters(story.length);
-  if (story.length === 1) {
-    const chapters = extraction.chapters.flatMap((chapter) => {
-      if (chapter === story[0]) return [merged([chapter], title, fallback)];
-      return chapter.is_character_page ? [{ ...chapter, is_front_matter: false }] : [];
-    });
-    return { ...extraction, chapters };
+  if (story.length > 1) {
+    throw new Error(`This file has ${story.length} chapters; only a single chapter can be added to a story`);
   }
-
-  const pages = extraction.chapters.filter((chapter) => !chapter.is_front_matter);
-  if (pages.length > 1) throw severalChapters(pages.length);
-  const parts = pages.length === 1 ? pages : extraction.chapters;
-  if (parts.length === 0) throw new Error('No chapter was extracted from this file');
-  return { ...extraction, chapters: [merged(parts, title, fallback)] };
+  const chapters = extraction.chapters.flatMap((chapter) => {
+    if (chapter === story[0]) return [merged([chapter], title, fallback)];
+    return chapter.is_character_page ? [{ ...chapter, is_front_matter: false }] : [];
+  });
+  if (chapters.length > 0) return { ...extraction, chapters };
+  if (extraction.chapters.length === 0) throw new Error('No chapter was extracted from this file');
+  return { ...extraction, chapters: [merged(extraction.chapters, title, fallback)] };
 };
