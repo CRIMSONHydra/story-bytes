@@ -12,7 +12,7 @@
 import { pool } from '../db/pool';
 import { generateJson } from './llm';
 import { logger } from './logger';
-import { escapeRegex, isProperName, namesFoundInReadText } from './readText';
+import { escapeRegex, namesFoundInReadText } from './readText';
 import { listSeriesVolumes, priorVolumesOf } from './spoilerScope';
 
 export const GUARD_SYSTEM =
@@ -54,8 +54,6 @@ export const checkPayoffLeak = async (
 
 /** Shorter names ("Zed", "Roa") collide with ordinary words too often to block on. */
 const MIN_PROPER_NAME_LENGTH = 4;
-/** All-lowercase names have no proper-noun form to tell them from prose, so they must be longer. */
-const MIN_PLAIN_NAME_LENGTH = 5;
 
 interface EntityNameRow {
   entity_id: string;
@@ -131,11 +129,14 @@ const seriesIdentities = (rows: EntityNameRow[]): ((id: string) => string) => {
 /** Is `name` a run of whole words within `full` ("Paul" in "Paul Greyrat")? */
 const partOf = (name: string, full: string): boolean => ` ${full} `.includes(` ${name} `);
 
-/** Whole-word match. A capitalised name matches only as written ("Hope" is not "I hope so"). */
+/**
+ * Whole-word match of a proper name (one with an uppercase letter), only as written ("Hope" is not
+ * "I hope so"). All-lowercase names ("narrator", "demon race") are descriptors or extraction noise,
+ * not reveals a lexical check can catch, so they never match.
+ */
 const mentions = (text: string, name: string): boolean => {
-  const proper = isProperName(name);
-  if (name.length < (proper ? MIN_PROPER_NAME_LENGTH : MIN_PLAIN_NAME_LENGTH)) return false;
-  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(name)}(?![\\p{L}\\p{N}_])`, proper ? 'u' : 'iu').test(text);
+  if (!/\p{Lu}/u.test(name) || name.length < MIN_PROPER_NAME_LENGTH) return false;
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegex(name)}(?![\\p{L}\\p{N}_])`, 'u').test(text);
 };
 
 interface Candidate {
@@ -181,7 +182,8 @@ const unmetMentions = (
 };
 
 /**
- * True if `answer` introduces a name the reader has not read: one the graph marks as unmet (see
+ * True if `answer` introduces a name the reader has not read. Only proper names (containing an
+ * uppercase letter) are checked: one the graph marks as unmet (see
  * `unmetMentions`) that also occurs nowhere in the text read so far (every chapter of the prior
  * volumes and this one up to `boundary`, front matter excluded). A name already on the page is no
  * leak, whichever entity the graph gives it to. Errors count as a leak.
@@ -214,7 +216,10 @@ export const checkFutureEntityMentions = async (
     );
     const leak = candidates.find((c) => !read.has(c.name));
     if (!leak) return false;
-    logger.warn({ entityId: leak.entityId, storyId, boundary }, 'Answer names an entity the reader has not met');
+    logger.warn(
+      { entityId: leak.entityId, name: leak.name, storyId, boundary },
+      'Answer names an entity the reader has not met',
+    );
     return true;
   } catch (err) {
     logger.error({ err, storyId }, 'Future-entity guard failed; treating the answer as a leak');

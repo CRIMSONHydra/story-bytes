@@ -126,9 +126,10 @@ describe.skipIf(!hasDb)('future-entity guard (real Postgres)', () => {
       expect(await run('Hope arrived.')).toBe(true);
     });
 
-    it('matches an all-lowercase name in any case', async () => {
-      const run = await world({ names: ['Zenobia'], aliases: ['midwife'], read: 'Midwife or not, she stayed.' });
-      expect(await run('The midwife left.')).toBe(false);
+    it('never flags an all-lowercase alias, but still flags an unread proper name', async () => {
+      const run = await world({ names: ['Zenobia'], aliases: ['demon race'] });
+      expect(await run('She is of the demon race.')).toBe(false);
+      expect(await run('Zenobia is of the demon race.')).toBe(true);
     });
 
     it('treats accented letters as part of a word', async () => {

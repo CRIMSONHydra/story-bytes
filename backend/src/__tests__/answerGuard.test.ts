@@ -12,6 +12,7 @@ vi.mock('../db/pool', () => ({ pool: { query: vi.fn() } }));
 
 import * as llm from '../services/llm';
 import { pool } from '../db/pool';
+import { logger } from '../services/logger';
 import { checkFutureEntityMentions, checkPayoffLeak } from '../services/answerGuard';
 
 const query = vi.mocked(pool.query as (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>);
@@ -127,11 +128,21 @@ describe('answerGuard.checkFutureEntityMentions', () => {
     expect(await check('Then Hope arrived.')).toBe(true);
   });
 
-  it('matches all-lowercase names in any case, from 5 characters', async () => {
-    world([row('e1', 'watcher', 9), row('e2', 'seer', 9)]);
-    expect(await check('The Watcher stirs.')).toBe(true);
-    expect(await check('the watcher stirs.')).toBe(true);
-    expect(await check('A seer spoke.')).toBe(false);
+  it('never flags an all-lowercase name or alias, and does not search for it', async () => {
+    world([row('e1', 'watcher', 9), row('e2', 'Masked Man', 1, 'demon race', 9)]);
+    expect(await check('The Watcher stirs, and the watcher of the demon race.')).toBe(false);
+    expect(callFor('chapter_blocks')).toBeUndefined();
+  });
+
+  it('logs the blocked name', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    world([row('e1', 'Ruijerd', 9)]);
+    expect(await check('Then Ruijerd appears.')).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      { entityId: 'e1', name: 'Ruijerd', storyId: 'story-2', boundary: 3 },
+      expect.any(String),
+    );
+    warn.mockRestore();
   });
 
   it('matches whole words only', async () => {
@@ -211,22 +222,21 @@ describe('answerGuard.checkFutureEntityMentions', () => {
   });
 
   it('searches every candidate in one query and flags any not found', async () => {
-    const rows = [row('e1', 'Earth', 9), row('e2', 'midwife', 9), row('e3', 'Earth', 9)];
+    const rows = [row('e1', 'Earth', 9), row('e2', 'Midwife', 9), row('e3', 'Earth', 9)];
     world(rows, ['story-1'], [], [], ['Earth']);
-    expect(await check('A midwife from Earth.')).toBe(true);
+    expect(await check('A Midwife from Earth.')).toBe(true);
     const calls = query.mock.calls.filter(([sql]) => sql.includes('chapter_blocks'));
     expect(calls).toHaveLength(1);
     expect(calls[0][1]).toEqual([
-      ['Earth', 'midwife'],
-      ['(?<![[:alnum:]_])Earth(?![[:alnum:]_])', '(?<![[:alnum:]_])midwife(?![[:alnum:]_])'],
-      [true, false],
+      ['Earth', 'Midwife'],
+      ['(?<![[:alnum:]_])Earth(?![[:alnum:]_])', '(?<![[:alnum:]_])Midwife(?![[:alnum:]_])'],
       ['story-1'],
       'story-2',
       3,
     ]);
 
-    world(rows, ['story-1'], [], [], ['Earth', 'midwife']);
-    expect(await check('A midwife from Earth.')).toBe(false);
+    world(rows, ['story-1'], [], [], ['Earth', 'Midwife']);
+    expect(await check('A Midwife from Earth.')).toBe(false);
   });
 
   it('fails CLOSED when the read-text search throws', async () => {
