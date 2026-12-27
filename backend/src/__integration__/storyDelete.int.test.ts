@@ -68,7 +68,7 @@ describe.skipIf(!hasDb)('story deletion (real Postgres)', () => {
   it('removes the images and the uploads only this story could take', async () => {
     const other = await insertRow(pool, 'stories', 'story_id', { title: 'Other' });
     await addJob('pinned', 'awaiting_confirmation', {
-      suggestion: { resumeOnly: true, target: { as: 'chapter', storyId } },
+      suggestion: { resumeOnly: true, target: { as: 'chapter', storyId: storyId.toUpperCase() } },
     });
     await addJob('undecided', 'awaiting_confirmation', { suggestion: { targetStoryId: storyId } });
     const images = await makeDir('stories', storyId);

@@ -244,6 +244,12 @@ const REOPEN_DEPENDENTS = `
 /** Graph rows contributed by one chapter; `$2` is its number (mirrors ingestion/graph/writer.py). */
 const DELETE_CHAPTER_ROWS = [
   REOPEN_DEPENDENTS,
+  // Cached image names that came from this chapter would still reach the chat: enrich those again.
+  `UPDATE assets SET enriched_metadata = NULL
+   WHERE story_id = $1 AND first_chapter_order >= $2 AND enriched_metadata->'characters' ?| ARRAY(
+     SELECT canonical_name FROM kg_entities WHERE entity_id IN (${REMOVED_ENTITIES})
+     UNION SELECT a.alias FROM kg_entity_aliases a JOIN kg_entities e ON e.entity_id = a.entity_id
+     WHERE e.story_id = $1 AND (a.first_chapter_order = $2 OR a.entity_id IN (${REMOVED_ENTITIES})))`,
   `DELETE FROM kg_foreshadow_links
    WHERE story_id = $1 AND (setup_chapter_order = $2 OR payoff_chapter_order = $2)`,
   'DELETE FROM kg_extraction_runs WHERE story_id = $1 AND chapter_order = $2',

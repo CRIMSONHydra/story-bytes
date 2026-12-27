@@ -62,14 +62,14 @@ export const deleteStory = async (storyId: string): Promise<boolean> => {
       `UPDATE ingest_jobs SET status = 'cancelled', error = 'story deleted', updated_at = NOW()
        WHERE status = 'awaiting_confirmation'
          AND (story_id = $1::uuid
-              OR ((suggestion->>'resumeOnly')::boolean AND suggestion->'target'->>'storyId' = $1::text))`,
+              OR ((suggestion->>'resumeOnly')::boolean AND (suggestion->'target'->>'storyId')::uuid = $1::uuid))`,
       [storyId],
     );
     // Before the delete: the foreign key then clears story_id.
     const jobs = await client.query<{ job_id: string }>(
       `SELECT job_id FROM ingest_jobs
        WHERE story_id = $1::uuid
-          OR (status = 'cancelled' AND suggestion->'target'->>'storyId' = $1::text)`,
+          OR (status = 'cancelled' AND (suggestion->'target'->>'storyId')::uuid = $1::uuid)`,
       [storyId],
     );
     const { rows } = await client.query<{ story_id: string }>(
