@@ -111,9 +111,9 @@ one who gets the job"), judged "not a leak".
 - **Image: keep `gemini-nano-banana-3`.** It followed "invent nothing beyond the described traits" better, at the
   same estimated price; `gemini-3.1-flash-image` is the choice if speed or polish matters more.
 
-Warning for overrides: the code requests `MINIMAL` thinking for whatever `GEMINI_LITE_MODEL` names.
-`gemini-3.8-flash`, carbon, hydrogen and neon reject that setting. Pointing the lite tier at one of them would
-fail every lite call (the guard would then fail closed).
+Overrides: `gemini-3.8-flash`, carbon, hydrogen and neon reject `MINIMAL` thinking, so the code requests it only
+for models listed as accepting it (`MINIMAL_THINKING_MODELS` in both model config files). Any other
+`GEMINI_LITE_MODEL` runs with its default thinking.
 
 ## Caveats
 
