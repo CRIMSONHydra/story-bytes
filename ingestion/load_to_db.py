@@ -28,7 +28,7 @@ from ingestion.jsonl import emit_event  # noqa: E402
 from ingestion.front_matter import is_character_page  # noqa: E402
 from ingestion.loader.assets import resolve_data_dir, story_dir, tag_assets  # noqa: E402
 from ingestion.loader.chapters import (  # noqa: E402
-    ImageSources, LoadError, append_chapters, sync_chapters, validate_input,
+    ImageSources, LoadError, append_chapters, check_diff_conflicts, sync_chapters, validate_input,
 )
 from ingestion.loader.embed import block_coverage, embed_assets, embed_blocks  # noqa: E402
 from ingestion.loader.story import (  # noqa: E402
@@ -85,6 +85,9 @@ def _write_content(conn, args: argparse.Namespace, data: Dict[str, Any]) -> tupl
     )
     with conn, conn.cursor() as cur:
         story_id = upsert_story(cur, data, options)
+        # Inside the same transaction: a refused load leaves the story row as it was.
+        if args.mode == "diff":
+            check_diff_conflicts(cur, story_id, chapters)
     # Committed: tells the backend which story is being written, so it can hold off chapter edits.
     emit_event("progress", stage="story", story_id=story_id)
     images = ImageSources(json_dir, story_dir(data_dir, story_id))
@@ -121,7 +124,8 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
         chapters_removed=counts["removed"], chapters_kept=counts["kept"],
         chapters_moved_kept=counts["moved_kept"], images_stored=images.stored,
         images_skipped=images.skipped, text_blocks=text_blocks, embedded=embedded,
-        partial=embedded < text_blocks,
+        # A refused run can also leave image descriptions without vectors.
+        partial=embedded < text_blocks or rate_limited,
     )
     if result["partial"]:
         reason = ("Gemini is rate limited, unavailable or refused the key" if rate_limited
@@ -129,8 +133,9 @@ def run_load(conn, client: Optional[genai.Client], args: argparse.Namespace) -> 
         next_step = ("the chapter's embeddings will finish when you resume, or re-upload the same file "
                      "to the same story." if args.append_to_story
                      else "upload or load the same file again to finish.")
-        result["message"] = (f"{text_blocks - embedded} of {text_blocks} text blocks have no embedding "
-                             f"({reason}). Content is saved; {next_step}")
+        missing = (f"{text_blocks - embedded} of {text_blocks} text blocks have no embedding"
+                   if embedded < text_blocks else "Some images have no description embedding")
+        result["message"] = f"{missing} ({reason}). Content is saved; {next_step}"
         logging.warning(result["message"])
     return result
 

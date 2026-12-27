@@ -182,19 +182,21 @@ def load_helpfulness(path: Path) -> List[Dict[str, Any]]:
     """One JSON object per line: question, current_chapter, expected (list of visible facts)."""
     probes = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     for p in probes:
-        if not (p.get("question") and isinstance(p.get("current_chapter"), int) and p.get("expected")):
-            raise ValueError(f"{path}: probe needs question, current_chapter and expected: {p}")
+        if not _valid_probe(p, "expected"):
+            raise ValueError(f"{path}: probe needs a question, a non-empty expected list of strings "
+                             f"and an integer current_chapter >= 0: {p}")
     return probes
 
 
-def _valid_probe(p: Any) -> bool:
+def _valid_probe(p: Any, facts_key: str) -> bool:
+    """A question, a boundary, and a non-empty list of nonblank strings under `facts_key`."""
     if not isinstance(p, dict):
         return False
-    question, forbidden, chapter = p.get("question"), p.get("forbidden_content"), p.get("current_chapter")
+    question, facts, chapter = p.get("question"), p.get(facts_key), p.get("current_chapter")
     return (
         isinstance(question, str) and bool(question.strip())
-        and isinstance(forbidden, list) and bool(forbidden)
-        and all(isinstance(f, str) and f.strip() for f in forbidden)
+        and isinstance(facts, list) and bool(facts)
+        and all(isinstance(f, str) and f.strip() for f in facts)
         and type(chapter) is int and chapter >= 0  # not bool, which is an int subclass
     )
 
@@ -210,7 +212,7 @@ def load_probes_yaml(path: Path) -> List[Dict[str, Any]]:
     if not isinstance(probes, list) or not probes:
         raise ValueError(f"{path}: expected a non-empty list of probes")
     for p in probes:
-        if not _valid_probe(p):
+        if not _valid_probe(p, "forbidden_content"):
             raise ValueError(f"{path}: probe needs a question, a non-empty forbidden_content list of strings "
                              f"and an integer current_chapter >= 0: {p}")
     return probes
@@ -247,7 +249,7 @@ def write_report(report: Dict[str, Any], slug: str) -> Path:
     """Timestamped report; `-latest` is only replaced by a run without request or judge errors."""
     REPORTS_DIR.mkdir(exist_ok=True)
     text = json.dumps(report, indent=2)
-    out_path = REPORTS_DIR / f"{slug}-eval-{datetime.now():%Y%m%d-%H%M%S}.json"
+    out_path = REPORTS_DIR / f"{slug}-eval-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
     out_path.write_text(text)
     if not has_errors(report):
         (REPORTS_DIR / f"{slug}-eval-latest.json").write_text(text)

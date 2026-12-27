@@ -63,6 +63,15 @@ describe.skipIf(!hasDb)('findReusableJobBySha (real Postgres)', () => {
     expect(await find('sha')).toBeNull();
   });
 
+  it('does not reuse a completed job with an image description lacking a vector', async () => {
+    await addBlock('A block long enough to embed.', tag);
+    await insertRow(pool, 'assets', 'asset_id', {
+      story_id: storyId, href: 'assets/a.png', media_type: 'image/png', visual_description: 'A lantern.',
+    });
+    await addJob('images-pending', 'completed');
+    expect(await find('sha')).toBeNull();
+  });
+
   it('treats a vector under another model tag as missing', async () => {
     await addBlock('A block long enough to embed.', 'old-model/768');
     await addJob('old', 'completed');

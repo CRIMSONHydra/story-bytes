@@ -272,6 +272,12 @@ def _check_collisions(chapters: List[Dict[str, Any]], existing: Dict, moved: Dic
                         "reordered now are; restore the file's order, or use --mode replace")
 
 
+def check_diff_conflicts(cursor, story_id: str, chapters: List[Dict[str, Any]]) -> None:
+    """Raise LoadError for a diff load that `sync_chapters` would refuse, before anything is committed."""
+    existing = _existing_chapters(cursor, story_id)
+    _check_collisions(chapters, existing, _moved_chapters(chapters, existing))
+
+
 def _remove_stale(conn, story_id: str, existing: Dict, new_orders: set,
                   mode: str) -> Tuple[int, List[int]]:
     """Delete chapters the file no longer has; diff only removes 'file' chapters.
