@@ -227,6 +227,9 @@ describe.skipIf(!hasDb)('break-less uploads (real Postgres)', () => {
     await expect(runContinue()).rejects.toThrow(/aborted/);
     loader.dieAfterLoad = false;
     expect(await chaptersOf(storyId)).toHaveLength(4);
+    // Written by the loader itself, with the content: it survives a process killed before its events.
+    const marks = await pool.query(`SELECT 1 FROM job_events WHERE job_id = $1 AND event = 'committed'`, [jobId]);
+    expect(marks.rowCount).toBe(1);
 
     const pinned = { as: 'chapter', storyId, title: 'iron garden 04' };
     const res = await request(app).get(`/api/jobs/${jobId}`);
