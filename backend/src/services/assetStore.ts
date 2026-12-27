@@ -32,7 +32,8 @@ export const isSafeRelPath = (relPath: string): boolean =>
   !relPath.split('/').includes('..');
 
 const fromDisk = async (storyId: string, relPath: string, mime: string): Promise<StoryAsset | null> => {
-  const storyDir = join(getDataDir(), 'stories', storyId);
+  // The store names directories with the database's lowercase form.
+  const storyDir = join(getDataDir(), 'stories', storyId.toLowerCase());
   try {
     // Real paths, so a symlink inside the store cannot point outside it.
     const [root, path] = await Promise.all([realpath(storyDir), realpath(join(storyDir, relPath))]);

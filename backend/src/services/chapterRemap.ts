@@ -7,7 +7,7 @@
 
 import type { PoolClient } from 'pg';
 
-import { clearSeriesLinks } from './seriesLinks';
+import { clearSeriesLinks, lockStorySeries } from './seriesLinks';
 
 /** Temporary offset that keeps uniquely-keyed rows from colliding while they trade places. */
 const PARKED = 1_000_000;
@@ -89,6 +89,32 @@ const remapGraphColumns = async (client: PoolClient, storyId: string): Promise<v
   }
 };
 
+/**
+ * A chapter moved ahead of an introduction may now be the introduction: an entity starts at the first
+ * chapter that both has evidence of it and writes its name (the name must not surface in a chapter
+ * that only knows it otherwise), a thread at its first beat.
+ */
+const reintroduce = async (client: PoolClient, storyId: string): Promise<void> => {
+  await client.query(
+    `UPDATE kg_entities e SET first_chapter_order = seen.first_order
+     FROM (SELECT v.subject_id, MIN(v.chapter_order) AS first_order
+           FROM kg_evidence v
+           JOIN kg_entities n ON n.entity_id = v.subject_id
+           JOIN chapters c ON c.story_id = v.story_id AND c.chapter_order = v.chapter_order
+           WHERE v.story_id = $1 AND v.subject_type = 'entity'
+             AND position(lower(n.canonical_name) IN lower(c.aggregated_text)) > 0
+           GROUP BY v.subject_id) seen
+     WHERE e.entity_id = seen.subject_id AND e.story_id = $1 AND e.first_chapter_order > seen.first_order`,
+    [storyId],
+  );
+  await client.query(
+    `UPDATE kg_plot_threads t SET first_chapter_order = beats.first_order
+     FROM (SELECT thread_id, MIN(chapter_order) AS first_order FROM kg_thread_beats GROUP BY thread_id) beats
+     WHERE t.thread_id = beats.thread_id AND t.story_id = $1 AND t.first_chapter_order > beats.first_order`,
+    [storyId],
+  );
+};
+
 /** Both ends move in one statement, so the range CHECK constraints only ever see the final values. */
 const remapRanges = async (client: PoolClient, storyId: string): Promise<void> => {
   const from = mapped('valid_from_chapter');
@@ -158,6 +184,9 @@ export const remapChapterOrders = async (
   storyId: string,
   mapping: Map<number, number>,
 ): Promise<void> => {
+  // A relink in flight read the old order: wait for it, then drop what it wrote. Taken before any
+  // graph row is touched, so the two cannot deadlock.
+  await lockStorySeries(client, storyId);
   await client.query(
     'CREATE TEMP TABLE chapter_remap (old_order INT PRIMARY KEY, new_order INT NOT NULL UNIQUE) ON COMMIT DROP',
   );
@@ -166,6 +195,7 @@ export const remapChapterOrders = async (
     [[...mapping.keys()], [...mapping.values()]],
   );
   await remapGraphColumns(client, storyId);
+  await reintroduce(client, storyId);
   await remapRanges(client, storyId);
   await remapUnlocks(client, storyId);
   await anchorAssets(client, storyId);
@@ -193,7 +223,17 @@ const REOPEN_DEPENDENTS = `
       UNION SELECT ev.chapter_order FROM kg_events ev JOIN kg_event_participants p USING (event_id)
       WHERE p.entity_id IN (${REMOVED_ENTITIES})
       UNION SELECT chapter_order FROM kg_entity_states WHERE entity_id IN (${REMOVED_ENTITIES})
-      UNION SELECT first_chapter_order FROM kg_entity_aliases WHERE entity_id IN (${REMOVED_ENTITIES}))`;
+      UNION SELECT first_chapter_order FROM kg_entity_aliases WHERE entity_id IN (${REMOVED_ENTITIES})
+      -- An alias is stored only where first seen: replay the next chapter that writes it.
+      UNION SELECT MIN(v.chapter_order) FROM kg_entity_aliases a
+      JOIN kg_entities e ON e.entity_id = a.entity_id AND e.story_id = $1
+      JOIN kg_evidence v ON v.subject_type = 'entity' AND v.subject_id = a.entity_id AND v.chapter_order > $2
+      JOIN chapters c ON c.story_id = $1 AND c.chapter_order = v.chapter_order
+      WHERE a.first_chapter_order = $2 AND position(lower(a.alias) IN lower(c.aggregated_text)) > 0
+        AND NOT EXISTS (
+          SELECT 1 FROM chapters own WHERE own.story_id = $1 AND own.chapter_order = $2
+            AND NOT own.is_front_matter AND position(lower(a.alias) IN lower(own.aggregated_text)) > 0)
+      GROUP BY a.alias_id)`;
 
 /** Graph rows contributed by one chapter; `$2` is its number (mirrors ingestion/graph/writer.py). */
 const DELETE_CHAPTER_ROWS = [
@@ -252,6 +292,7 @@ export const purgeChapterDerived = async (
   storyId: string,
   order: number,
 ): Promise<void> => {
+  await lockStorySeries(client, storyId); // as in remapChapterOrders
   for (const statement of DELETE_CHAPTER_ROWS) {
     // Every statement is story- and chapter-scoped, so both parameters are always bound.
     await client.query(statement, [storyId, order]);

@@ -300,7 +300,7 @@ uv run --project ingestion python ingestion/enrich_images.py --all
 
 The loader identifies a story by the hash of `--source-path`, so two files with the same name are two
 stories. Images are copied to `$DATA_DIR/stories/<story_id>/assets/` (default `data/`) and served from there;
-uploads are not kept in `dataset/`. Generated portraits live in `$DATA_DIR/generated/`. **Back up `data/`**
+uploads are not kept in `dataset/`. Generated portraits live in `$DATA_DIR/generated/`. **Back up `data/`** (or the directory your `DATA_DIR` names)
 (Docker Compose mounts `./data:/app/data`). Portraits from the old `generated/` folder are moved on the first
 server start; one whose file is lost is rendered again on the next request (within `IMAGE_GEN_DAILY_CAP`,
 which counts every generation started, including forced and failed ones). Stories loaded before the asset
@@ -324,8 +324,9 @@ Renumbering or regrouping a volume (the `PATCH` above, which then answers `needs
 re-ingest with a different `--volume-number` / `--series-title`) and
 reordering or deleting chapters **drop** the series' links, so a name cannot merge two characters before
 the story reveals it. They show as separate characters until you run `--relink-series` or the backfill
-(`POST /api/admin/stories/:storyId/backfill`). A backfill also names the characters in any image that has
-none yet (needed once after upgrading, which clears the earlier names).
+(`POST /api/admin/stories/:storyId/backfill`). Either covers one series: after moving a volume to another
+series, run it for a volume of the new series and for one left in the old. A backfill also names the
+characters in any image that has none yet (needed once after upgrading, which clears the earlier names).
 
 Known limitation: a returning character who is introduced by a description and only named later in a
 volume is not linked to their earlier self.
