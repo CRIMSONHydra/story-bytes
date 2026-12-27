@@ -253,6 +253,21 @@ describe.skipIf(!hasDb)('chapter mutations (real Postgres)', () => {
       expect(await numbers(first, [unnamed])).toEqual([3]);
     });
 
+    it.each([
+      [3, 5], // chapter 3 is gone: the bookmark means chapter 2, which moves to 5
+      [1, -1], // the first chapter is gone and nothing precedes it
+    ])('a bookmark on deleted chapter %i follows the chapter before it', async (gone, expected) => {
+      await request(app).delete(`/api/chapters/${chapters[gone]}`).expect(200);
+      await pool.query(
+        `INSERT INTO reading_progress (user_id, story_id, current_chapter_order, last_chapter_order)
+         VALUES ($1, $2, $3, 6)`, [USER, storyId, gone]);
+      const rest = [1, 2, 3, 4, 5, 6].filter((o) => o !== gone);
+
+      await reorder([...rest.slice(2), ...rest.slice(0, 2)]).expect(200);
+
+      expect((await positions()).c).toBe(expected);
+    });
+
     it('moves every chapter-numbered column with its chapter and drops cached derivations', async () => {
       await seedDerived();
 
