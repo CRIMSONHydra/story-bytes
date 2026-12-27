@@ -141,7 +141,7 @@ def generate_text(client, model: str, prompt: Any, *, tier: Tier, story_id: Opti
         system_instruction=system_instruction,
         response_mime_type="application/json" if json_mode or schema else None,
         response_schema=schema,
-        thinking_config=thinking_config(tier),
+        thinking_config=thinking_config(tier, model),
     )
     response = with_retry(
         lambda: client.models.generate_content(model=model, contents=prompt, config=config),
