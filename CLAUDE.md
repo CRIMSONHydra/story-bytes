@@ -58,7 +58,8 @@ story-bytes/
 ### Services (`backend/src/services/`)
 
 - **RAG:** `rag.ts`, `retrieval.ts` (all vector/keyword/image searches), `fusion.ts`, `contextBuilder.ts`,
-  `promptBuilder.ts`, `generator.ts`, `rewrite.ts`, `llm.ts`, `answerGuard.ts` (future-entity guard)
+  `promptBuilder.ts`, `generator.ts`, `rewrite.ts`, `llm.ts`, `answerGuard.ts` (future-entity guard),
+  `readText.ts` (names already in the read text)
 - **Spoiler scope:** `spoilerScope.ts` (boundary + `listSeriesVolumes`), `progress.ts`
 - **Graph:** `graph.ts`, `seriesGraph.ts`, `seriesNodes.ts` (one node per character), `seriesLinks.ts`,
   `seriesNarrative.ts`, `recap.ts`, `canon.ts`, `imageGen.ts`, `generatedStore.ts`
@@ -83,7 +84,7 @@ story-bytes/
   centralized in `backend/src/config/models.ts` + `ingestion/models.py`; manual live check:
   `pnpm --filter backend smoke:models`; paid model comparison: `pnpm --filter backend trial:models`.
 - **Embeddings:** Gemini `gemini-embedding-2` (1536-dim MRL, in-prompt task instruction, auto-normalized)
-- **Testing:** Vitest 5 + Supertest (backend: 609 unit, 220 integration) · Vitest + React Testing Library +
+- **Testing:** Vitest 5 + Supertest (backend: 642 unit, 242 integration) · Vitest + React Testing Library +
   jsdom (frontend: 189) · pytest (ingestion and eval: 597)
 - **Linting:** ESLint 10 flat config + typescript-eslint + eslint-config-prettier (backend), react-hooks +
   react-refresh plugins (frontend), ruff (Python)
@@ -112,9 +113,9 @@ pnpm lint                  # Lint backend + frontend
 uvx ruff@0.17.8 check ingestion eval
 
 # Test
-pnpm test                  # Unit suites (pnpm -r): backend 638, frontend 205
+pnpm test                  # Unit suites (pnpm -r): backend 642, frontend 205
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
-  pnpm --filter backend test:integration        # 228 tests; creates and drops its own database
+  pnpm --filter backend test:integration        # 242 tests; creates and drops its own database
 TEST_DATABASE_URL=postgresql://postgres:1234321@localhost:5433/postgres \
   uv run --project ingestion python -m pytest ingestion/tests -q   # 720 tests
 scripts/check_schema_drift.sh postgresql://postgres:1234321@localhost:5433/postgres
@@ -246,7 +247,8 @@ overrides: `GEMINI_MAIN_MODEL` / `GEMINI_LITE_MODEL` / `GEMINI_GRAPH_MODEL` / `G
   chapter, else furthest chapter read (never the current position), else `-1` (nothing visible), clamped to the story's last chapter.
 - Summaries (`services/summaryService.ts`) use the "story so far" prompt in `promptBuilder.ts`. Bump
   `SUMMARY_PROMPT_VERSION` when it changes; it is part of the cache key.
-- Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical).
+- Every chat answer and summary passes `checkFutureEntityMentions` (`services/answerGuard.ts`, lexical);
+  a name that already occurs in the text read so far (`services/readText.ts`) is never a leak.
   Foreshadowing answers also pass `checkPayoffLeak`. Both fail closed.
 - Readers only see foreshadow links with `guard_status = 'clean'` and `prompt_version >= 2`.
 - `services/llm.ts` callers state `tier: 'main' | 'lite'`; lite uses minimal thinking.

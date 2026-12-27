@@ -34,7 +34,7 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
 | Accounts | Optional `AUTH_MODE=accounts`: login page, sessions, private libraries, per-account limits and usage |
 | Models | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-nano-banana-3`, `gemini-4-helium` (graph), `gemini-embedding-2` (1536) |
 | Operations | Docker Compose (PostgreSQL 19), migrate at boot, unprivileged backend, loopback by default, CI with drift check and image smoke test |
-| Tests | Backend 638 unit + 228 integration, frontend 205, Python 720 |
+| Tests | Backend 642 unit + 242 integration, frontend 205, Python 720 |
 
 ## Known limitations
 

@@ -81,15 +81,21 @@ describe('answerGuard.checkFutureEntityMentions', () => {
   afterEach(() => query.mockReset());
 
   /** `story-2` is the current volume (number 2); `prior` are numbered 1, `later` 3, `unnumbered` NULL. */
-  const world = (rows: Row[], prior: string[] = [], later: string[] = [], unnumbered: string[] = []) => {
+  const world = (
+    rows: Row[], prior: string[] = [], later: string[] = [], unnumbered: string[] = [], readNames: string[] = [],
+  ) => {
     const volume = (volume_number: number | null) => (story_id: string) => ({
       story_id, title: story_id, volume_number,
     });
     const volumes = [
       ...prior.map(volume(1)), volume(2)('story-2'), ...later.map(volume(3)), ...unnumbered.map(volume(null)),
     ];
-    query.mockImplementation(async (sql) => ({ rows: sql.includes('kg_entities') ? rows : volumes }));
+    query.mockImplementation(async (sql) => {
+      if (sql.includes('chapter_blocks')) return { rows: readNames.map((name) => ({ name })) };
+      return { rows: sql.includes('kg_entities') ? rows : volumes };
+    });
   };
+  const callFor = (table: string) => query.mock.calls.find(([sql]) => sql.includes(table));
   const check = (answer: string, boundary = 3) => checkFutureEntityMentions(answer, 'story-2', boundary);
 
   it('flags a future-only entity by name or alias', async () => {
@@ -162,7 +168,7 @@ describe('answerGuard.checkFutureEntityMentions', () => {
   it('treats every entity of a prior volume as visible', async () => {
     world([row('e1', 'Sylphie', 40, null, null, 'story-1')], ['story-1']);
     expect(await check('Sylphie waved.')).toBe(false);
-    expect(query.mock.calls.at(-1)?.[1]).toEqual([['story-2', 'story-1']]);
+    expect(callFor('kg_entities')?.[1]).toEqual([['story-2', 'story-1']]);
   });
 
   it.each([
@@ -172,7 +178,7 @@ describe('answerGuard.checkFutureEntityMentions', () => {
     world([row('e1', 'Sylphie', 0, 'Fitz', 0, 'story-3')], [], later, unnumbered);
     expect(await check('Sylphie waved.', 999)).toBe(true);
     expect(await check('Fitz waved.', 999)).toBe(true);
-    expect(query.mock.calls.at(-1)?.[1]).toEqual([['story-2', 'story-3']]);
+    expect(callFor('kg_entities')?.[1]).toEqual([['story-2', 'story-3']]);
   });
 
   it('passes a later-volume name the reader has already met', async () => {
@@ -191,6 +197,44 @@ describe('answerGuard.checkFutureEntityMentions', () => {
     expect(await check('He met Mr. X (the 2nd) today.')).toBe(true);
     expect(await check('Joined C++ [Guild]* now')).toBe(true);
     expect(await check('He met MrZ X the 2nd today.')).toBe(false);
+  });
+
+  it('does not search the read text when nothing is a candidate', async () => {
+    world([row('e1', 'Ruijerd', 9)]);
+    expect(await check('Nothing of note.')).toBe(false);
+    expect(callFor('chapter_blocks')).toBeUndefined();
+  });
+
+  it('passes a candidate name that occurs in the read text', async () => {
+    world([row('e1', 'Earth', 9)], [], [], [], ['Earth']);
+    expect(await check('He left Earth.')).toBe(false);
+  });
+
+  it('searches every candidate in one query and flags any not found', async () => {
+    const rows = [row('e1', 'Earth', 9), row('e2', 'midwife', 9), row('e3', 'Earth', 9)];
+    world(rows, ['story-1'], [], [], ['Earth']);
+    expect(await check('A midwife from Earth.')).toBe(true);
+    const calls = query.mock.calls.filter(([sql]) => sql.includes('chapter_blocks'));
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toEqual([
+      ['Earth', 'midwife'],
+      ['(?<![[:alnum:]_])Earth(?![[:alnum:]_])', '(?<![[:alnum:]_])midwife(?![[:alnum:]_])'],
+      [true, false],
+      ['story-1'],
+      'story-2',
+      3,
+    ]);
+
+    world(rows, ['story-1'], [], [], ['Earth', 'midwife']);
+    expect(await check('A midwife from Earth.')).toBe(false);
+  });
+
+  it('fails CLOSED when the read-text search throws', async () => {
+    query.mockImplementation(async (sql) => {
+      if (sql.includes('chapter_blocks')) throw new Error('db down');
+      return { rows: sql.includes('kg_entities') ? [row('e1', 'Earth', 9)] : [] };
+    });
+    expect(await check('He left Earth.')).toBe(true);
   });
 
   it('fails CLOSED when the lookup throws', async () => {
