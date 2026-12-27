@@ -224,6 +224,12 @@ scripts/upgrade_pg_volume.sh                              # PostgreSQL 18 volume
 docker compose up -d --build                              # applies the migrations on start
 ```
 
+**Fan theories from an old install.** If your database is older than chapter-scoped theories (its
+`external_knowledge` table has no `max_chapter_order` column), the first start deletes every stored
+theory: none can be checked for spoilers. The upgrade script's dump in `backups/` still holds them, so
+keep that file if you want the text:
+`docker compose exec -T db pg_restore --data-only -t external_knowledge -f - < backups/<file>.dump > theories.sql`
+
 If your `.env` set `DATA_DIR`, images and pending uploads are in that folder instead (a relative one is
 under `/app`): copy it too, with `docker compose cp app:/app/<DATA_DIR>/. ./data/`, and check that
 `data/` holds what you expect **before** `docker compose down`. The new setup always uses `/app/data`.
@@ -232,8 +238,8 @@ The upgrade script dumps the database to `backups/`, moves the old cluster to `p
 the same volume, restores into a new PostgreSQL 19 cluster and compares row counts. It deletes nothing;
 remove both copies yourself once you are satisfied.
 
-The first start after upgrading runs every migration over your existing database. Stored vectors, fan
-theories and reader edits are kept. Chapters still titled like front matter ("Cover", "Characters", …)
+The first start after upgrading runs every migration over your existing database. Stored vectors and
+reader edits are kept, as are fan theories saved with a chapter scope. Chapters still titled like front matter ("Cover", "Characters", …)
 are flagged as such once; unflag any you want back in chapter management.
 
 **Databases from before 1536-dimension embeddings** (768-dim vectors): the migrations delete every old
@@ -245,8 +251,8 @@ uv run --project ingestion python ingestion/backfill_embeddings.py --all
 # in Docker:  docker compose exec -u app app uv run --project ingestion python ingestion/backfill_embeddings.py --all
 ```
 
-Image vectors are filled in when a book is loaded again (`load_to_db.py`, default diff mode). Paste lost
-theories again.
+Image vectors are filled in when a book is loaded again with image tagging (`load_to_db.py --tag-images`,
+default diff mode; an upload through the Admin page does this). Paste lost theories again.
 
 #### Reaching it from other machines
 
