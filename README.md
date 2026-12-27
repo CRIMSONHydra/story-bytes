@@ -362,7 +362,7 @@ Nor is one known by a title and a single name ("Lord Greyrat"), since that could
 | GET | `/api/stories/:storyId/graph` · `/entities` · `/threads` · `/api/entities/:id?storyId=` | Spoiler-gated, series-wide knowledge graph (M15) |
 | GET/POST | `/api/stories/:id/cast` · `/entities/:id/image` · `/generated-images/:id` | Cast + spoiler-safe AI portraits (M17) |
 | POST/GET | `/api/stories/:id/theories` · `/api/theories/:id` | Fan-theory submit (async classify) + poll (M19) |
-| GET/POST | `/api/stories/:id/chapters/manage` · `/api/chapters/:id` | Chapter management + paste-append (M13); append returns 202 + `jobId` and embeds in the background |
+| GET/POST/PATCH/DELETE | `/api/stories/:id/chapters/manage` · `/api/stories/:id/chapters` (+ `/estimate`, `/reorder`) · `/api/chapters/:id` | Chapter management + paste-append (M13); append returns 202 + `jobId` and embeds in the background |
 | GET | `/api/assets/:assetId/image` · `/api/stories/:storyId/image?path=...` | Serve images |
 | GET/PUT | `/api/stories/:storyId/progress` | Current position and furthest chapter read (per profile) |
 | GET | `/api/stories/:storyId/series-chapters` · `/api/series` | Cross-volume / series listing |
@@ -423,8 +423,8 @@ Exit 0 passes, 1 means a leak or too little help, 2 means the run could not be j
 
 GitHub Actions (actions pinned by commit) runs on pushes to `master` and `feat/**`, on pull
 requests, and on manual dispatch:
-1. **test** — lint → build → migration replay and schema drift check → unit and integration tests →
-   ruff over `ingestion/` and `eval/` → Python tests
+1. **test** — lint → build → migration replay and schema drift check → unit tests →
+   ruff over `ingestion/` and `eval/` → integration tests → Python tests
 2. **image** — build the image once, start it with `docker compose`, assert it migrated, the job queue
    started, the ingestion environment works as the app user and the API contract holds
 3. On `master` only, push that same image to Docker Hub as `sha-<short>` and `latest`

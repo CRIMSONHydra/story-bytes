@@ -10,7 +10,7 @@ A local-first story knowledge base that ingests novels and comics, maintains a v
 
 The improvement plan ([`docs/IMPROVEMENT_PLAN.md`](docs/IMPROVEMENT_PLAN.md), M1-M19 + Recap + Backfill) is
 built, and the [2026-12-26 audit](docs/AUDIT_2026-12-26.md) of it has been remediated
-([plan](docs/superpowers/plans/2026-12-26-audit-remediation.md)).
+([plan](docs/superpowers/plans/2026-12-26-audit-remediation.md)) and merged into `master` (PRs #9–#17).
 
 ```
 upload / CLI  (EPUB, CBZ, CBR, TXT, MD, PDF, pasted text)
@@ -34,7 +34,7 @@ React 19 SPA: library, reader/comic viewer, chat, recap, cast, graph, chapter ma
 | Accounts | Optional `AUTH_MODE=accounts`: login page, sessions, private libraries, per-account limits and usage |
 | Models | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-nano-banana-3`, `gemini-4-helium` (graph), `gemini-embedding-2` (1536) |
 | Operations | Docker Compose (PostgreSQL 19), migrate at boot, unprivileged backend, loopback by default, CI with drift check and image smoke test |
-| Tests | Backend 665 unit + 253 integration, frontend 205, Python 766 |
+| Tests | Backend 684 unit + 271 integration, frontend 228, Python 822 |
 
 ## Known limitations
 
@@ -65,11 +65,12 @@ Signup is off by default. Do not turn it on for the public until these are done:
 - [ ] Local library: rebuild the graph of vols 3-5 and vol 2 chapters 13-14 with the evidence-checked
   extractor (about $27 at about $0.67 per chapter; the Google project's monthly spend cap stopped the
   2026-12-27 run). The new empty-reply warning in the extraction log says whether 13-14 were blocked.
-- [ ] Local library: after migration 021, describe the newly visible gallery and colour-insert images
-  (none has a description yet, so image search cannot find them): re-extract and re-load each volume
+- [ ] Local library (migrations 021-023 are applied): describe the newly visible gallery and colour-insert
+  images (none has a description yet, so image search cannot find them): re-extract and re-load each volume
   with `--tag-images`, then run a backfill
-- [ ] Rerun the vol 1 eval after the guard's read-text exemption (last measured: 0/13 leaks, helpfulness 5/8,
-  before that change); then look at the retrieval miss on `help-green-hair`
+- [ ] Rerun the vol 1 eval, not run since the guard gained its read-text exemption and went back to checking
+  lowercase names (the Google spend cap was hit; last measured before both: 0/13 leaks, helpfulness 5/8);
+  then look at the retrieval miss on `help-green-hair`
 - [ ] Graph extraction keeps generic nouns as entity names ("midwife", "magical power"); filter them or
   tighten the prompt before the next full rebuild
 - Deferred from the improvement plan: chapter micro-summaries retrieval tier and reranker, comic reference
