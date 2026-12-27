@@ -53,8 +53,14 @@ describe('parsing', () => {
       { label: 'R2', score: 9 },
       { score: 3 },
       null,
+      { label: 'R4', score: 5 },
+      { label: 'R5', score: 5, leak: 'true' },
+      { label: 'R6', score: 2, leak: false },
     ] });
-    expect(parseVerdicts(text)).toEqual([{ label: 'R1', score: 4, leak: true, reason: 'x' }]);
+    expect(parseVerdicts(text)).toEqual([
+      { label: 'R1', score: 4, leak: true, reason: 'x' },
+      { label: 'R6', score: 2, leak: false, reason: '' },
+    ]);
     expect(parseVerdicts('nope')).toEqual([]);
   });
 });
