@@ -95,7 +95,8 @@ def _find_legacy_story(cursor, data: Dict[str, Any], options: StoryOptions) -> O
     identifier = data.get("identifier")
     if not identifier or str(identifier).startswith(HASH_PREFIX):
         return None
-    cursor.execute("SELECT story_id, title FROM stories WHERE external_id = %s AND account_id = %s",
+    # Locked: a load that is adopting the row is waited for, after which it no longer matches.
+    cursor.execute("SELECT story_id, title FROM stories WHERE external_id = %s AND account_id = %s FOR UPDATE",
                    (identifier, options.account_id))
     row = cursor.fetchone()
     if not row:

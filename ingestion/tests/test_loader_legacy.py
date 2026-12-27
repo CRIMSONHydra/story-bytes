@@ -1,12 +1,16 @@
 """Existing data on a real Postgres: legacy adoption, origin backfill, and missing image files."""
 
+import os
 import shutil
 import sys
+import threading
 
+import psycopg2
 import pytest
 
 from ingestion import gemini, load_to_db
 from ingestion.loader.chapters import LoadError, chapter_content_hash
+from ingestion.loader.story import StoryOptions, find_story
 from ingestion.tests.loader_fixtures import (
     Book, FakeGemini, backfill_origin, chapter, chapters_of, image, load, rows, text, value,
 )
@@ -158,6 +162,29 @@ class TestWhitespaceInsensitiveAdoption:
         book = Book(tmp_path, "a", "s", [chapter(0, text(new))], title="Saga")
 
         assert load(pg, book, tmp_path, client=FakeGemini())["story_id"] == legacy
+
+    def test_a_row_another_load_is_adopting_is_not_adopted_twice(self, pg):
+        text_ = "\n\n".join(PARAGRAPHS)
+        _legacy(pg, [(0, text_, None, False)], title="Saga")
+        data = {"identifier": "chapter1", "title": "Saga", "chapters": [{"text": text_}]}
+        options = StoryOptions(content_type="novel", source_sha256="b" * 64)
+        other = psycopg2.connect(pg.dsn, password=os.environ["DB_PASSWORD"])
+        found = []
+
+        def second_load():
+            with other, other.cursor() as cur:
+                found.append(find_story(cur, data, options))
+
+        with pg, pg.cursor() as first:
+            assert find_story(first, data, options)
+            first.execute("UPDATE stories SET external_id = %s", ("sha256:" + "a" * 64,))
+            thread = threading.Thread(target=second_load)
+            thread.start()
+            thread.join(0.5)
+            assert thread.is_alive()  # waiting for the first load's row
+        thread.join(10)
+        other.close()
+        assert found == [None]
 
     def test_boilerplate_overlap_in_another_shape_does_not_adopt(self, pg, tmp_path):
         front = _space_joined(PARAGRAPHS)
